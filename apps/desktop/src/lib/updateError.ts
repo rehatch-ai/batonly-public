@@ -28,7 +28,7 @@ function sizeText(bytes: number): string {
  * The words for `update_not_installed`: the installer ended without installing (Windows, no
  * administrator's approval, error 1602). Shown as text, like the other notices.
  */
-export const UPDATE_NOT_INSTALLED_TEXT = `The update was not installed. Windows needed an administrator's approval to install it, and it was not given in time. Nothing was changed, and this version of Batonly keeps working. To update, ask an administrator to install the new version from ${DOWNLOAD_URL}.`;
+export const UPDATE_NOT_INSTALLED_TEXT = `The last update was not installed. Windows needed an administrator's approval to install it, and it was not given in time. Nothing was changed, and this version of Batonly keeps working. To update, ask an administrator to install the new version from ${DOWNLOAD_URL}.`;
 
 /**
  * The words for a notice in `update_status` (ui-contract § 0.3): `update_key_changed` and

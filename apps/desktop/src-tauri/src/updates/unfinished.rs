@@ -4,14 +4,18 @@
 //! system (`ShellExecuteW`) and ends this process (`std::process::exit(0)`)
 //! at once, so the app is gone while Windows asks an administrator for
 //! approval, and never sees the installer's exit code. When nobody approves,
-//! the installer ends (error 1602, "cancelled by the user", after about two
-//! minutes) and the old version is still the one installed.
+//! the installer ends (error 1602, "cancelled by the user") and the old
+//! version is still the one installed.
 //!
 //! So the app leaves a note before it starts the installer: the version it
 //! is running. The next start reads the note and takes it away. A start that
-//! finds the same version running knows the update was not installed
-//! ([`decide`]) and raises [`super::Notice::NotInstalled`]. Nothing here
+//! finds the same version running takes the update as not installed
+//! ([`decide`]), and raises [`super::Notice::NotInstalled`]. Nothing here
 //! installs, elevates or retries anything.
+//!
+//! Known limit: a start of the old version while the approval prompt is still
+//! waiting (or after a crash between the note and the installer) also finds
+//! the same version, and says so even if the update is approved later.
 //!
 //! The decision and the note work on every platform (and are tested on
 //! every platform); only the call that writes the note is made on Windows.

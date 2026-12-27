@@ -1,9 +1,7 @@
 // @vitest-environment happy-dom
 //
-//
 // An update the Windows installer ended without installing (no administrator's approval, error 1602): the notice
 // `update_not_installed` shows Dee's words in Settings and beside an offered update, as text (never as HTML).
-// Through the real App with the Rust side (lib/api) replaced.
 // Through the real App with the Rust side (lib/api) replaced.
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -50,7 +48,7 @@ const texts = (testid: string) => [...document.body.querySelectorAll(`[data-test
 
 const NOT_INSTALLED = { code: "update_not_installed", params: {} };
 const WORDS =
-  "The update was not installed. Windows needed an administrator's approval to install it, and it was not given in time. Nothing was changed, and this version of Batonly keeps working. To update, ask an administrator to install the new version from https://batonly.ai/download.";
+  "The last update was not installed. Windows needed an administrator's approval to install it, and it was not given in time. Nothing was changed, and this version of Batonly keeps working. To update, ask an administrator to install the new version from https://batonly.ai/download.";
 const status = (over: Record<string, unknown> = {}) => ({
   up_to_date: false, newest_signed_at: null, notices: [], refused: null, ...over,
 });
