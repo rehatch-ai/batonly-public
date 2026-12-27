@@ -33,7 +33,10 @@ fn other_install_errors_keep_their_own_words_and_get_no_hint() {
     ] {
         let shown = text(install_error(&e));
         assert_eq!(shown, format!("Couldn't install the update: {e}"));
-        assert!(!shown.contains("permission to install packages"), "{shown}");
+        assert!(
+            !shown.contains("not allowed to install packages"),
+            "{shown}"
+        );
         assert_ne!(shown, hint);
     }
 }
