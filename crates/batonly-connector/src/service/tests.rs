@@ -2408,11 +2408,27 @@ fn systemd_must_load_our_file_and_no_drop_in() {
     }
 }
 
+/// Take the service lock tests intend to hold, allowing a fork child to
+/// finish execing first if it transiently inherited that lock on macOS.
+fn lock_service_file_for_test(file: &std::fs::File) {
+    use rustix::fs::{FlockOperation, flock};
+    let mut tries = 0;
+    loop {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => break,
+            Err(e) if e == rustix::io::Errno::WOULDBLOCK && tries < 600 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => panic!("could not take the test service lock: {e}"),
+        }
+    }
+}
+
 /// (b): a second process holding the service lock: the caller waits (the
 /// fake's sleeps), then gets `service_busy`, having run nothing.
 #[test]
 fn a_held_service_lock_gives_service_busy() {
-    use rustix::fs::{FlockOperation, flock};
     let (home, data) = installed(Platform::Launchd);
     let lock = lock_path(data.path());
     assert!(lock.is_file(), "install made the lock file");
@@ -2422,7 +2438,7 @@ fn a_held_service_lock_gives_service_busy() {
         .write(true)
         .open(&lock)
         .unwrap();
-    flock(&other, FlockOperation::NonBlockingLockExclusive).unwrap();
+    lock_service_file_for_test(&other);
     let mut fake = Fake {
         no_real_wait: true,
         ..Fake::default()
@@ -3095,7 +3111,6 @@ fn resume_on_systemd_refuses_a_drop_in_and_starts_nothing() {
 /// `service_busy` from `resume` too, and nothing is run.
 #[test]
 fn resume_with_the_service_lock_held_gives_service_busy() {
-    use rustix::fs::{FlockOperation, flock};
     let (home, data) = installed(Platform::Launchd);
     let lock = lock_path(data.path());
     let other = std::fs::OpenOptions::new()
@@ -3103,7 +3118,7 @@ fn resume_with_the_service_lock_held_gives_service_busy() {
         .write(true)
         .open(&lock)
         .unwrap();
-    flock(&other, FlockOperation::NonBlockingLockExclusive).unwrap();
+    lock_service_file_for_test(&other);
     let mut fake = Fake {
         no_real_wait: true,
         ..Fake::default()
