@@ -29,7 +29,7 @@ MAX_COMMENTS_PER_HOUR = 20
 FIXED_REPOSITORY = "rehatch-ai/batonly-public"
 FIXED_API_HOST = "github.com"
 ALLOWED_LABELS = frozenset({"bug", "needs info", "windows", "macos", "linux"})
-OWN_LOGINS = frozenset({"batonly-bot", "github-actions[bot]", "rehatch-ai", "sammyhuang"})
+OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai", "sammyhuang"})
 SENTENCES = Path(__file__).with_name("intake-sentences.json")
 
 ISSUE_FIELDS = {
@@ -132,11 +132,16 @@ def platform_label(system: str) -> str | None:
     return None
 
 
+def normalize_login(value: str) -> str:
+    value = value.casefold()
+    return value[:-5] if value.endswith("[bot]") else value
+
+
 def login(comment: dict[str, Any]) -> str:
     user = comment.get("user") or comment.get("author")
     if not isinstance(user, dict) or not isinstance(user.get("login"), str):
         return ""
-    return user["login"].casefold()
+    return normalize_login(user["login"])
 
 
 def comment_time(comment: dict[str, Any]) -> datetime | None:
@@ -266,8 +271,8 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
     author = issue.get("user")
     author_login = ""
     if isinstance(author, dict) and isinstance(author.get("login"), str):
-        author_login = author["login"].casefold()
-    if author_login in OWN_LOGINS:
+        author_login = author["login"]
+    if normalize_login(author_login) in OWN_LOGINS:
         return empty_result("issue", number, "own-account")
     if "pull_request" in issue:
         return empty_result("issue", number, "not-an-issue")
@@ -318,11 +323,11 @@ def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: dateti
     author = discussion.get("user")
     author_login = ""
     if isinstance(author, dict) and isinstance(author.get("login"), str):
-        author_login = author["login"].casefold()
-    if author_login in OWN_LOGINS:
+        author_login = author["login"]
+    if normalize_login(author_login) in OWN_LOGINS:
         return empty_result("discussion", number, "own-account")
     category = discussion.get("category")
-    if not isinstance(category, dict) or category.get("name") != "Ideas":
+    if not isinstance(category, dict) or category.get("slug") != "ideas":
         return empty_result("discussion", number, "not-ideas")
     if is_security(discussion):
         return empty_result("discussion", number, "out-of-scope")
@@ -389,7 +394,10 @@ query DeskDiscussionComments($owner: String!, $name: String!, $number: Int!, $be
 GRAPHQL_DISCUSSION_ID = """
 query DeskDiscussionId($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    discussion(number: $number) { id }
+    discussion(number: $number) {
+      id
+      category { slug }
+    }
   }
 }
 """
@@ -696,11 +704,14 @@ def apply_issue_plan(event: dict[str, Any], result: dict[str, Any], token: str) 
 
 
 def request_discussion_write(
-    number: int, body: str, token: str, repository: str = FIXED_REPOSITORY
+    number: int, node_id: str, body: str, token: str,
+    repository: str = FIXED_REPOSITORY,
 ) -> None:
-    """Resolve a discussion in the fixed repository, then post one E1 comment."""
+    """Cross-check and comment on one server-side Ideas discussion."""
     if not valid_item_number(number):
         raise EventError("discussion number is invalid")
+    if not isinstance(node_id, str) or not node_id:
+        raise EventError("discussion node id is invalid")
     if not token:
         raise EventError("write token is unavailable")
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -726,12 +737,18 @@ def request_discussion_write(
         raise RuntimeError("GitHub discussion lookup failed")
     try:
         response = json.loads(lookup.stdout)
+        if not isinstance(response, dict) or response.get("errors"):
+            raise EventError("discussion lookup failed closed")
         subject = ((response.get("data") or {}).get("repository") or {}).get("discussion") or {}
         subject_id = subject.get("id")
+        category = subject.get("category")
+        category_slug = category.get("slug") if isinstance(category, dict) else None
     except (AttributeError, json.JSONDecodeError):
         raise EventError("discussion lookup result is invalid") from None
-    if not isinstance(subject_id, str) or not subject_id:
-        raise EventError("discussion is unknown")
+    if not isinstance(subject_id, str) or not subject_id or subject_id != node_id:
+        raise EventError("discussion identity mismatch")
+    if category_slug != "ideas":
+        raise EventError("discussion category is not Ideas")
     mutation = subprocess.run(
         command,
         input=json.dumps({
@@ -747,6 +764,8 @@ def request_discussion_write(
         raise RuntimeError("GitHub discussion comment write failed")
     try:
         response = json.loads(mutation.stdout)
+        if not isinstance(response, dict) or response.get("errors"):
+            raise EventError("discussion write failed closed")
         comment_id = (((response.get("data") or {}).get("addDiscussionComment") or {}).get("comment") or {}).get("id")
     except (AttributeError, json.JSONDecodeError):
         raise EventError("discussion write result is invalid") from None
@@ -770,8 +789,10 @@ def apply_idea_plan(
         raise EventError("discussion number is invalid")
     category = discussion.get("category")
     item = result.get("item")
+    node_id = discussion.get("node_id")
     if (
-        not isinstance(category, dict) or category.get("name") != "Ideas"
+        not isinstance(category, dict) or category.get("slug") != "ideas"
+        or not isinstance(node_id, str) or not node_id
         or is_security(discussion)
     ):
         return
@@ -809,7 +830,7 @@ def apply_idea_plan(
         or body.count(MARKER) != 1
     ):
         raise EventError("idea comment plan is invalid")
-    request_discussion_write(number, body, token, repository)
+    request_discussion_write(number, node_id, body, token, repository)
     result["mode"] = "ideas-live"
     result["mutations"] = [{"kind": "comment", "marker": MARKER}]
 

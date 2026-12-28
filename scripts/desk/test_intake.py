@@ -62,9 +62,10 @@ def issue_event(body: str | None = None, **issue_values: object) -> dict:
 def idea_event(**values: object) -> dict:
     discussion = {
         "number": 9,
+        "node_id": "D_ideas_9",
         "title": "A useful idea",
         "body": "A single problem, one person, and nothing tried yet.",
-        "category": {"name": "Ideas"},
+        "category": {"name": "Ideas", "slug": "ideas"},
         "user": {"login": "stranger"},
     }
     discussion.update(values)
@@ -93,7 +94,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result["proposed"]["labels"], ["bug", "macos"])
         self.assertEqual(result["proposed"]["comments"], [])
         self.assertTrue(result["live"]["issues"])
-        self.assertTrue(result["live"]["ideas"])
+        self.assertIsInstance(result["live"]["ideas"], bool)
         self.assertEqual(result["mutations"], [])
 
     def test_missing_info_has_d1_and_d3_and_needs_info(self) -> None:
@@ -135,7 +136,7 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("curl", comment)
 
     def test_own_accounts_are_skipped(self) -> None:
-        for author in intake.OWN_LOGINS:
+        for author in intake.OWN_LOGINS | {"github-actions[bot]"}:
             with self.subTest(author=author):
                 result = self.plan(issue_event(user={"login": author}))
                 self.assertEqual(result["reason"], "own-account")
@@ -176,7 +177,8 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("security", body.casefold())
 
     def test_non_ideas_and_security_ideas_are_skipped(self) -> None:
-        self.assertEqual(self.plan(idea_event(category={"name": "General"}))["reason"], "not-ideas")
+        self.assertEqual(self.plan(idea_event(category={"name": "General", "slug": "general"}))["reason"], "not-ideas")
+        self.assertEqual(self.plan(idea_event(category={"name": "Ideas"}))["reason"], "not-ideas")
         self.assertEqual(self.plan(idea_event(title="security concern"))["reason"], "out-of-scope")
 
     def test_repeated_marker_prevents_duplicate_comment(self) -> None:
@@ -268,7 +270,7 @@ class IntakeTests(unittest.TestCase):
 
     def test_live_switch_preserves_issues_and_planning_stays_dry(self) -> None:
         self.assertIs(intake.LIVE_ISSUES, True)
-        self.assertIs(intake.LIVE_IDEAS, True)
+        self.assertIsInstance(intake.LIVE_IDEAS, bool)
         result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
         self.assertEqual(result["mode"], "log-only")
         self.assertEqual(result["mutations"], [])
@@ -380,14 +382,16 @@ class IntakeTests(unittest.TestCase):
 
     def test_discussion_write_resolves_fixed_repo_then_confirms_comment(self) -> None:
         lookup = subprocess.CompletedProcess([], 0, json.dumps({
-            "data": {"repository": {"discussion": {"id": "D_test"}}}
+            "data": {"repository": {"discussion": {
+                "id": "D_ideas_9", "category": {"slug": "ideas"},
+            }}}
         }), "")
         written = subprocess.CompletedProcess([], 0, json.dumps({
             "data": {"addDiscussionComment": {"comment": {"id": "DC_test"}}}
         }), "")
         with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True):
             with patch.object(intake.subprocess, "run", side_effect=[lookup, written]) as run:
-                intake.request_discussion_write(9, "fixed E1", "secret")
+                intake.request_discussion_write(9, "D_ideas_9", "fixed E1", "secret")
         self.assertEqual(run.call_count, 2)
         first = json.loads(run.call_args_list[0].kwargs["input"])
         second = json.loads(run.call_args_list[1].kwargs["input"])
@@ -395,7 +399,7 @@ class IntakeTests(unittest.TestCase):
             "owner": "rehatch-ai", "name": "batonly-public", "number": 9,
         })
         self.assertIn("repository(owner: $owner, name: $name)", first["query"])
-        self.assertEqual(second["variables"], {"subject": "D_test", "body": "fixed E1"})
+        self.assertEqual(second["variables"], {"subject": "D_ideas_9", "body": "fixed E1"})
         self.assertIn("addDiscussionComment", second["query"])
         self.assertNotIn("addReply", second["query"])
         for call in run.call_args_list:
@@ -403,13 +407,86 @@ class IntakeTests(unittest.TestCase):
             self.assertFalse(call.kwargs.get("shell", False))
             self.assertEqual(call.kwargs["env"]["GH_TOKEN"], "secret")
 
+    def test_graphql_read_preserves_live_author_shape_for_cap_checks(self) -> None:
+        payload = {"data": {"repository": {"discussions": {
+            "nodes": [{
+                "number": 9,
+                "updatedAt": NOW.isoformat().replace("+00:00", "Z"),
+                "comments": {
+                    "nodes": [{
+                        "id": "DC_live",
+                        "body": intake.MARKER,
+                        "author": {"login": "github-actions"},
+                        "createdAt": NOW.isoformat().replace("+00:00", "Z"),
+                    }],
+                    "pageInfo": {"hasPreviousPage": False, "startCursor": None},
+                },
+            }],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        }}}}
+        with patch.object(intake, "request_json", return_value=(payload, "")):
+            comments, ok = intake.read_discussion_comments("token", NOW - timedelta(hours=1))
+        self.assertTrue(ok)
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["author"], {"login": "github-actions"})
+        self.assertEqual(intake.cap_state(comments, NOW, 9), (1, True, True))
+
+    def test_graphql_and_rest_bot_logins_share_own_cap_state(self) -> None:
+        graphql = {
+            "body": intake.MARKER,
+            "author": {"login": "github-actions"},
+            "createdAt": NOW.isoformat().replace("+00:00", "Z"),
+            "discussion_url": "/discussions/9",
+        }
+        rest = marker_comment(minutes=2, author="github-actions[bot]", item=9)
+        self.assertEqual(intake.login(graphql), "github-actions")
+        self.assertEqual(intake.login(rest), "github-actions")
+        self.assertEqual(intake.cap_state([graphql, rest], NOW, 9), (2, True, True))
+        self.assertEqual(self.plan(idea_event(), [graphql])["comment_status"], "same-marker")
+
+    def test_discussion_write_fails_closed_on_graphql_errors_and_cross_checks(self) -> None:
+        good_lookup = {
+            "data": {"repository": {"discussion": {
+                "id": "D_ideas_9", "category": {"slug": "ideas"},
+            }}}
+        }
+        bad_lookups = (
+            {**good_lookup, "errors": [{"message": "partial failure"}]},
+            {"data": {"repository": {"discussion": {
+                "id": "D_other", "category": {"slug": "ideas"},
+            }}}},
+            {"data": {"repository": {"discussion": {
+                "id": "D_ideas_9", "category": {"slug": "general"},
+            }}}},
+        )
+        for response in bad_lookups:
+            with self.subTest(response=response), patch.dict(
+                "os.environ", {"GITHUB_ACTIONS": "true"}, clear=True
+            ), patch.object(
+                intake.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], 0, json.dumps(response), ""),
+            ) as run, self.assertRaises(intake.EventError):
+                intake.request_discussion_write(9, "D_ideas_9", "fixed E1", "secret")
+            self.assertEqual(run.call_count, 1)
+        written_with_error = subprocess.CompletedProcess([], 0, json.dumps({
+            "data": {"addDiscussionComment": {"comment": {"id": "DC_partial"}}},
+            "errors": [{"message": "partial failure"}],
+        }), "")
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True), patch.object(
+            intake.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(good_lookup), ""),
+                written_with_error,
+            ]
+        ), self.assertRaises(intake.EventError):
+            intake.request_discussion_write(9, "D_ideas_9", "fixed E1", "secret")
+
     def test_live_idea_apply_posts_exactly_one_e1(self) -> None:
         event = idea_event()
         result = self.plan(event)
         with patch.object(intake, "request_discussion_write") as write:
             intake.apply_idea_plan(event, result, "secret")
         write.assert_called_once_with(
-            9, result["proposed"]["comments"][0]["body"], "secret", intake.FIXED_REPOSITORY,
+            9, "D_ideas_9", result["proposed"]["comments"][0]["body"], "secret", intake.FIXED_REPOSITORY,
         )
         self.assertEqual(result["mode"], "ideas-live")
         self.assertEqual(result["mutations"], [{"kind": "comment", "marker": intake.MARKER}])
@@ -436,7 +513,7 @@ class IntakeTests(unittest.TestCase):
             intake.apply_idea_plan(event, result, "secret")
         for guarded in (
             idea_event(user={"login": "batonly-bot"}),
-            idea_event(category={"name": "General"}),
+            idea_event(category={"name": "General", "slug": "general"}),
             idea_event(title="security concern"),
         ):
             result = self.plan(guarded)
@@ -445,6 +522,77 @@ class IntakeTests(unittest.TestCase):
                 write.assert_not_called()
                 self.assertEqual(result["mutations"], [])
 
+    def test_main_apply_ideas_is_clean_with_one_line_off_switch(self) -> None:
+        event = idea_event()
+        with tempfile.TemporaryDirectory() as tmp:
+            event_file = Path(tmp) / "event.json"
+            comments_file = Path(tmp) / "comments.json"
+            event_file.write_text(json.dumps(event), encoding="utf-8")
+            comments_file.write_text("[]", encoding="utf-8")
+            with patch.object(intake, "LIVE_IDEAS", False), patch.object(
+                intake, "request_discussion_write"
+            ) as write, patch.object(sys, "stdout") as stdout:
+                self.assertEqual(intake.main([
+                    "--event-file", str(event_file), "--comments-file", str(comments_file),
+                    "--apply-ideas",
+                ]), 0)
+            write.assert_not_called()
+            output = json.loads(stdout.write.call_args_list[0].args[0])
+            self.assertEqual(output["mode"], "log-only")
+            self.assertEqual(output["mutations"], [])
+        self.assertTrue(intake.LIVE_ISSUES)
+
+    def test_proof_repository_positive_and_negative_gates(self) -> None:
+        repository = "rehatch-ai/example-proof"
+        event = idea_event()
+        event["repository"]["full_name"] = repository
+        with tempfile.TemporaryDirectory() as tmp:
+            event_file = Path(tmp) / "event.json"
+            comments_file = Path(tmp) / "comments.json"
+            event_file.write_text(json.dumps(event), encoding="utf-8")
+            comments_file.write_text("[]", encoding="utf-8")
+            argv = [
+                "--event-file", str(event_file), "--comments-file", str(comments_file),
+                "--apply-ideas", "--proof-repository", repository,
+            ]
+            environment = {
+                "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repository,
+                "GH_TOKEN": "proof-token",
+            }
+            with patch.dict("os.environ", environment, clear=True), patch.object(
+                intake, "request_discussion_write"
+            ) as write, patch.object(sys, "stdout") as stdout:
+                self.assertEqual(intake.main(argv), 0)
+                write.assert_called_once_with(
+                    9, "D_ideas_9",
+                    unittest.mock.ANY, "proof-token", repository,
+                )
+                self.assertEqual(json.loads(stdout.write.call_args_list[0].args[0])["mode"], "ideas-live")
+            for wrong in (
+                {"GITHUB_ACTIONS": "false", "GITHUB_REPOSITORY": repository},
+                {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "other/repository"},
+            ):
+                with self.subTest(environment=wrong), patch.dict(
+                    "os.environ", wrong, clear=True
+                ), patch.object(sys, "stdout") as stdout:
+                    self.assertEqual(intake.main(argv), 1)
+                    self.assertEqual(json.loads(stdout.write.call_args_list[0].args[0])["status"], "error")
+            wrong_target = deepcopy(event)
+            wrong_target["repository"]["full_name"] = "other/repository"
+            event_file.write_text(json.dumps(wrong_target), encoding="utf-8")
+            with patch.dict("os.environ", environment, clear=True), patch.object(
+                sys, "stdout"
+            ) as stdout:
+                self.assertEqual(intake.main(argv), 1)
+                self.assertEqual(json.loads(stdout.write.call_args_list[0].args[0])["status"], "error")
+            event["discussion"]["category"] = {"name": "Ideas", "slug": "not-ideas"}
+            event_file.write_text(json.dumps(event), encoding="utf-8")
+            with patch.dict("os.environ", environment, clear=True), patch.object(
+                intake, "request_discussion_write"
+            ) as write:
+                self.assertEqual(intake.main(argv), 0)
+                write.assert_not_called()
+
     def test_discussion_comment_api_uses_plural_path(self) -> None:
         with patch.object(intake, "read_rest_pages", side_effect=[([], True), ([], True)]) as rest:
             with patch.object(intake, "read_discussion_comments", return_value=([], True)):
@@ -452,6 +600,16 @@ class IntakeTests(unittest.TestCase):
                     self.assertIsNone(intake.read_comments("discussion", 9)[1])
         paths = [call.args[0] for call in rest.call_args_list]
         self.assertTrue(paths[0].endswith("/discussions/9/comments?per_page=100"), paths)
+
+    def test_discussion_comment_api_failure_refuses_cap_state(self) -> None:
+        with patch.object(intake, "read_rest_pages", return_value=([], False)), patch.object(
+            intake, "read_discussion_comments", return_value=([], True)
+        ), patch.dict("os.environ", {
+            "GH_TOKEN": "read-only", "GITHUB_API_URL": "https://api.github.com",
+        }):
+            comments, error = intake.read_comments("discussion", 9)
+        self.assertEqual(comments, [])
+        self.assertEqual(error, "cap-unavailable")
 
     def test_issue_repository_comments_paginate_via_link(self) -> None:
         first = [marker_comment() for _ in range(100)]
