@@ -2,9 +2,9 @@
 
 Every sentence a stranger sees from Batonly's helper bot is in this one file, so the words are the same everywhere and each sentence is changed in one place. The maintainer has approved every sentence here, and has decided that the project account will post them without the maintainer reading each one first. The `{braces}` are filled in from the post itself (for example the version and program the reporter named, the reporter's GitHub name, and the names of the facts still missing), from our written rules, or from the ready-made reasons in this file. The bot is built to copy a stranger's words only as plain text and plain links, and never to act on them as an instruction. If no sentence here fits, the bot does not answer, and the post waits for the maintainer. The bot never writes "we have fixed" or "we will fix".
 
-**Status: approved.** The maintainer approved these words on 25 December 2026. On 28 December 2026 the maintainer approved that the project account will post them without reading each one first. To a sentence the project account adds only the links that `[LINK: ...]` stands for and, under the sentences that wait for a person, the promise line D3.
+**Status: approved.** The maintainer approved sections A to D on 25 December 2026. On 28 December 2026 the maintainer approved section E, and approved that the project account will post these sentences without reading each one first. To a sentence the project account adds only the links that `[LINK: ...]` stands for and, under the sentences that wait for a person, the promise line D3.
 
-**How the sentences are written.** `{braces}` are filled in by the bot. `[LINK: ...]` is a link put in when the sentence is posted. The first time the bot speaks on an issue or a pull request, it says that it is the project's helper bot and that the maintainer decides (sentences A1 and D1 do this).
+**How the sentences are written.** `{braces}` are filled in by the bot. `[LINK: ...]` is a link put in when the sentence is posted. The first time the bot speaks on an issue, a pull request or an idea, it says that it is the project's helper bot and that the maintainer decides (sentences A1, D1 and E1 do this).
 
 **Times the sentences promise** (the figures are those of [GOVERNANCE.md](../GOVERNANCE.md), [SECURITY.md](../SECURITY.md) and [CONTRIBUTING.md](../CONTRIBUTING.md); change a promise there first, then here): new issues and discussions are read, labeled and answered or queued twice a week; a first review on a pull request within 7 days, or a label saying why not; a security report acknowledged within 24–48 hours, and confirmed or ruled out, with its severity, within 7 days.
 
@@ -117,3 +117,32 @@ Added under any reply that waits for a person.
 ### D4. A version outside the tested ones ("not supported yet")
 
 > This uses {program} {version}, which isn't in our 'works with' table. Batonly only supports versions we've tested, so I'm marking it not supported yet. That isn't a bug, and nobody is working on it for now. If it works in a version from the table, tell us. [LINK: docs/works-with.md]
+
+## E. A new idea (a discussion in Ideas)
+
+The first sentence the bot posts on an idea is E1. Later sentences on the same idea leave it out. E3 to E5 are posted after the answer has been set (the label, or the maintainer's decision); the bot does not decide the answer. Under E2 and E6, which wait for a person, the bot adds the promise line D3. `{braces}` are filled from the bot's own fields (a label, a version, the names of missing fields); each `[LINK: ...]` comes from a fixed list.
+
+### E1. Opening line (the first time the bot speaks on the idea)
+> Thanks for the idea. I'm Batonly's helper bot, and the maintainer makes the final decision. New ideas are read twice a week.
+
+### E2. More than one idea in a post
+> This post holds more than one idea. Each idea is read and labeled on its own, so please post each one as its own discussion in Ideas. You can link this post from each.
+
+### E3. In
+> This fits what Batonly is for. The maintainer has chosen it for {version}, so it is labeled `planned` and listed on the Roadmap. It has its own issue now: [LINK: the issue]. [LINK: Roadmap]
+
+### E4. Later
+> This is a good idea, and not for now. It stays open, it is labeled `later`, and it is listed on the Roadmap. [LINK: Roadmap] Nothing is closed for age.
+
+### E5. Out (use one reason)
+- Outside what Batonly is for:
+  > We're not planning this one: it is outside what Batonly is for. [LINK: 'What Batonly is not'] says what we keep out. This is about the idea, not about you. Thank you for suggesting it.
+- Conflicts with a public promise:
+  > We're not planning this one: it conflicts with something Batonly has promised in public. [LINK: the page and heading that hold the promise] Only the maintainer can change a promise. This is about the idea, not about you. Thank you for suggesting it.
+- Already possible:
+  > Batonly can already do this: [LINK: the page that explains it]. If it doesn't work the way that page says, please open a bug report. [LINK: bug report form] Thank you for suggesting it.
+- Not now (only while a pause on new feature requests is in force):
+  > We have paused new feature requests, and [LINK: the issue that says so] explains why. So this one is not being worked on now. This is about the timing, not about your idea. Thank you for suggesting it.
+
+### E6. Needs more information
+> To weigh this idea we still need: {the missing ones, from: the problem you have; who has it; what you tried}. Please add them to this post. I've labeled it `needs info`, and it stays open.
