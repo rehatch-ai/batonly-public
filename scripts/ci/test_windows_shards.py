@@ -58,6 +58,7 @@ class WindowsShards(unittest.TestCase):
         self.assertEqual(len(tests_of(self.parts["check-hosted-2"])), 3)
         check_cover(args, workspace_crates(), {n: targets_of_crate(d) for n, d in dirs.items()})
         self.assertEqual(doc_tests(dirs["batonly-connector"]), [])
+        self.assertEqual(doc_tests(dirs["batonly-client"]), [])
 
     def test_the_split_by_measured_time(self):
         # daemon_e2e remains in part 2. Run 52313613194 measured the
