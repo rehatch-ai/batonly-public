@@ -130,13 +130,13 @@ jobs:
   # docs/security/threat-model.md (the Rust tests read them), skips
   # the Rust build and test work below. fmt, cargo-deny and protocol-spec always
   # run. Pushes and dispatched runs always run everything.
-  # The matrix jobs (the Linux shards, clippy + test on macOS) skip their
-  # steps rather than the whole job on a docs-only change (a quick phase PR
-  # skips check-macos as a whole: see there): a matrix job skipped by a job-level `if`
-  # reports its check under the unexpanded name (`clippy + test
-  # (${{ matrix.name }})`), which would leave the required `clippy + test
-  # (...)` checks on develop waiting forever. The Windows leg (check-hosted)
-  # has no matrix, so its job-level `if` keeps its name.
+  # The Linux matrix shards and the macOS arm64 parts skip their steps rather
+  # than the whole job on a docs-only change (a quick phase PR skips the
+  # macOS parts as a whole: see there). A matrix job skipped by a job-level
+  # `if` reports its check under the unexpanded name (`clippy + test
+  # (${{ matrix.name }})`), which would leave a required `clippy + test (...)`
+  # check on develop waiting forever. The aggregate checks on macOS and
+  # Windows have no matrix, so their names remain stable.
   changes:
     name: changes
     # Every step runs on Linux or macOS: github-script (the runner's own
@@ -1010,9 +1010,11 @@ jobs:
     needs: [changes, tree-proven]
     # The Windows leg of clippy + test runs as two parts on their own runners
     # (16 Dec 2026, steerer: about 32 min as one job, so a train waited for
-    # it): part 1 (this job) runs clippy and the connector's tests, part 2
-    # (check-hosted-2) every other crate's, each building what it tests. Both
-    # keep this job's `if`, runner, time limit and steps;
+    # it). Part 1 runs clippy and all connector targets except daemon_e2e;
+    # part 2 runs daemon_e2e and every other crate. Baseline run 52291760580
+    # (46fc3210) was about 31m / 18m; the measured 6.5m daemon_e2e target is
+    # moved across the split to aim for about 25m each. Both keep this job's
+    # `if`, runner, time limit and steps;
     # `clippy + test (windows-latest)` (check-hosted, below) needs both and
     # keeps the name the rulesets require.
     # The Windows leg of clippy + test, its own job since the Linux leg was
@@ -1157,16 +1159,11 @@ jobs:
       # its whole-workspace fallbacks are described there). '' means the
       # whole workspace, as on every other run; the
       # phase tip's run covers what a PR run leaves out.
-      # Part 1 of the Windows tests (16 Dec 2026, steerer: the leg took about
-      # 32 min of a 48-min train): the whole connector, after clippy. Since
-      # 17 Dec 2026 (steerer: the slower part set the
-      # train's pace) the split is by measured time, no longer by the Linux
-      # shard lists: on our Windows machine the connector's tests ran about 9 min (371 s
-      # part 1, 182 s part 2) and the other crates' about 8 (475 s), and part 2
-      # also built the connector's tests a second time. Part 2 is now every
-      # other crate. scripts/ci/test_windows_shards.py checks that the two
-      # parts together are the whole workspace, each test binary in exactly one.
-      - run: cargo test --locked -p batonly-connector
+      # Part 1 runs every connector target except daemon_e2e after clippy.
+      # The baseline test ran daemon_e2e for 388.77s; moving that one target
+      # to part 2 brings the 31m / 18m split toward 25m / 25m without testing
+      # any target twice. scripts/ci/test_windows_shards.py checks the union.
+      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - name: cargo test (the PR's crates and their dependents)
         if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.packages != ''
@@ -1345,8 +1342,10 @@ jobs:
           }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $debug '.fingerprint\batonly-*')
           Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $debug 'deps\batonly-*.exe'), (Join-Path $debug 'deps\batonly-*.pdb')
-      # Part 2 of the Windows tests: every crate but the connector (as
-      # check-linux's `other tests` shard).
+      # Part 2 takes the connector's 6.5-minute daemon_e2e target (from part
+      # 1) plus every other crate, balancing the measured baseline.
+      - run: cargo test --locked -p batonly-connector --test daemon_e2e
+        if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - run: cargo test --locked --workspace --exclude batonly-connector
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - name: Remove the per-job temp folder (Windows)
@@ -1723,17 +1722,20 @@ jobs:
             exit 1
           fi
 
-  # Clippy and tests on the GitHub-hosted macOS images.
+  # Clippy and tests on GitHub-hosted Apple Silicon are two approximately
+  # balanced shards. Baseline run 52291760580 at 46fc3210 took about 31m as
+  # one job (clippy 4m22s, then tests). Part 1 keeps clippy and the connector
+  # except daemon_e2e; part 2 runs daemon_e2e and every other crate. The
+  # connector target took 236.67s on that Mac, while the other-crate tail took
+  # about 6.5m, targeting about 15m of work per shard before cold build overhead.
   # Not on a quick PR (needs.changes.outputs.quick, 15 Dec 2026, Sam):
-  # `clippy (macos-arm64, quick)` runs instead, on the light runner. Skipped
-  # there, this matrix job reports as `clippy + test (${{ matrix.name }})`
-  # (rulesets are not enforced on this private repository: the API answers
-  # 403 and a phase PR has no required check); `merge gate` accepts the skip
-  # only when the quick job passed.
-  check-macos:
+  # `clippy (macos-arm64, quick)` runs instead. Both parts and their aggregate
+  # `clippy + test (macos-arm64)` skip there; merge gate accepts exactly that
+  # skip only when the quick job passed.
+  check-macos-1:
     needs: changes
     if: needs.changes.outputs.quick != 'true'
-    name: clippy + test (${{ matrix.name }})
+    name: clippy + test (macos-arm64, part 1)
     runs-on: macos-15
     env:
       # The heaviest job on the fastest cores: 6 on Apple Silicon.
@@ -1743,19 +1745,7 @@ jobs:
       # batonly-desktop lib test target is 3.3 GiB, not 5.5 GiB (16 Dec 2026).
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    # 45 minutes: this leg took 21 minutes on a cold hosted runner (trial run
-    # 51893877113). The Intel leg is two parts of its own, below.
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      # The Intel leg is not in this matrix: it is check-macos-x64-1 and -2
-      # below, with the summary `clippy + test (macos-x64)`.
-      # The Tauri desktop app is built and tested on Apple Silicon (and in the
-      # desktop UI job); the Intel leg skips it.
-      matrix:
-        include:
-          - name: macos-arm64
-            cargo_args: --workspace
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'
@@ -1766,12 +1756,61 @@ jobs:
         with:
           toolchain: "1.99.1"
           components: clippy
-      - run: cargo clippy --locked ${{ matrix.cargo_args }} --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         if: needs.changes.outputs.code == 'true'
-      # Not on a quick PR: the job-level `if` already leaves the job out
-      # there; this repeats it in case that `if` is ever rolled back alone.
-      - run: cargo test --locked ${{ matrix.cargo_args }}
-        if: needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true'
+      # Every connector target except daemon_e2e. test_macos_shards.py makes a
+      # newly added integration target fail until it is assigned to one part.
+      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+        if: needs.changes.outputs.code == 'true'
+
+  check-macos-2:
+    needs: changes
+    if: needs.changes.outputs.quick != 'true'
+    name: clippy + test (macos-arm64, part 2)
+    runs-on: macos-15
+    env:
+      CARGO_BUILD_JOBS: '6'
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch; version set below
+        if: needs.changes.outputs.code == 'true'
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+      # The measured 3m56.67s connector target plus every other workspace
+      # crate makes this shard comparable to clippy plus the connector rest.
+      - run: cargo test --locked -p batonly-connector --test daemon_e2e
+        if: needs.changes.outputs.code == 'true'
+      - run: cargo test --locked --workspace --exclude batonly-connector
+        if: needs.changes.outputs.code == 'true'
+
+  # Required check name and build-free aggregate. It runs after a failure too,
+  # so a failed/cancelled shard cannot turn into a skipped required check.
+  check-macos:
+    needs: [changes, check-macos-1, check-macos-2]
+    if: ${{ !cancelled() && needs.changes.outputs.quick != 'true' }}
+    name: clippy + test (macos-arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Both Apple Silicon parts passed
+        env:
+          PART1: ${{ needs.check-macos-1.result }}
+          PART2: ${{ needs.check-macos-2.result }}
+        run: |
+          if [ "${PART1}" = "success" ] && [ "${PART2}" = "success" ]; then
+            echo "clippy + test (macos-arm64): both parts passed"
+          else
+            echo "::error title=clippy + test (macos-arm64)::part 1 ended in '${PART1}', part 2 in '${PART2}': see the clippy + test (macos-arm64, part N) jobs"
+            exit 1
+          fi
 
   check-macos-x64-1:
     needs: changes
@@ -2419,6 +2458,8 @@ jobs:
       - check-linux-quick
       - desktop-tests-quick
       - check-linux-all
+      - check-macos-1
+      - check-macos-2
       - check-macos
       - check-macos-x64-1
       - check-macos-x64-2
@@ -2460,7 +2501,8 @@ jobs:
 
           # Must end in success, whatever the change.
           must = {"changes", "fmt", "deny", "protocol-spec", "release-scripts",
-                  "check-linux", "check-linux-all", "check-macos"}
+                  "check-linux", "check-linux-all", "check-macos-1", "check-macos-2",
+                  "check-macos"}
           # The Windows legs (the full job, the quick job for a PR into a phase
           # branch), skipped by their own `if` when not due: a skip passes only
           # when `changes` passed (else its skip says nothing), and not when the
@@ -2528,8 +2570,8 @@ jobs:
           # into a feature branch. A failure or a cancellation still fails.
           intel_skip = {"check-macos-x64-1", "check-macos-x64-2", "check-macos-x64"}
           # Skipped only on a quick run...
-          quick_skip = {"check-linux", "relay-deps", "release-profile", "blob-s3", "friend-page-core",
-                        "friend-page-webkit"}
+          quick_skip = {"check-linux", "check-macos-1", "check-macos-2", "relay-deps", "release-profile",
+                        "blob-s3", "friend-page-core", "friend-page-webkit"}
           # ...but not the Linux shards on a quick PR with a code change: its
           # connector tests shards run there and must pass (16 Dec 2026).
           if quick and outputs.get("code") == "true":
@@ -2542,9 +2584,10 @@ jobs:
               # The desktop tests job: due on a quick PR unless docs only (16 Dec 2026).
               if outputs.get("desktop_rust") == "true":
                   due.add("desktop-tests-quick")
-          # check-macos (a must) is skipped on a quick run by its own `if`; the
-          # skip passes only there, and only when its quick job passed (the
-          # pattern of check-linux-all). A push or any other run needs it.
+          # check-macos and its two parts are skipped on a quick run by their
+          # own `if`; the aggregate's skip passes only there, and only when the
+          # quick job passed (the pattern of check-linux-all). The parts may
+          # skip only on that quick run; a push or any other run needs them.
           mac_quick_ok = quick and field("check-macos-quick", "result") == "success"
           docs_only = (field("changes", "result") == "success"
                        and isinstance(outputs, dict)
