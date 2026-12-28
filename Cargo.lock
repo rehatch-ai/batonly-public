@@ -413,7 +413,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "batonly-cli"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64 0.23.1",
  "batonly-client",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-client"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-connector"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-core-wasm"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "batonly-core",
  "ed25519-dalek",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-desktop"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64 0.23.1",
  "batonly-client",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-mac-notices"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "block2",
  "objc2",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-proxy"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "axum",
  "batonly-core",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-relay"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-relay-client"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "async-trait",
  "batonly-core",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-sandbox"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-sharing-icon"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "tempfile",
  "tray-icon",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-update"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64 0.23.1",
  "blake2",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-winjob"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "batonly-winpipe"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "tempfile",
  "tokio",
