@@ -76,10 +76,25 @@ pub fn forget(dir: &Path) {
 #[must_use]
 pub fn after_start(dir: &Path, running: &str) -> Option<Outcome> {
     let path = dir.join(NOTE);
-    let before = std::fs::read_to_string(&path).ok()?;
+    let before = read_note(&path)?;
     let _ = std::fs::remove_file(&path);
     Some(decide(None, Some(before.trim() != running)))
 }
+
+/// The note's words: at most [`NOTE_MAX`] bytes are read, whatever the file is.
+fn read_note(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(NOTE_MAX)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+/// The most of the note that is read (a version is far shorter).
+const NOTE_MAX: u64 = 64;
 
 #[cfg(test)]
 mod tests {
@@ -128,6 +143,14 @@ mod tests {
         assert_eq!(after_start(dir.path(), "0.9.3"), None);
         note_started(dir.path(), "0.9.3");
         assert_eq!(after_start(dir.path(), "0.9.4"), Some(Outcome::Installed));
+    }
+
+    #[test]
+    fn a_large_note_is_read_only_in_part() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(super::NOTE), "x".repeat(1_000_000)).unwrap();
+        assert_eq!(after_start(dir.path(), "0.9.3"), Some(Outcome::Installed));
+        assert_eq!(super::read_note(&dir.path().join(super::NOTE)), None);
     }
 
     #[test]

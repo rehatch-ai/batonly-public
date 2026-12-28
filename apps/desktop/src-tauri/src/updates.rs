@@ -642,7 +642,7 @@ fn timestamp(unix: u64) -> Timestamp {
 /// `batonly update` keeps it in by default (`$BATONLY_DATA_DIR`, else
 /// `~/.config/batonly`), so both agree on what was seen.
 fn record_dir() -> DataDir {
-    DataDir::new(DataDir::default_root())
+    DataDir::new(record_dir_path())
 }
 
 /// Record what a check proved in `dir`'s `update-seen.json`, as
@@ -1793,14 +1793,14 @@ pub fn note_unfinished_install<R: Runtime>(app: &AppHandle<R>) {
     let outcome = unfinished::after_start(&record_dir_path(), &running);
     if outcome == Some(unfinished::Outcome::NotInstalled) {
         batonly_core::elog!(
-            "batonly: the last update was not installed (the installer ended; Windows needs an administrator's approval)"
+            "batonly: the last update may not have been installed (the same version is running as when it began)"
         );
         with_status(|status| status.note(Notice::NotInstalled));
         let _ = app.emit_to(crate::windows::MAIN, crate::STATUS_EVENT, ());
     }
 }
 
-/// [`record_dir`]'s path.
+/// The path of [`record_dir`].
 fn record_dir_path() -> std::path::PathBuf {
     DataDir::default_root()
 }
