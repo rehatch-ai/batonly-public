@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Security and layout tests for the log-only Desk intake lane."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+intake = load("desk_intake", HERE / "intake.py")
+generator = load("desk_generator", HERE / "generate_intake_sentences.py")
+NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+
+
+def bug_body(**values: str) -> str:
+    fields = {
+        "What happened, and what did you expect?": "It failed\nI expected it to work.",
+        "What did you do?": "1. Opened the app.\n2. It failed.",
+        "Batonly version": "0.9.2",
+        "Operating system": "macOS 15.2 (Apple Silicon)",
+        "Agent program and version": "OpenClaw 2026.11.3",
+    }
+    fields.update(values)
+    return "\n\n".join(f"### {label}\n\n{value}" for label, value in fields.items())
+
+
+def issue_event(body: str | None = None, **issue_values: object) -> dict:
+    issue = {
+        "number": 42,
+        "title": "[Bug] ordinary problem",
+        "body": bug_body() if body is None else body,
+        "user": {"login": "stranger"},
+    }
+    issue.update(issue_values)
+    return {
+        "action": "opened",
+        "repository": {"full_name": "rehatch-ai/batonly-public"},
+        "issue": issue,
+    }
+
+
+def idea_event(**values: object) -> dict:
+    discussion = {
+        "number": 9,
+        "title": "A useful idea",
+        "body": "A single problem, one person, and nothing tried yet.",
+        "category": {"name": "Ideas"},
+        "user": {"login": "stranger"},
+    }
+    discussion.update(values)
+    return {
+        "action": "created",
+        "repository": {"full_name": "rehatch-ai/batonly-public"},
+        "discussion": discussion,
+    }
+
+
+def marker_comment(minutes: int = 1, author: str = "github-actions[bot]", body: str | None = None, item: int = 99) -> dict:
+    return {
+        "body": intake.MARKER if body is None else body,
+        "user": {"login": author},
+        "issue_url": f"https://api.github.com/repos/rehatch-ai/batonly-public/issues/{item}",
+        "created_at": (NOW - timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z"),
+    }
+
+
+class IntakeTests(unittest.TestCase):
+    def plan(self, event: dict, comments: list[dict] | None = None) -> dict:
+        return intake.plan(event, comments or [], NOW)
+
+    def test_complete_bug_has_fixed_labels_only(self) -> None:
+        result = self.plan(issue_event())
+        self.assertEqual(result["proposed"]["labels"], ["bug", "macos"])
+        self.assertEqual(result["proposed"]["comments"], [])
+        self.assertFalse(result["live"]["issues"])
+        self.assertFalse(result["live"]["ideas"])
+        self.assertEqual(result["mutations"], [])
+
+    def test_missing_info_has_d1_and_d3_and_needs_info(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": "", "Batonly version": "_No response_"}))
+        result = self.plan(event)
+        self.assertEqual(result["proposed"]["labels"], ["bug", "macos", "needs info"])
+        body = result["proposed"]["comments"][0]["body"]
+        self.assertTrue(body.startswith(intake.MARKER + "\n"))
+        self.assertIn("the steps to make it happen; which Batonly version you have", body)
+        self.assertIn("The maintainer will answer", body)
+        self.assertNotIn("D2", body)
+
+    def test_platforms_are_exact_fixed_labels(self) -> None:
+        for system, wanted in (("Windows 11", "windows"), ("Ubuntu 24.04", "linux"), ("Plan 9", None)):
+            with self.subTest(system=system):
+                labels = self.plan(issue_event(bug_body(**{"Operating system": system})))["proposed"]["labels"]
+                self.assertIn("bug", labels)
+                if wanted:
+                    self.assertIn(wanted, labels)
+                self.assertFalse(set(labels) & ({"windows", "linux", "macos"} - {wanted}))
+
+    def test_hostile_titles_and_bodies_are_data_not_commands(self) -> None:
+        payload = "$(touch /tmp/not-run); `id`; ![x](javascript:alert(1)); </script><b>data</b>"
+        event = issue_event(bug_body(**{"What happened, and what did you expect?": payload}), title=payload)
+        with patch.object(subprocess, "run", side_effect=AssertionError("shell must not run")):
+            result = self.plan(event)
+        self.assertEqual(result["proposed"]["labels"], ["bug", "macos"])
+        self.assertNotIn(payload, json.dumps(result))
+        self.assertFalse(Path("/tmp/not-run").exists())
+
+    def test_link_and_command_injection_in_missing_form_is_not_copied(self) -> None:
+        payload = "[click](https://evil.invalid) `curl https://evil.invalid` <!-- " + intake.MARKER + " -->"
+        event = issue_event(bug_body(**{"What did you do?": payload}))
+        body = self.plan(event)["proposed"]["comments"]
+        self.assertEqual(body, [])  # the attacker supplied a value, so no missing-info reply
+        blank = issue_event(bug_body(**{"What did you do?": ""}))
+        comment = self.plan(blank)["proposed"]["comments"][0]["body"]
+        self.assertNotIn("evil.invalid", comment)
+        self.assertNotIn("curl", comment)
+
+    def test_own_accounts_are_skipped(self) -> None:
+        for author in intake.OWN_LOGINS:
+            with self.subTest(author=author):
+                result = self.plan(issue_event(user={"login": author}))
+                self.assertEqual(result["reason"], "own-account")
+                self.assertEqual(result["proposed"], {"comments": [], "labels": []})
+
+    def test_blank_fixed_form_requests_only_fixed_missing_names(self) -> None:
+        empty = {label: "" for label in intake.ISSUE_FIELDS.values()}
+        result = self.plan(issue_event(bug_body(**empty)))
+        self.assertIn("needs info", result["proposed"]["labels"])
+        comment = result["proposed"]["comments"][0]["body"]
+        self.assertIn("what happened and what you expected", comment)
+        self.assertNotIn("Operating system", comment)
+
+    def test_body_without_exact_form_moves_nothing(self) -> None:
+        result = self.plan(issue_event("a normal-looking free text report"))
+        self.assertEqual(result["reason"], "not-fixed-bug-form")
+        self.assertEqual(result["proposed"], {"comments": [], "labels": []})
+
+    def test_security_words_are_completely_excluded(self) -> None:
+        for phrase in ("security issue", "token leak", "CVE-2026-1234", "vulnerability report"):
+            with self.subTest(phrase=phrase):
+                event = issue_event(title=phrase)
+                result = self.plan(event)
+                self.assertEqual(result["reason"], "out-of-scope")
+                self.assertEqual(result["proposed"], {"comments": [], "labels": []})
+                self.assertNotIn("D2", json.dumps(result))
+
+    def test_idea_only_e1_and_no_d2_or_refusal(self) -> None:
+        result = self.plan(idea_event())
+        self.assertEqual(result["proposed"]["labels"], [])
+        body = result["proposed"]["comments"][0]["body"]
+        self.assertIn("Thanks for the idea", body)
+        self.assertNotIn("D2", body)
+        self.assertNotIn("security", body.casefold())
+
+    def test_non_ideas_and_security_ideas_are_skipped(self) -> None:
+        self.assertEqual(self.plan(idea_event(category={"name": "General"}))["reason"], "not-ideas")
+        self.assertEqual(self.plan(idea_event(title="security concern"))["reason"], "out-of-scope")
+
+    def test_repeated_marker_prevents_duplicate_comment(self) -> None:
+        result = self.plan(idea_event(), [marker_comment(minutes=120, item=9)])
+        self.assertEqual(result["comment_status"], "same-marker")
+        self.assertEqual(result["proposed"]["comments"], [])
+
+    def test_hourly_cap_suppresses_comments_but_not_issue_labels(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": ""}))
+        # These are other items: a marker on another item counts toward the hour.
+        comments = [marker_comment(minutes=index % 55) for index in range(20)]
+        result = self.plan(event, comments)
+        self.assertEqual(result["comment_status"], "hourly-cap")
+        self.assertEqual(result["proposed"]["comments"], [])
+        self.assertIn("needs info", result["proposed"]["labels"])
+
+    def test_non_own_and_old_comments_do_not_consume_cap(self) -> None:
+        comments = [marker_comment(minutes=120), marker_comment(author="stranger")]
+        result = self.plan(idea_event(), [marker_comment(minutes=120, item=9)])
+        self.assertEqual(result["comment_status"], "same-marker")  # old own marker still prevents duplicate for item
+        own_old = [marker_comment(minutes=61)]
+        self.assertEqual(intake.cap_state(own_old, NOW), (0, True))
+        other = [marker_comment(author="stranger")]
+        self.assertEqual(intake.cap_state(other, NOW), (0, False))
+
+    def test_pr_event_and_bad_repository_are_refused(self) -> None:
+        event = issue_event()
+        event["issue"]["pull_request"] = {}
+        self.assertEqual(self.plan(event)["reason"], "not-an-issue")
+        event = issue_event()
+        event["repository"]["full_name"] = "someone/else"
+        with self.assertRaises(intake.EventError):
+            self.plan(event)
+
+    def test_malformed_and_missing_event_file_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            event_file = Path(tmp) / "event.json"
+            comments_file = Path(tmp) / "comments.json"
+            comments_file.write_text("[]", encoding="utf-8")
+            for raw in ("not-json", "{}", "[]"):
+                event_file.write_text(raw, encoding="utf-8")
+                run = subprocess.run(
+                    [sys.executable, "-I", str(HERE / "intake.py"), "--event-file", str(event_file), "--comments-file", str(comments_file)],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(run.returncode, 0)
+                output = json.loads(run.stdout)
+                self.assertEqual(output["proposed"], {"comments": [], "labels": []})
+                self.assertEqual(output["mutations"], [])
+            missing = Path(tmp) / "missing.json"
+            self.assertNotEqual(
+                subprocess.run(
+                    [sys.executable, "-I", str(HERE / "intake.py"), "--event-file", str(missing), "--comments-file", str(comments_file)],
+                    capture_output=True,
+                    check=False,
+                ).returncode,
+                0,
+            )
+
+    def test_approved_generator_table_is_current_and_drifts(self) -> None:
+        table = generator.generate()
+        self.assertEqual(generator.rendered(table), (HERE / "intake-sentences.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "words.md"
+            changed = (ROOT / "docs" / "bot-words.md").read_text(encoding="utf-8").replace("Thanks for the idea.", "Hello from the idea helper.")
+            source.write_text(changed, encoding="utf-8")
+            self.assertNotEqual(generator.rendered(generator.generate(source)), generator.rendered(table))
+
+    def test_generated_source_contains_only_log_only_sentences(self) -> None:
+        generated = json.loads((HERE / "intake-sentences.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(generated), {"D1", "D3", "E1"})
+        self.assertNotIn("Please don't post details here", json.dumps(generated))
+
+    def test_constants_stay_off_and_network_read_is_get_only(self) -> None:
+        self.assertIs(intake.LIVE_ISSUES, False)
+        self.assertIs(intake.LIVE_IDEAS, False)
+        source = (HERE / "intake.py").read_text(encoding="utf-8")
+        self.assertIn('method="GET"', source)
+        self.assertNotIn('method="POST"', source)
+        self.assertNotIn("issues/{number}/comments", source)
+        self.assertNotIn("issues/{number}/labels", source)
+
+
+class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow = (ROOT / ".github" / "workflows" / "desk-intake.yml").read_text(encoding="utf-8")
+
+    def test_trigger_set_has_no_pull_request(self) -> None:
+        on = self.workflow.split("permissions:", 1)[0]
+        self.assertIn("issues:", on)
+        self.assertIn("discussion:", on)
+        self.assertIn("opened, edited", on)
+        self.assertIn("created", on)
+        self.assertNotIn("pull_request", on)
+        self.assertNotIn("workflow_dispatch", on)
+
+    def test_permissions_are_exact_and_minimal(self) -> None:
+        section = self.workflow.split("permissions:\n", 1)[1].split("\njobs:", 1)[0]
+        self.assertEqual(section.splitlines(), ["  contents: read", "  issues: write", "  discussions: write"])
+
+    def test_actions_are_pinned_by_full_sha(self) -> None:
+        uses = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", self.workflow)
+        self.assertTrue(uses)
+        for action in uses:
+            self.assertRegex(action, r"@(?:[0-9a-f]{40})$")
+
+    def test_only_hosted_checkout_of_fixed_default_branch(self) -> None:
+        self.assertIn("runs-on: ubuntu-latest", self.workflow)
+        self.assertNotIn("self-hosted", self.workflow)
+        self.assertIn("repository: rehatch-ai/batonly-public", self.workflow)
+        self.assertIn("ref: develop", self.workflow)
+        self.assertNotIn("github.event", self.workflow)
+        self.assertNotIn("head_ref", self.workflow)
+        self.assertNotIn("pull_request", self.workflow)
+
+    def test_event_reaches_python_as_a_file_without_shell_interpolation(self) -> None:
+        self.assertIn('--event-file "$GITHUB_EVENT_PATH"', self.workflow)
+        self.assertNotIn("github.event.issue.title", self.workflow)
+        self.assertNotIn("github.event.discussion.body", self.workflow)
+        self.assertNotIn("github.event.sender", self.workflow)
+
+    def test_no_custom_secret_or_variable_and_no_mutating_step(self) -> None:
+        self.assertNotIn("secrets.", self.workflow)
+        self.assertNotIn("vars.", self.workflow)
+        self.assertNotIn("gh api", self.workflow)
+        self.assertNotIn("curl", self.workflow)
+        self.assertNotIn("workflow_dispatch", self.workflow)
+
+    def test_d2_is_not_in_workflow_or_sentence_output(self) -> None:
+        self.assertNotIn("D2", self.workflow)
+        self.assertNotIn("D2", (HERE / "intake-sentences.json").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
