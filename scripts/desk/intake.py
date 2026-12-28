@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan the Desk intake actions and, in Actions, apply the issue-only plan.
+"""Plan the Desk intake actions and, in Actions, apply the approved live plan.
 
 The event is untrusted input and is always read from a file. Text is used only
 as parsed data; it is never put in a shell command, an output expression, or a
@@ -22,7 +22,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 LIVE_ISSUES = True
-LIVE_IDEAS = False
+LIVE_IDEAS = True
 
 MARKER = "<!-- batonly-desk-intake:v1 -->"
 MAX_COMMENTS_PER_HOUR = 20
@@ -357,8 +357,8 @@ def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: dateti
 
 MAX_API_PAGES = 10
 GRAPHQL_DISCUSSIONS = """
-query DeskRecentDiscussions($cursor: String) {
-  repository(owner: "rehatch-ai", name: "batonly-public") {
+query DeskRecentDiscussions($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
     discussions(first: 100, after: $cursor,
                 orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
@@ -375,14 +375,28 @@ query DeskRecentDiscussions($cursor: String) {
 }
 """
 GRAPHQL_DISCUSSION_COMMENTS = """
-query DeskDiscussionComments($number: Int!, $before: String) {
-  repository(owner: "rehatch-ai", name: "batonly-public") {
+query DeskDiscussionComments($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
     discussion(number: $number) {
       comments(last: 100, before: $before) {
         pageInfo { hasPreviousPage startCursor }
         nodes { id body author { login } createdAt }
       }
     }
+  }
+}
+"""
+GRAPHQL_DISCUSSION_ID = """
+query DeskDiscussionId($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    discussion(number: $number) { id }
+  }
+}
+"""
+GRAPHQL_ADD_DISCUSSION_COMMENT = """
+mutation DeskAddDiscussionComment($subject: ID!, $body: String!) {
+  addDiscussionComment(input: {discussionId: $subject, body: $body}) {
+    comment { id }
   }
 }
 """
@@ -443,13 +457,25 @@ def parse_timestamp(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def read_discussion_comments(token: str, cutoff: datetime) -> tuple[list[dict[str, Any]], bool]:
+def parse_repository(repository: str) -> tuple[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise EventError("repository is invalid")
+    return tuple(repository.split("/", 1))  # type: ignore[return-value]
+
+
+def read_discussion_comments(
+    token: str, cutoff: datetime, repository: str = FIXED_REPOSITORY
+) -> tuple[list[dict[str, Any]], bool]:
     """Read recent repo comments and paginate every recent discussion's comments."""
     endpoint = "https://api.github.com/graphql"
+    owner, name = parse_repository(repository)
     comments: list[dict[str, Any]] = []
     cursor: str | None = None
     for _ in range(MAX_API_PAGES):
-        data, _ = request_json(endpoint, token, {"query": GRAPHQL_DISCUSSIONS, "variables": {"cursor": cursor}})
+        data, _ = request_json(endpoint, token, {
+            "query": GRAPHQL_DISCUSSIONS,
+            "variables": {"owner": owner, "name": name, "cursor": cursor},
+        })
         if not isinstance(data, dict) or data.get("errors"):
             return [], False
         connection = ((data.get("data") or {}).get("repository") or {}).get("discussions")
@@ -495,7 +521,7 @@ def read_discussion_comments(token: str, cutoff: datetime) -> tuple[list[dict[st
                     return [], False
                 payload = {
                     "query": GRAPHQL_DISCUSSION_COMMENTS,
-                    "variables": {"number": number, "before": before},
+                    "variables": {"owner": owner, "name": name, "number": number, "before": before},
                 }
                 prior, _ = request_json(endpoint, token, payload)
                 if not isinstance(prior, dict) or prior.get("errors"):
@@ -536,20 +562,23 @@ def merge_comments(pages: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     return merged
 
 
-def read_comments(event_name: str, number: int) -> tuple[list[dict[str, Any]], str | None]:
+def read_comments(
+    event_name: str, number: int, repository: str = FIXED_REPOSITORY
+) -> tuple[list[dict[str, Any]], str | None]:
     """Read bounded, paginated cap state and complete duplicate history."""
     token = os.environ.get("GH_TOKEN", "")
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    parse_repository(repository)
     if not token or api != "https://api.github.com":
         return [], "cap-unavailable"
-    base = f"{api}/repos/{FIXED_REPOSITORY}"
+    base = f"{api}/repos/{repository}"
     cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
     pages: list[list[dict[str, Any]]] = []
     try:
         if event_name == "issues":
             recent_url = f"{base}/issues/comments?since={quote(cutoff.isoformat().replace('+00:00', 'Z'), safe='')}&per_page=100"
         elif event_name == "discussion":
-            recent, ok = read_discussion_comments(token, cutoff)
+            recent, ok = read_discussion_comments(token, cutoff, repository)
             if not ok:
                 return [], "cap-unavailable"
             pages.append(recent)
@@ -571,14 +600,18 @@ def read_comments(event_name: str, number: int) -> tuple[list[dict[str, Any]], s
     return merge_comments(pages), None
 
 
-def validate_repository(event: dict[str, Any]) -> None:
-    repository = object_value(event.get("repository"), "repository")
-    if repository.get("full_name") != FIXED_REPOSITORY:
+def validate_repository(event: dict[str, Any], repository: str = FIXED_REPOSITORY) -> None:
+    event_repository = object_value(event.get("repository"), "repository")
+    parse_repository(repository)
+    if event_repository.get("full_name") != repository:
         raise EventError("repository is not the fixed repository")
 
 
-def plan(event: dict[str, Any], comments: list[dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
-    validate_repository(event)
+def plan(
+    event: dict[str, Any], comments: list[dict[str, Any]] | None = None,
+    now: datetime | None = None, repository: str = FIXED_REPOSITORY,
+) -> dict[str, Any]:
+    validate_repository(event, repository)
     action = event.get("action")
     if not isinstance(action, str):
         raise EventError("action is missing")
@@ -597,9 +630,7 @@ def plan(event: dict[str, Any], comments: list[dict[str, Any]] | None = None, no
 
 
 def apply_issue_plan(event: dict[str, Any], result: dict[str, Any], token: str) -> None:
-    """Apply only a validated issue plan; Ideas and all skips remain dry."""
-    if LIVE_IDEAS:
-        raise EventError("Ideas cannot be live")
+    """Apply only a validated issue plan; all skips remain dry."""
     if not LIVE_ISSUES:
         result["mode"] = "log-only"
         result["mutations"] = []
@@ -664,16 +695,143 @@ def apply_issue_plan(event: dict[str, Any], result: dict[str, Any], token: str) 
     result["mutations"] = mutations
 
 
+def request_discussion_write(
+    number: int, body: str, token: str, repository: str = FIXED_REPOSITORY
+) -> None:
+    """Resolve a discussion in the fixed repository, then post one E1 comment."""
+    if not valid_item_number(number):
+        raise EventError("discussion number is invalid")
+    if not token:
+        raise EventError("write token is unavailable")
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise EventError("live writes require GitHub Actions")
+    owner, name = parse_repository(repository)
+    environment = {**os.environ, "GH_TOKEN": token}
+    command = [
+        "gh", "api", "graphql", "--hostname", FIXED_API_HOST,
+        "--input", "-",
+    ]
+    lookup = subprocess.run(
+        command,
+        input=json.dumps({
+            "query": GRAPHQL_DISCUSSION_ID,
+            "variables": {"owner": owner, "name": name, "number": number},
+        }, separators=(",", ":")),
+        text=True,
+        capture_output=True,
+        env=environment,
+        check=False,
+    )
+    if lookup.returncode != 0:
+        raise RuntimeError("GitHub discussion lookup failed")
+    try:
+        response = json.loads(lookup.stdout)
+        subject = ((response.get("data") or {}).get("repository") or {}).get("discussion") or {}
+        subject_id = subject.get("id")
+    except (AttributeError, json.JSONDecodeError):
+        raise EventError("discussion lookup result is invalid") from None
+    if not isinstance(subject_id, str) or not subject_id:
+        raise EventError("discussion is unknown")
+    mutation = subprocess.run(
+        command,
+        input=json.dumps({
+            "query": GRAPHQL_ADD_DISCUSSION_COMMENT,
+            "variables": {"subject": subject_id, "body": body},
+        }, separators=(",", ":")),
+        text=True,
+        capture_output=True,
+        env=environment,
+        check=False,
+    )
+    if mutation.returncode != 0:
+        raise RuntimeError("GitHub discussion comment write failed")
+    try:
+        response = json.loads(mutation.stdout)
+        comment_id = (((response.get("data") or {}).get("addDiscussionComment") or {}).get("comment") or {}).get("id")
+    except (AttributeError, json.JSONDecodeError):
+        raise EventError("discussion write result is invalid") from None
+    if not isinstance(comment_id, str) or not comment_id:
+        raise RuntimeError("GitHub discussion comment was not confirmed")
+
+
+def apply_idea_plan(
+    event: dict[str, Any], result: dict[str, Any], token: str,
+    repository: str = FIXED_REPOSITORY,
+) -> None:
+    """Apply exactly one validated E1 comment for an Ideas discussion."""
+    discussion = event.get("discussion")
+    if not isinstance(discussion, dict) or not LIVE_IDEAS:
+        result["mode"] = "log-only"
+        result["mutations"] = []
+        return
+    validate_repository(event, repository)
+    number = discussion.get("number")
+    if not valid_item_number(number):
+        raise EventError("discussion number is invalid")
+    category = discussion.get("category")
+    item = result.get("item")
+    if (
+        not isinstance(category, dict) or category.get("name") != "Ideas"
+        or is_security(discussion)
+    ):
+        return
+    if (
+        result.get("status") != "plan"
+        or not isinstance(item, dict)
+        or item.get("type") != "discussion"
+        or item.get("number") != number
+        or item.get("marker") != MARKER
+    ):
+        return
+    proposed = result.get("proposed")
+    cap = result.get("cap")
+    comments = proposed.get("comments") if isinstance(proposed, dict) else None
+    labels = proposed.get("labels") if isinstance(proposed, dict) else None
+    if not isinstance(comments, list) or labels != []:
+        raise EventError("idea plan payload is invalid")
+    if not comments:
+        if result.get("comment_status") not in {
+            "same-marker", "hourly-cap", "cap-unavailable",
+        }:
+            raise EventError("idea no-write plan is invalid")
+        return
+    if len(comments) != 1:
+        raise EventError("idea plan payload is invalid")
+    comment = comments[0]
+    body = comment.get("body") if isinstance(comment, dict) else None
+    expected = MARKER + "\n" + sentence(load_sentences(), "E1")
+    if (
+        result.get("comment_status") != "proposed"
+        or not isinstance(cap, dict)
+        or cap.get("state") != "available"
+        or comment.get("marker") != MARKER
+        or body != expected
+        or body.count(MARKER) != 1
+    ):
+        raise EventError("idea comment plan is invalid")
+    request_discussion_write(number, body, token, repository)
+    result["mode"] = "ideas-live"
+    result["mutations"] = [{"kind": "comment", "marker": MARKER}]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--event-file", required=True, type=Path)
     parser.add_argument("--comments-file", type=Path, help="test fixture; bypasses read-only API comment retrieval")
     parser.add_argument("--apply-issues", action="store_true", help="apply an issue-only plan from GitHub Actions")
+    parser.add_argument("--apply-ideas", action="store_true", help="apply an E1-only Ideas plan from GitHub Actions")
+    parser.add_argument("--proof-repository", help="same-code Actions proof target; otherwise forbidden")
     args = parser.parse_args(argv)
     try:
         event = json.loads(args.event_file.read_text(encoding="utf-8"))
         event = object_value(event, "event")
-        validate_repository(event)
+        if args.proof_repository:
+            if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REPOSITORY") != args.proof_repository:
+                raise EventError("proof repository is not this Actions repository")
+            repository = args.proof_repository
+        else:
+            repository = FIXED_REPOSITORY
+        validate_repository(event, repository)
         comments: list[dict[str, Any]] | None = None
         cap_error = None
         if args.comments_file:
@@ -694,8 +852,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise EventError("event kind is missing")
             if not valid_item_number(number):
                 raise EventError("item number is invalid")
-            comments, cap_error = read_comments(event_name, number)
-        result = plan(event, comments)
+            comments, cap_error = read_comments(event_name, number, repository)
+        result = plan(event, comments, repository=repository)
         if cap_error:
             # No comment is safe to propose when duplicate/hour state is
             # unknown. Fixed labels can still follow the plan.
@@ -704,6 +862,8 @@ def main(argv: list[str] | None = None) -> int:
             result["proposed"]["comments"] = []
         if args.apply_issues and isinstance(event.get("issue"), dict):
             apply_issue_plan(event, result, os.environ.get("GH_TOKEN", ""))
+        if args.apply_ideas and isinstance(event.get("discussion"), dict):
+            apply_idea_plan(event, result, os.environ.get("GH_TOKEN", ""), repository)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
     except (EventError, OSError, json.JSONDecodeError, RuntimeError) as exc:

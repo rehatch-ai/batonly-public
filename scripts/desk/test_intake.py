@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Security and layout tests for the log-only Desk intake lane."""
+"""Security and layout tests for the live Desk intake lane."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result["proposed"]["labels"], ["bug", "macos"])
         self.assertEqual(result["proposed"]["comments"], [])
         self.assertTrue(result["live"]["issues"])
-        self.assertFalse(result["live"]["ideas"])
+        self.assertTrue(result["live"]["ideas"])
         self.assertEqual(result["mutations"], [])
 
     def test_missing_info_has_d1_and_d3_and_needs_info(self) -> None:
@@ -266,17 +266,17 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(set(generated), {"D1", "D3", "E1"})
         self.assertNotIn("Please don't post details here", json.dumps(generated))
 
-    def test_live_switch_is_issues_only_and_planning_stays_dry(self) -> None:
-        self.assertIsInstance(intake.LIVE_ISSUES, bool)
-        self.assertIs(intake.LIVE_IDEAS, False)
+    def test_live_switch_preserves_issues_and_planning_stays_dry(self) -> None:
+        self.assertIs(intake.LIVE_ISSUES, True)
+        self.assertIs(intake.LIVE_IDEAS, True)
         result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
         self.assertEqual(result["mode"], "log-only")
         self.assertEqual(result["mutations"], [])
         source = (HERE / "intake.py").read_text(encoding="utf-8")
         self.assertIn('method="POST" if payload is not None else "GET"', source)
-        self.assertNotIn("mutation ", source)
-        self.assertNotIn("addComment", source)
+        self.assertIn("addDiscussionComment", source)
         self.assertNotIn("addLabelsToLabelable", source)
+        self.assertNotIn("addReply", source)
 
     def test_write_endpoints_are_fixed_and_item_number_is_validated(self) -> None:
         for kind, suffix in (("labels", "labels"), ("comment", "comments")):
@@ -313,17 +313,21 @@ class IntakeTests(unittest.TestCase):
             with self.assertRaises(intake.EventError):
                 intake.apply_issue_plan(issue_event(bug_body(**{"What did you do?": ""})), bad, "secret")
 
-    def test_live_apply_switch_off_is_a_clean_noop_but_ideas_still_refused(self) -> None:
-        event = issue_event(bug_body(**{"What did you do?": ""}))
-        result = self.plan(event)
+    def test_one_line_live_switches_are_clean_noops(self) -> None:
+        issue = issue_event(bug_body(**{"What did you do?": ""}))
+        issue_result = self.plan(issue)
         with patch.object(intake, "LIVE_ISSUES", False), patch.object(intake, "request_issue_write") as write:
-            intake.apply_issue_plan(event, result, "secret")
+            intake.apply_issue_plan(issue, issue_result, "secret")
         write.assert_not_called()
-        self.assertEqual(result["mode"], "log-only")
-        self.assertEqual(result["mutations"], [])
-        with patch.object(intake, "LIVE_ISSUES", False), patch.object(intake, "LIVE_IDEAS", True):
-            with self.assertRaisesRegex(intake.EventError, "Ideas"):
-                intake.apply_issue_plan(event, result, "secret")
+        self.assertEqual(issue_result["mode"], "log-only")
+        self.assertEqual(issue_result["mutations"], [])
+        idea = idea_event()
+        idea_result = self.plan(idea)
+        with patch.object(intake, "LIVE_IDEAS", False), patch.object(intake, "request_discussion_write") as write:
+            intake.apply_idea_plan(idea, idea_result, "secret")
+        write.assert_not_called()
+        self.assertEqual(idea_result["mode"], "log-only")
+        self.assertEqual(idea_result["mutations"], [])
 
     def test_main_is_clean_log_only_with_live_issues_off(self) -> None:
         event = issue_event(bug_body(**{"What did you do?": ""}))
@@ -373,6 +377,73 @@ class IntakeTests(unittest.TestCase):
         with patch.object(intake, "request_issue_write") as write:
             intake.apply_issue_plan(event, result, "secret")
         self.assertEqual([call.args[0] for call in write.call_args_list], ["labels"])
+
+    def test_discussion_write_resolves_fixed_repo_then_confirms_comment(self) -> None:
+        lookup = subprocess.CompletedProcess([], 0, json.dumps({
+            "data": {"repository": {"discussion": {"id": "D_test"}}}
+        }), "")
+        written = subprocess.CompletedProcess([], 0, json.dumps({
+            "data": {"addDiscussionComment": {"comment": {"id": "DC_test"}}}
+        }), "")
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True):
+            with patch.object(intake.subprocess, "run", side_effect=[lookup, written]) as run:
+                intake.request_discussion_write(9, "fixed E1", "secret")
+        self.assertEqual(run.call_count, 2)
+        first = json.loads(run.call_args_list[0].kwargs["input"])
+        second = json.loads(run.call_args_list[1].kwargs["input"])
+        self.assertEqual(first["variables"], {
+            "owner": "rehatch-ai", "name": "batonly-public", "number": 9,
+        })
+        self.assertIn("repository(owner: $owner, name: $name)", first["query"])
+        self.assertEqual(second["variables"], {"subject": "D_test", "body": "fixed E1"})
+        self.assertIn("addDiscussionComment", second["query"])
+        self.assertNotIn("addReply", second["query"])
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][:3], ["gh", "api", "graphql"])
+            self.assertFalse(call.kwargs.get("shell", False))
+            self.assertEqual(call.kwargs["env"]["GH_TOKEN"], "secret")
+
+    def test_live_idea_apply_posts_exactly_one_e1(self) -> None:
+        event = idea_event()
+        result = self.plan(event)
+        with patch.object(intake, "request_discussion_write") as write:
+            intake.apply_idea_plan(event, result, "secret")
+        write.assert_called_once_with(
+            9, result["proposed"]["comments"][0]["body"], "secret", intake.FIXED_REPOSITORY,
+        )
+        self.assertEqual(result["mode"], "ideas-live")
+        self.assertEqual(result["mutations"], [{"kind": "comment", "marker": intake.MARKER}])
+
+    def test_live_idea_apply_honours_marker_and_cap_no_write_plans(self) -> None:
+        event = idea_event()
+        plans = (
+            self.plan(event, [marker_comment(item=9)]),
+            self.plan(event, [marker_comment(minutes=index) for index in range(20)]),
+        )
+        for result in plans:
+            with self.subTest(status=result["comment_status"]), patch.object(
+                intake, "request_discussion_write"
+            ) as write:
+                intake.apply_idea_plan(event, result, "secret")
+                write.assert_not_called()
+                self.assertEqual(result["mutations"], [])
+
+    def test_live_idea_apply_refuses_tampering_and_guarded_discussions(self) -> None:
+        event = idea_event()
+        result = self.plan(event)
+        result["proposed"]["comments"][0]["body"] += "\nattacker text"
+        with self.assertRaises(intake.EventError):
+            intake.apply_idea_plan(event, result, "secret")
+        for guarded in (
+            idea_event(user={"login": "batonly-bot"}),
+            idea_event(category={"name": "General"}),
+            idea_event(title="security concern"),
+        ):
+            result = self.plan(guarded)
+            with patch.object(intake, "request_discussion_write") as write:
+                intake.apply_idea_plan(guarded, result, "secret")
+                write.assert_not_called()
+                self.assertEqual(result["mutations"], [])
 
     def test_discussion_comment_api_uses_plural_path(self) -> None:
         with patch.object(intake, "read_rest_pages", side_effect=[([], True), ([], True)]) as rest:
@@ -445,8 +516,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_permissions_are_exact_and_minimal(self) -> None:
         section = self.workflow.split("permissions:\n", 1)[1].split("\n\nconcurrency:", 1)[0]
-        self.assertEqual(section.splitlines(), ["  contents: read", "  issues: write"])
-        self.assertNotIn("discussions: write", self.workflow)
+        self.assertEqual(section.splitlines(), [
+            "  contents: read", "  issues: write", "  discussions: write",
+        ])
 
     def test_actions_are_pinned_by_full_sha(self) -> None:
         uses = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", self.workflow)
@@ -464,7 +536,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("pull_request", self.workflow)
 
     def test_event_reaches_python_as_a_file_without_shell_interpolation(self) -> None:
-        self.assertIn('--event-file "$GITHUB_EVENT_PATH" --apply-issues', self.workflow)
+        self.assertIn('--event-file "$GITHUB_EVENT_PATH" --apply-issues --apply-ideas', self.workflow)
         self.assertNotIn("github.event.issue.title", self.workflow)
         self.assertNotIn("github.event.discussion.body", self.workflow)
         self.assertNotIn("github.event.sender", self.workflow)
@@ -472,6 +544,7 @@ class WorkflowTests(unittest.TestCase):
     def test_live_write_step_uses_only_github_actions_token(self) -> None:
         self.assertIn("GH_TOKEN: ${{ github.token }}", self.workflow)
         self.assertIn("--apply-issues", self.workflow)
+        self.assertIn("--apply-ideas", self.workflow)
         self.assertNotIn("secrets.", self.workflow)
         self.assertNotIn("vars.", self.workflow)
         self.assertNotIn("curl", self.workflow)
