@@ -23,11 +23,11 @@ The table is generated from these sources and cannot drift from them:
 
 ## Other runtime versions: "not supported yet"
 
-If someone reports a problem with an OpenClaw or Hermes version that is not in the table above, it is **not supported yet**, and it is not a Batonly bug. Nobody chases it ([docs/dev/scope.md](dev/scope.md), rules 1 and 2). Add the label `not supported yet` to the issue or pull request and post this standard answer:
+If someone reports a problem with an OpenClaw or Hermes version that is not in the table above, it is **not supported yet**, and it is not a Batonly bug. Nobody chases it ([docs/dev/scope.md](dev/scope.md), rules 1 and 2). The helper bot adds the label `not supported yet` and posts sentence D4 of [docs/bot-words.md](bot-words.md). A person who answers by hand adds the same label and may post this longer answer instead:
 
 > Thanks for the report. That runtime version is not in the supported table on this page, so it is not supported yet. It is not a Batonly bug and we do not chase it. We support a version only after its contract tests pass and its settings are reviewed ([docs/dev/scope.md](dev/scope.md), rule 1). Running the contract tests against it and posting the result helps (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
-This wording is interim: the one file of sentences, [docs/bot-words.md](bot-words.md) (R11, worded by Dee, draft until the maintainer approves it), will own the final words and replace the answer above once he does.
+The longer answer also says how to help with the contract tests, which D4 does not. Every sentence the helper bot posts is in [docs/bot-words.md](bot-words.md).
 
 The label is made in the repository with this name, colour and description:
 
