@@ -1,0 +1,5 @@
+{
+  "D1": "Thanks for reporting this. I'm Batonly's helper bot. To look into it we still need: {the missing ones, from: what happened and what you expected; the steps to make it happen; which Batonly version you have}. Please add them to this issue. The maintainer reads new issues twice a week.",
+  "D3": "The maintainer will answer within the time promised in [LINK: GOVERNANCE.md, heading \"Response times we keep\"]: new issues are read twice a week, and a pull request gets a first review within 7 days, or a label saying why not.",
+  "E1": "Thanks for the idea. I'm Batonly's helper bot, and the maintainer makes the final decision. New ideas are read twice a week."
+}
