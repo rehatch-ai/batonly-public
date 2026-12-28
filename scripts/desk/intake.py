@@ -208,16 +208,9 @@ def request_issue_write(kind: str, number: int, payload: dict[str, Any], token: 
         raise EventError("write token is unavailable")
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise EventError("live writes require GitHub Actions")
+    # The workflow supplies the GitHub App installation token. It is not a
+    # user token, so there is deliberately no GET /user identity probe.
     environment = {**os.environ, "GH_TOKEN": token}
-    identity = subprocess.run(
-        ["gh", "api", "--hostname", FIXED_API_HOST, "user", "--jq", ".login"],
-        text=True,
-        capture_output=True,
-        env=environment,
-        check=False,
-    )
-    if identity.returncode != 0 or identity.stdout.strip().casefold() != "github-actions[bot]":
-        raise RuntimeError("GitHub Actions token identity was not verified")
     command = [
         "gh", "api", "--hostname", FIXED_API_HOST, "--method", "POST",
         "-H", "X-GitHub-Api-Version: 2022-11-28", endpoint, "--input", "-",
@@ -605,8 +598,12 @@ def plan(event: dict[str, Any], comments: list[dict[str, Any]] | None = None, no
 
 def apply_issue_plan(event: dict[str, Any], result: dict[str, Any], token: str) -> None:
     """Apply only a validated issue plan; Ideas and all skips remain dry."""
-    if not LIVE_ISSUES or LIVE_IDEAS:
-        raise EventError("live issue/Ideas switch mismatch")
+    if LIVE_IDEAS:
+        raise EventError("Ideas cannot be live")
+    if not LIVE_ISSUES:
+        result["mode"] = "log-only"
+        result["mutations"] = []
+        return
     issue = event.get("issue")
     if not isinstance(issue, dict):
         return

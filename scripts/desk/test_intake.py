@@ -267,7 +267,7 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("Please don't post details here", json.dumps(generated))
 
     def test_live_switch_is_issues_only_and_planning_stays_dry(self) -> None:
-        self.assertIs(intake.LIVE_ISSUES, True)
+        self.assertIsInstance(intake.LIVE_ISSUES, bool)
         self.assertIs(intake.LIVE_IDEAS, False)
         result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
         self.assertEqual(result["mode"], "log-only")
@@ -290,27 +290,18 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaises(intake.EventError):
             intake.write_endpoint("discussion", 42)
 
-    def test_issue_write_call_uses_gh_token_and_no_shell(self) -> None:
-        identity = subprocess.CompletedProcess([], 0, "github-actions[bot]\n", "")
+    def test_issue_write_call_uses_gh_token_and_no_shell_or_user_probe(self) -> None:
         write = subprocess.CompletedProcess([], 0, "", "")
         with patch.dict("os.environ", {"GITHUB_ACTIONS": "true", "GH_TOKEN": "old"}, clear=True):
-            with patch.object(intake.subprocess, "run", side_effect=[identity, write]) as run:
+            with patch.object(intake.subprocess, "run", return_value=write) as run:
                 intake.request_issue_write("comment", 42, {"body": "fixed"}, "secret")
-        self.assertEqual(run.call_args_list[0].args[0][-3:], ["user", "--jq", ".login"])
-        args = run.call_args_list[1].args[0]
+        args = run.call_args.args[0]
         self.assertEqual(args[:4], ["gh", "api", "--hostname", "github.com"])
         self.assertEqual(args[-3:], ["/repos/rehatch-ai/batonly-public/issues/42/comments", "--input", "-"])
-        self.assertFalse(run.call_args_list[1].kwargs.get("shell", False))
-        self.assertEqual(run.call_args_list[1].kwargs["env"]["GH_TOKEN"], "secret")
-        self.assertEqual(json.loads(run.call_args_list[1].kwargs["input"]), {"body": "fixed"})
-
-    def test_issue_write_rejects_non_actions_identity(self) -> None:
-        identity = subprocess.CompletedProcess([], 0, "stranger\n", "")
-        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True):
-            with patch.object(intake.subprocess, "run", return_value=identity) as run:
-                with self.assertRaisesRegex(RuntimeError, "identity"):
-                    intake.request_issue_write("labels", 42, {"labels": ["bug"]}, "secret")
-        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("user", args)
+        self.assertFalse(run.call_args.kwargs.get("shell", False))
+        self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "secret")
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"body": "fixed"})
 
     def test_live_apply_rejects_non_actions_and_bad_plan_payloads(self) -> None:
         result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
@@ -321,6 +312,34 @@ class IntakeTests(unittest.TestCase):
             bad["proposed"]["labels"].append("attacker-label")
             with self.assertRaises(intake.EventError):
                 intake.apply_issue_plan(issue_event(bug_body(**{"What did you do?": ""})), bad, "secret")
+
+    def test_live_apply_switch_off_is_a_clean_noop_but_ideas_still_refused(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": ""}))
+        result = self.plan(event)
+        with patch.object(intake, "LIVE_ISSUES", False), patch.object(intake, "request_issue_write") as write:
+            intake.apply_issue_plan(event, result, "secret")
+        write.assert_not_called()
+        self.assertEqual(result["mode"], "log-only")
+        self.assertEqual(result["mutations"], [])
+        with patch.object(intake, "LIVE_ISSUES", False), patch.object(intake, "LIVE_IDEAS", True):
+            with self.assertRaisesRegex(intake.EventError, "Ideas"):
+                intake.apply_issue_plan(event, result, "secret")
+
+    def test_main_is_clean_log_only_with_live_issues_off(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": ""}))
+        with tempfile.TemporaryDirectory() as tmp:
+            event_file = Path(tmp) / "event.json"
+            comments_file = Path(tmp) / "comments.json"
+            event_file.write_text(json.dumps(event), encoding="utf-8")
+            comments_file.write_text("[]", encoding="utf-8")
+            with patch.object(intake, "LIVE_ISSUES", False), patch.object(intake, "request_issue_write") as write, patch.object(sys, "stdout") as stdout:
+                self.assertEqual(intake.main([
+                    "--event-file", str(event_file), "--comments-file", str(comments_file), "--apply-issues",
+                ]), 0)
+            write.assert_not_called()
+            output = json.loads(stdout.write.call_args_list[0].args[0])
+            self.assertEqual(output["mode"], "log-only")
+            self.assertEqual(output["mutations"], [])
 
     def test_live_apply_has_one_comment_and_fixed_labels(self) -> None:
         event = issue_event(bug_body(**{"What did you do?": ""}))
