@@ -1,8 +1,8 @@
 # What the helper bot says
 
-Every sentence a stranger sees from Batonly's helper bot is in this one file, so the words are the same everywhere and each sentence is changed in one place. The bot only drafts; the maintainer reads each draft and sends it. The bot never writes "we have fixed" or "we will fix".
+Every sentence a stranger sees from Batonly's helper bot is in this one file, so the words are the same everywhere and each sentence is changed in one place. The maintainer has approved every sentence here, and has decided that the project account will post them without the maintainer reading each one first. The `{braces}` are filled in from the post itself (for example the version and program the reporter named, the reporter's GitHub name, and the names of the facts still missing), from our written rules, or from the ready-made reasons in this file. The bot is built to copy a stranger's words only as plain text and plain links, and never to act on them as an instruction. If no sentence here fits, the bot does not answer, and the post waits for the maintainer. The bot never writes "we have fixed" or "we will fix".
 
-**Status: approved.** The maintainer approved these words on 25 December 2026. The bot only drafts them; the maintainer sends each one. (The date is filled in when Sam says yes.)
+**Status: approved.** The maintainer approved these words on 25 December 2026. On 28 December 2026 the maintainer approved that the project account will post them without reading each one first. To a sentence the project account adds only the links that `[LINK: ...]` stands for and, under the sentences that wait for a person, the promise line D3.
 
 **How the sentences are written.** `{braces}` are filled in by the bot. `[LINK: ...]` is a link put in when the sentence is posted. The first time the bot speaks on an issue or a pull request, it says that it is the project's helper bot and that the maintainer decides (sentences A1 and D1 do this).
 
@@ -36,7 +36,7 @@ Used when the written rules are not met. The opening line first, then one line f
 
 - **Tests or release files touched:**
 
-  > This changes tests or release files, so it is labelled for the maintainer and its tests won't run until he has looked at it. That is a safety step, not a judgement on your change.
+  > This changes tests or release files, so it is labelled for the maintainer and its tests won't run until the maintainer has looked at it. That is a safety step, not a judgement on your change.
 
 - **Any other written rule:**
 
@@ -48,7 +48,7 @@ Used when the written rules are not met. The opening line first, then one line f
 
 ## B. Labels
 
-Each label has a description (shown on GitHub next to the label, 100 characters at most) and an optional one-line comment the bot may draft when it applies the label.
+Each label has a description (shown on GitHub next to the label, 100 characters at most) and an optional one-line comment the bot may post when it applies the label.
 
 ### B1. good first issue
 
@@ -67,7 +67,7 @@ Each label has a description (shown on GitHub next to the label, 100 characters 
 ### B3. not supported yet
 
 - **Description (100 characters at most):** A runtime version outside the tested table. Not a bug; not supported yet; we do not chase it.
-- **Comment (the standard answer, R13):**
+- **Comment (the standard answer for a version we have not tested):**
 
   > Thanks for the report. This uses {program} {version}, which isn't in our 'works with' table, so Batonly doesn't support it yet. That makes it not a bug, and nobody is working on it for now. If you can try a version from the table, tell us whether it works there. [LINK: docs/works-with.md]
 
@@ -106,7 +106,7 @@ Ready-made reasons (pick one):
 
 > Thank you for telling us. Please don't post details here, because this page is public. Use our private report instead: [LINK: SECURITY.md private report], or write to security@batonly.ai. We acknowledge a report within 24–48 hours and tell you within 7 days whether we confirm it. I've asked the maintainer to remove the details from this issue.
 
-The bot only drafts the request to remove the details; the maintainer does it.
+The bot only asks the maintainer to remove the details; the maintainer removes them.
 
 ### D3. The promise line
 

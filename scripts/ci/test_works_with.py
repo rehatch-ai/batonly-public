@@ -95,7 +95,7 @@ class TheRealTree(unittest.TestCase):
         doc = read(ROOT, "docs/works-with.md")
         self.assertIn("not supported yet", doc)
         self.assertIn("not a Batonly bug", doc)
-        self.assertIn("interim", doc)
+        self.assertIn("posts sentence D4 of", doc)
         self.assertIn("docs/works-with-outside.json", doc)
         self.assertIn("--refresh", doc)
         self.assertIn("--check", doc)
