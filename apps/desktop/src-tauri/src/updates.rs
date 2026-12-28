@@ -69,6 +69,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::UpdaterExt;
 
 pub mod fetch;
+mod package_install;
 pub mod unfinished;
 
 use fetch::{FetchError, What};
@@ -1871,7 +1872,7 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), UpdateError> 
             found.update.install(bytes).map_err(|e| {
                 // The installer did not start: no start follows.
                 unfinished::forget(&note_dir);
-                install_failed(&e)
+                package_install::install_error(&e)
             })
         })
         .await;
