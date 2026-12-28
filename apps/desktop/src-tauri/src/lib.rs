@@ -41,6 +41,8 @@ mod key_store_identity_gone_tests;
 mod navigation;
 mod notices;
 mod offer;
+#[cfg(test)]
+mod update_not_installed_tests;
 // C60 (#1461): the six old pairing commands cannot be called.
 #[cfg(test)]
 mod old_pairing_gone_tests;
@@ -1266,7 +1268,7 @@ struct UpdateStatusView {
     /// Signing time of the newest release seen on this build's channel
     /// (unix seconds), or null.
     newest_signed_at: Option<u64>,
-    /// `{code, params}`: `update_key_changed`, `update_record_damaged`, `update_stale`, `update_never_verified`.
+    /// `{code, params}`: `update_key_changed`, `update_record_damaged`, `update_stale`, `update_never_verified`, `update_not_installed`.
     notices: Vec<billing::IpcError>,
     /// The last check was refused: its `{code, params}` or text, else null.
     refused: Option<CmdError>,
@@ -1289,7 +1291,9 @@ impl From<updates::Status> for UpdateStatusView {
                             .with("retired_key_id", retired.as_str())
                             .with("trusted_key_id", trusted.as_str())
                     }
-                    updates::Notice::RecordDamaged => billing::IpcError::new(n.code()),
+                    updates::Notice::RecordDamaged | updates::Notice::NotInstalled => {
+                        billing::IpcError::new(n.code())
+                    }
                     updates::Notice::Stale { signed_at } => {
                         billing::IpcError::new(n.code()).with("signed_at", *signed_at)
                     }
@@ -1324,6 +1328,7 @@ fn watch_updates(handle: AppHandle) {
         return;
     }
     std::thread::spawn(move || {
+        updates::note_unfinished_install(&handle);
         std::thread::sleep(Duration::from_secs(15));
         loop {
             tauri::async_runtime::block_on(updates::check_and_announce(handle.clone()));
