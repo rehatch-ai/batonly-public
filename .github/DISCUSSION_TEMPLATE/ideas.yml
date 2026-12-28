@@ -1,0 +1,29 @@
+title: "Idea: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One idea per post, please. New ideas are read twice a week. Reactions show us what people want; they do not decide. The maintainer weighs each idea against what Batonly promises.
+
+        Security problems never go here. Use the private report in [SECURITY.md](https://github.com/rehatch-ai/batonly-public/blob/develop/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you have?
+      description: Say the problem, not the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: who
+    attributes:
+      label: Who has this problem?
+      description: You, the people you share with, or someone else? One line is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try?
+      description: With Batonly or with something else. "Nothing yet" is a fine answer.
+    validations:
+      required: true
