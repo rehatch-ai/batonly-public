@@ -25,8 +25,14 @@ function sizeText(bytes: number): string {
 }
 
 /**
+ * The words for `update_not_installed`: this start runs the same version as the start that began an update
+ * (Windows). The cause is not known to the app, so the words say "may". Shown as text, like the other notices.
+ */
+export const UPDATE_NOT_INSTALLED_TEXT = `The last update may not have been installed. If Windows asked for an administrator's approval and nobody gave it, nothing was changed, and this version of Batonly keeps working. To update, ask an administrator to install the new version from ${DOWNLOAD_URL}.`;
+
+/**
  * The words for a notice in `update_status` (ui-contract § 0.3): `update_key_changed` and
- * `update_record_damaged`, `update_stale`. Key IDs in the params are for the log, never shown. An unknown code is
+ * `update_record_damaged`, `update_stale`, `update_never_verified`, `update_not_installed`. Key IDs in the params are for the log, never shown. An unknown code is
  * ignored (null), as agent notices are.
  */
 export function updateNoticeText(notice: IpcError): string | null {
@@ -34,6 +40,7 @@ export function updateNoticeText(notice: IpcError): string | null {
     return "Batonly's release key was changed. Updates are signed with the new key from now on, and this computer no longer accepts the old one. Nothing to do.";
   if (notice.code === "update_record_damaged")
     return "Batonly's record of the updates it has seen was damaged, so it was set aside and started again. Update checks still work; the check against being offered an older update starts again from the next one.";
+  if (notice.code === "update_not_installed") return UPDATE_NOT_INSTALLED_TEXT;
   if (notice.code === "update_stale") {
     const at = (notice.params as Record<string, unknown> | undefined)?.signed_at;
     const day = isoDay(at);
