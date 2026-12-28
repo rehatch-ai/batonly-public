@@ -70,6 +70,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 pub mod fetch;
 mod package_install;
+pub mod unfinished;
 
 use fetch::{FetchError, What};
 
@@ -642,7 +643,7 @@ fn timestamp(unix: u64) -> Timestamp {
 /// `batonly update` keeps it in by default (`$BATONLY_DATA_DIR`, else
 /// `~/.config/batonly`), so both agree on what was seen.
 fn record_dir() -> DataDir {
-    DataDir::new(DataDir::default_root())
+    DataDir::new(record_dir_path())
 }
 
 /// Record what a check proved in `dir`'s `update-seen.json`, as
@@ -742,6 +743,11 @@ pub enum Notice {
         /// When this build was made, unix seconds.
         built_at: u64,
     },
+    /// An update was started on Windows and this start is still the old
+    /// version: the installer ended without installing (no administrator's
+    /// approval, error 1602). Nothing was changed. Raised once, at start,
+    /// from the note [`unfinished`] leaves (shown with the next offer).
+    NotInstalled,
 }
 
 impl Notice {
@@ -753,6 +759,7 @@ impl Notice {
             Self::RecordDamaged => "update_record_damaged",
             Self::Stale { .. } => "update_stale",
             Self::NeverVerified { .. } => "update_never_verified",
+            Self::NotInstalled => "update_not_installed",
         }
     }
 }
@@ -1779,6 +1786,26 @@ where
     result
 }
 
+/// At start: if the last start began an update that is not installed (the
+/// installer ended, see [`unfinished`]), raise [`Notice::NotInstalled`] and
+/// tell the window.
+pub fn note_unfinished_install<R: Runtime>(app: &AppHandle<R>) {
+    let running = app.package_info().version.to_string();
+    let outcome = unfinished::after_start(&record_dir_path(), &running);
+    if outcome == Some(unfinished::Outcome::NotInstalled) {
+        batonly_core::elog!(
+            "batonly: the last update may not have been installed (the same version is running as when it began)"
+        );
+        with_status(|status| status.note(Notice::NotInstalled));
+        let _ = app.emit_to(crate::windows::MAIN, crate::STATUS_EVENT, ());
+    }
+}
+
+/// The path of [`record_dir`].
+fn record_dir_path() -> std::path::PathBuf {
+    DataDir::default_root()
+}
+
 /// Restart after an install, leaving the note that tells the new start
 /// its launch arguments are the old start's (`open_arg::restart`).
 fn restart_app<R: Runtime>(app: &AppHandle<R>) -> ! {
@@ -1836,10 +1863,17 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), UpdateError> 
     let pause = crate::connector_service::UpdatePause::system();
     let install = async {
         let installed = around_install(&pause, || {
-            found
-                .update
-                .install(bytes)
-                .map_err(|e| package_install::install_error(&e))
+            // Windows: the installer takes over and ends this process, so
+            // the next start tells whether it installed ([`unfinished`]).
+            let note_dir = record_dir_path();
+            if cfg!(windows) {
+                unfinished::note_started(&note_dir, &found.update.current_version);
+            }
+            found.update.install(bytes).map_err(|e| {
+                // The installer did not start: no start follows.
+                unfinished::forget(&note_dir);
+                package_install::install_error(&e)
+            })
         })
         .await;
         match installed {
