@@ -386,7 +386,7 @@ fn key_change_message(channel: Channel, change: KeyChange, recorded: bool) -> St
         )
     };
     format!(
-        "Release key changed: the latest {channel} release is signed by Batonly's next release key (key ID {trusted}). {effect} Key changes are announced on https://batonly.ai (and in the README at https://github.com/sammyhuang/batonly); if this one isn't announced there, report it."
+        "Release key changed: the latest {channel} release is signed by Batonly's next release key (key ID {trusted}). {effect} Key changes are announced on https://batonly.ai (and in the README at https://github.com/rehatch-ai/batonly-public); if this one isn't announced there, report it."
     )
 }
 
@@ -755,7 +755,7 @@ mod tests {
         );
         assert!(
             m.ends_with(
-                "Key changes are announced on https://batonly.ai (and in the README at https://github.com/sammyhuang/batonly); if this one isn't announced there, report it."
+                "Key changes are announced on https://batonly.ai (and in the README at https://github.com/rehatch-ai/batonly-public); if this one isn't announced there, report it."
             ),
             "{m}"
         );
