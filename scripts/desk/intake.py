@@ -47,8 +47,9 @@ LINKS = {
         "https://github.com/rehatch-ai/batonly-public/blob/develop/GOVERNANCE.md#response-times-we-keep",
 }
 SECURITY_PATTERN = re.compile(
-    r"(?i)\b(?:cve[- ]?\d{4}|credential|exploit|leak(?:ed|s)?|private disclosure|"
-    r"responsible disclosure|secret|security|security@batonly\.ai|token|vulnerab(?:ility|ilities))\b"
+    r"(?i)\b(?:cve[- ]?\d{4}|credentials?|exploits?|leak(?:ed|s)?|private disclosure|"
+    r"responsible disclosure|secrets?|security|security@batonly\.ai|tokens?|vulnerable|"
+    r"vulnerabilit(?:y|ies))\b"
 )
 HEADING = re.compile(r"(?m)^### (?P<label>[^\r\n]+)\r?$\n?")
 
@@ -161,10 +162,12 @@ def comment_item_number(comment: dict[str, Any]) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def cap_state(comments: list[dict[str, Any]], now: datetime, item_number: int | None = None) -> tuple[int, bool]:
+def cap_state(comments: list[dict[str, Any]], now: datetime, item_number: int | None = None) -> tuple[int, bool, bool]:
+    """Return (recent count, same-item duplicate, timestamp trust)."""
     floor = now - timedelta(hours=1)
     recent = 0
     duplicate = False
+    trustworthy = True
     for comment in comments:
         body = comment_body(comment)
         if MARKER not in body or login(comment) not in OWN_LOGINS:
@@ -173,9 +176,11 @@ def cap_state(comments: list[dict[str, Any]], now: datetime, item_number: int | 
         if item_number is None or associated is None or associated == item_number:
             duplicate = True
         created = comment_time(comment)
-        if created is not None and floor <= created <= now:
+        if created is None:
+            trustworthy = False
+        elif floor <= created <= now:
             recent += 1
-    return recent, duplicate
+    return recent, duplicate, trustworthy
 
 
 def empty_result(item_type: str, number: int, reason: str) -> dict[str, Any]:
@@ -218,9 +223,11 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
         labels.append("needs info")
 
     proposed_comments: list[dict[str, Any]] = []
-    recent, duplicate = cap_state(comments, now, number)
+    recent, duplicate, timestamps_valid = cap_state(comments, now, number)
     comment_reason = "proposed"
-    if missing and duplicate:
+    if missing and not timestamps_valid:
+        comment_reason = "cap-unavailable"
+    elif missing and duplicate:
         comment_reason = "same-marker"
     elif missing and recent >= MAX_COMMENTS_PER_HOUR:
         comment_reason = "hourly-cap"
@@ -237,7 +244,11 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
         "status": "plan",
         "item": {"type": "issue", "number": number, "marker": MARKER},
         "live": {"issues": LIVE_ISSUES, "ideas": LIVE_IDEAS},
-        "cap": {"recent_own_marker_comments": recent, "limit": MAX_COMMENTS_PER_HOUR},
+        "cap": {
+            "recent_own_marker_comments": recent if timestamps_valid else None,
+            "limit": MAX_COMMENTS_PER_HOUR,
+            "state": "available" if timestamps_valid else "unavailable",
+        },
         "comment_status": comment_reason,
         "proposed": {"comments": proposed_comments, "labels": labels},
         "mutations": [],
@@ -261,10 +272,12 @@ def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: dateti
     if is_security(discussion):
         return empty_result("discussion", number, "out-of-scope")
 
-    recent, duplicate = cap_state(comments, now, number)
+    recent, duplicate, timestamps_valid = cap_state(comments, now, number)
     proposed_comments: list[dict[str, Any]] = []
     comment_reason = "proposed"
-    if duplicate:
+    if not timestamps_valid:
+        comment_reason = "cap-unavailable"
+    elif duplicate:
         comment_reason = "same-marker"
     elif recent >= MAX_COMMENTS_PER_HOUR:
         comment_reason = "hourly-cap"
@@ -276,63 +289,231 @@ def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: dateti
         "status": "plan",
         "item": {"type": "discussion", "number": number, "marker": MARKER},
         "live": {"issues": LIVE_ISSUES, "ideas": LIVE_IDEAS},
-        "cap": {"recent_own_marker_comments": recent, "limit": MAX_COMMENTS_PER_HOUR},
+        "cap": {
+            "recent_own_marker_comments": recent if timestamps_valid else None,
+            "limit": MAX_COMMENTS_PER_HOUR,
+            "state": "available" if timestamps_valid else "unavailable",
+        },
         "comment_status": comment_reason,
         "proposed": {"comments": proposed_comments, "labels": []},
         "mutations": [],
     }
 
 
-def get_json(url: str, token: str) -> Any:
-    request = Request(
-        url,
-        headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"},
-        method="GET",
-    )
+MAX_API_PAGES = 10
+GRAPHQL_DISCUSSIONS = """
+query DeskRecentDiscussions($cursor: String) {
+  repository(owner: "rehatch-ai", name: "batonly-public") {
+    discussions(first: 100, after: $cursor,
+                orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        updatedAt
+        comments(last: 100) {
+          pageInfo { hasPreviousPage startCursor }
+          nodes { id body author { login } createdAt }
+        }
+      }
+    }
+  }
+}
+"""
+GRAPHQL_DISCUSSION_COMMENTS = """
+query DeskDiscussionComments($number: Int!, $before: String) {
+  repository(owner: "rehatch-ai", name: "batonly-public") {
+    discussion(number: $number) {
+      comments(last: 100, before: $before) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes { id body author { login } createdAt }
+      }
+    }
+  }
+}
+"""
+
+
+def request_json(url: str, token: str, payload: dict[str, Any] | None = None) -> tuple[Any, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = Request(url, headers=headers, data=data, method="POST" if payload is not None else "GET")
     with urlopen(request, timeout=10) as response:
-        return json.load(response)
+        return json.load(response), response.headers.get("Link", "")
+
+
+def next_rest_url(link: str) -> str | None:
+    for part in link.split(","):
+        match = re.fullmatch(r'\s*<([^>]+)>;\s*rel="next"\s*', part)
+        if match:
+            return match.group(1)
+    return None
+
+
+def read_rest_pages(url: str, token: str) -> tuple[list[dict[str, Any]], bool]:
+    comments: list[dict[str, Any]] = []
+    for page in range(MAX_API_PAGES):
+        data, link = request_json(url, token)
+        if not isinstance(data, list) or any(not isinstance(value, dict) for value in data):
+            return [], False
+        comments.extend(data)
+        following = next_rest_url(link)
+        if following is None:
+            if page + 1 == MAX_API_PAGES and len(data) == 100:
+                return [], False
+            return comments, True
+        if page + 1 == MAX_API_PAGES:
+            return [], False
+        # A server-provided next URL is fixed GitHub data, but still refuse a
+        # non-GitHub destination before following it.
+        if not re.fullmatch(r"https://api\.github\.com/.*", following):
+            return [], False
+        url = following
+    return [], False
+
+
+def parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def read_discussion_comments(token: str, cutoff: datetime) -> tuple[list[dict[str, Any]], bool]:
+    """Read recent repo comments and paginate every recent discussion's comments."""
+    endpoint = "https://api.github.com/graphql"
+    comments: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(MAX_API_PAGES):
+        data, _ = request_json(endpoint, token, {"query": GRAPHQL_DISCUSSIONS, "variables": {"cursor": cursor}})
+        if not isinstance(data, dict) or data.get("errors"):
+            return [], False
+        connection = ((data.get("data") or {}).get("repository") or {}).get("discussions")
+        if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
+            return [], False
+        info = connection.get("pageInfo")
+        if (
+            not isinstance(info, dict)
+            or not isinstance(info.get("hasNextPage"), bool)
+            or (info.get("hasNextPage") and not isinstance(info.get("endCursor"), str))
+        ):
+            return [], False
+        for discussion in connection["nodes"]:
+            if not isinstance(discussion, dict):
+                return [], False
+            updated = parse_timestamp(discussion.get("updatedAt"))
+            number = discussion.get("number")
+            if updated is None or not isinstance(number, int):
+                return [], False
+            if updated < cutoff:
+                return comments, True
+            nested = discussion.get("comments")
+            if not isinstance(nested, dict) or not isinstance(nested.get("nodes"), list):
+                return [], False
+            nested_info = nested.get("pageInfo")
+            if (
+                not isinstance(nested_info, dict)
+                or not isinstance(nested_info.get("hasPreviousPage"), bool)
+                or (nested_info.get("hasPreviousPage") and not isinstance(nested_info.get("startCursor"), str))
+            ):
+                return [], False
+            page = nested["nodes"]
+            before = nested_info.get("startCursor")
+            has_previous = nested_info.get("hasPreviousPage")
+            for comment in page:
+                if not isinstance(comment, dict):
+                    return [], False
+                comments.append({**comment, "discussion_url": f"/discussions/{number}"})
+            previous_pages = 0
+            while has_previous:
+                previous_pages += 1
+                if previous_pages >= MAX_API_PAGES or not isinstance(before, str):
+                    return [], False
+                payload = {
+                    "query": GRAPHQL_DISCUSSION_COMMENTS,
+                    "variables": {"number": number, "before": before},
+                }
+                prior, _ = request_json(endpoint, token, payload)
+                if not isinstance(prior, dict) or prior.get("errors"):
+                    return [], False
+                older = (((prior.get("data") or {}).get("repository") or {}).get("discussion") or {}).get("comments")
+                if not isinstance(older, dict) or not isinstance(older.get("nodes"), list):
+                    return [], False
+                older_info = older.get("pageInfo")
+                if (
+                    not isinstance(older_info, dict)
+                    or not isinstance(older_info.get("hasPreviousPage"), bool)
+                    or (older_info.get("hasPreviousPage") and not isinstance(older_info.get("startCursor"), str))
+                ):
+                    return [], False
+                for comment in older["nodes"]:
+                    if not isinstance(comment, dict):
+                        return [], False
+                    comments.append({**comment, "discussion_url": f"/discussions/{number}"})
+                has_previous = older_info.get("hasPreviousPage")
+                before = older_info.get("startCursor")
+        if info.get("hasNextPage") is not True:
+            return comments, True
+        cursor = info.get("endCursor")
+        if not isinstance(cursor, str):
+            return [], False
+    return [], False
+
+
+def merge_comments(pages: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for page in pages:
+        for comment in page:
+            identity = str(comment.get("id") or comment.get("node_id") or id(comment))
+            if identity not in seen:
+                seen.add(identity)
+                merged.append(comment)
+    return merged
 
 
 def read_comments(event_name: str, number: int) -> tuple[list[dict[str, Any]], str | None]:
-    """Read comments for the cap and this item's complete duplicate history."""
+    """Read bounded, paginated cap state and complete duplicate history."""
     token = os.environ.get("GH_TOKEN", "")
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     if not token or api != "https://api.github.com":
         return [], "cap-unavailable"
-    base = f"https://api.github.com/repos/{FIXED_REPOSITORY}"
-    urls: list[str]
-    if event_name == "issues":
-        since = quote((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace("+00:00", "Z"), safe="")
-        urls = [f"{base}/issues/comments?since={since}&per_page=100"]
-    else:
-        urls = []
-    urls.extend(f"{base}/{event_name}/{number}/comments?per_page=100&page={page}" for page in range(1, 11))
-    comments: list[dict[str, Any]] = []
-    seen: set[int] = set()
+    base = f"{api}/repos/{FIXED_REPOSITORY}"
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    pages: list[list[dict[str, Any]]] = []
     try:
-        for url in urls:
-            data = get_json(url, token)
-            if not isinstance(data, list):
+        if event_name == "issues":
+            recent_url = f"{base}/issues/comments?since={quote(cutoff.isoformat().replace('+00:00', 'Z'), safe='')}&per_page=100"
+        elif event_name == "discussion":
+            recent, ok = read_discussion_comments(token, cutoff)
+            if not ok:
                 return [], "cap-unavailable"
-            for value in data:
-                if not isinstance(value, dict):
-                    return [], "cap-unavailable"
-                comment_id = value.get("id")
-                if isinstance(comment_id, int):
-                    if comment_id in seen:
-                        continue
-                    seen.add(comment_id)
-                comments.append(value)
-            # The first URL is the repository-wide recent list. Item-history
-            # pages after it continue until the first short page.
-            if url != urls[0] or event_name != "issues":
-                if len(data) < 100:
-                    break
+            pages.append(recent)
+            recent_url = None
         else:
             return [], "cap-unavailable"
+        if recent_url is not None:
+            recent, ok = read_rest_pages(recent_url, token)
+            if not ok:
+                return [], "cap-unavailable"
+            pages.append(recent)
+        plural = "issues" if event_name == "issues" else "discussions"
+        item, ok = read_rest_pages(f"{base}/{plural}/{number}/comments?per_page=100", token)
+        if not ok:
+            return [], "cap-unavailable"
+        pages.append(item)
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError):
         return [], "cap-unavailable"
-    return comments, None
+    return merge_comments(pages), None
 
 
 def validate_repository(event: dict[str, Any]) -> None:

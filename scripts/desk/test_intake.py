@@ -155,7 +155,11 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result["proposed"], {"comments": [], "labels": []})
 
     def test_security_words_are_completely_excluded(self) -> None:
-        for phrase in ("security issue", "token leak", "CVE-2026-1234", "vulnerability report"):
+        for phrase in (
+            "security issue", "token leak", "tokens leaked", "credential exposed", "credentials exposed",
+            "secret exposed", "secrets exposed", "exploit proof", "exploits found", "vulnerable code",
+            "vulnerability report", "vulnerabilities", "CVE-2026-1234",
+        ):
             with self.subTest(phrase=phrase):
                 event = issue_event(title=phrase)
                 result = self.plan(event)
@@ -194,9 +198,23 @@ class IntakeTests(unittest.TestCase):
         result = self.plan(idea_event(), [marker_comment(minutes=120, item=9)])
         self.assertEqual(result["comment_status"], "same-marker")  # old own marker still prevents duplicate for item
         own_old = [marker_comment(minutes=61)]
-        self.assertEqual(intake.cap_state(own_old, NOW), (0, True))
+        self.assertEqual(intake.cap_state(own_old, NOW), (0, True, True))
         other = [marker_comment(author="stranger")]
-        self.assertEqual(intake.cap_state(other, NOW), (0, False))
+        self.assertEqual(intake.cap_state(other, NOW), (0, False, True))
+
+    def test_malformed_own_marker_timestamp_fails_closed(self) -> None:
+        malformed = marker_comment(item=9)
+        malformed["created_at"] = "not-a-time"
+        result = self.plan(idea_event(), [malformed])
+        self.assertEqual(result["comment_status"], "cap-unavailable")
+        self.assertEqual(result["cap"]["state"], "unavailable")
+        self.assertEqual(result["proposed"]["comments"], [])
+
+    def test_malformed_non_own_timestamp_does_not_poison_cap(self) -> None:
+        malformed = marker_comment(author="stranger")
+        malformed["created_at"] = "not-a-time"
+        result = self.plan(idea_event(), [malformed])
+        self.assertEqual(result["comment_status"], "proposed")
 
     def test_pr_event_and_bad_repository_are_refused(self) -> None:
         event = issue_event()
@@ -252,10 +270,65 @@ class IntakeTests(unittest.TestCase):
         self.assertIs(intake.LIVE_ISSUES, False)
         self.assertIs(intake.LIVE_IDEAS, False)
         source = (HERE / "intake.py").read_text(encoding="utf-8")
-        self.assertIn('method="GET"', source)
-        self.assertNotIn('method="POST"', source)
-        self.assertNotIn("issues/{number}/comments", source)
+        self.assertIn('method="POST" if payload is not None else "GET"', source)
+        self.assertNotIn("mutation ", source)
+        self.assertNotIn("addComment", source)
+        self.assertNotIn("addLabelsToLabelable", source)
         self.assertNotIn("issues/{number}/labels", source)
+
+    def test_discussion_comment_api_uses_plural_path(self) -> None:
+        with patch.object(intake, "read_rest_pages", side_effect=[([], True), ([], True)]) as rest:
+            with patch.object(intake, "read_discussion_comments", return_value=([], True)):
+                with patch.dict("os.environ", {"GH_TOKEN": "read-only", "GITHUB_API_URL": "https://api.github.com"}):
+                    self.assertIsNone(intake.read_comments("discussion", 9)[1])
+        paths = [call.args[0] for call in rest.call_args_list]
+        self.assertTrue(paths[0].endswith("/discussions/9/comments?per_page=100"), paths)
+
+    def test_issue_repository_comments_paginate_via_link(self) -> None:
+        first = [marker_comment() for _ in range(100)]
+        next_url = "https://api.github.com/repos/rehatch-ai/batonly-public/issues/comments?page=2"
+        with patch.object(
+            intake,
+            "request_json",
+            side_effect=[(first, f'<{next_url}>; rel="next"'), ([], "")],
+        ) as request:
+            comments, ok = intake.read_rest_pages("https://api.github.com/repos/rehatch-ai/batonly-public/issues/comments", "token")
+        self.assertTrue(ok)
+        self.assertEqual(len(comments), 100)
+        self.assertEqual(request.call_args_list[1].args[0], next_url)
+
+    def test_issue_pagination_limit_fails_closed(self) -> None:
+        with patch.object(intake, "MAX_API_PAGES", 1), patch.object(
+            intake,
+            "request_json",
+            return_value=([{}] * 100, '<https://api.github.com/next>; rel="next"'),
+        ):
+            comments, ok = intake.read_rest_pages("https://api.github.com/start", "token")
+        self.assertFalse(ok)
+        self.assertEqual(comments, [])
+
+    def test_discussion_repo_and_item_pagination_are_bounded(self) -> None:
+        payload = {
+            "data": {
+                "repository": {
+                    "discussions": {
+                        "nodes": [{
+                            "number": 9,
+                            "updatedAt": NOW.isoformat().replace("+00:00", "Z"),
+                            "comments": {
+                                "nodes": [],
+                                "pageInfo": {"hasPreviousPage": True, "startCursor": "c"},
+                            },
+                        }],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "d"},
+                    }
+                }
+            }
+        }
+        with patch.object(intake, "MAX_API_PAGES", 1), patch.object(intake, "request_json", return_value=(payload, "")):
+            comments, ok = intake.read_discussion_comments("token", NOW - timedelta(hours=1))
+        self.assertFalse(ok)
+        self.assertEqual(comments, [])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -274,7 +347,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_permissions_are_exact_and_minimal(self) -> None:
         section = self.workflow.split("permissions:\n", 1)[1].split("\njobs:", 1)[0]
-        self.assertEqual(section.splitlines(), ["  contents: read", "  issues: write", "  discussions: write"])
+        self.assertEqual(section.splitlines(), ["  contents: read"])
+        self.assertNotIn("issues: write", self.workflow)
+        self.assertNotIn("discussions: write", self.workflow)
 
     def test_actions_are_pinned_by_full_sha(self) -> None:
         uses = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", self.workflow)
@@ -297,7 +372,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("github.event.discussion.body", self.workflow)
         self.assertNotIn("github.event.sender", self.workflow)
 
-    def test_no_custom_secret_or_variable_and_no_mutating_step(self) -> None:
+    def test_only_contents_read_token_and_no_mutating_step(self) -> None:
+        self.assertIn("GH_TOKEN: ${{ github.token }}", self.workflow)
         self.assertNotIn("secrets.", self.workflow)
         self.assertNotIn("vars.", self.workflow)
         self.assertNotIn("gh api", self.workflow)
