@@ -37,7 +37,7 @@ How to contribute is in [CONTRIBUTING.md](CONTRIBUTING.md). The rules that are g
 
 ## Who has rights on this repository
 
-For now, only the maintainer. Nobody outside the project can label, close or merge here. That is not a judgement on anyone's work: on this repository the right to label and answer comes only together with the right to change the code, and that stays with the maintainer. If this changes, this page will say so first.
+For now, only the maintainer. Nobody outside the project can label, close or merge here. That is not a judgement on anyone's work: on this repository the right to label and answer comes only together with the right to change the code, and that stays with the maintainer. The project’s automatic helper, which GitHub shows as github-actions, and the maintainer’s tools under the project account label and answer on the maintainer’s instruction, using only the sentences in [docs/bot-words.md](docs/bot-words.md). If this changes, this page will say so first.
 
 ## Licenses and the pledge
 
