@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Plan the Desk intake actions for one GitHub event, without mutating GitHub.
+"""Plan the Desk intake actions and, in Actions, apply the issue-only plan.
 
 The event is untrusted input and is always read from a file. Text is used only
 as parsed data; it is never put in a shell command, an output expression, or a
-notification. Every proposal is emitted as JSON. This program has no write API
-path and is intentionally unable to post comments or change labels.
+notification. Planning stays dry. The live path accepts only validated fixed
+repository endpoints, fixed labels, and an approved combined marker comment.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import argparse
 import json
 import os
 import re
-import sys
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,12 +21,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-LIVE_ISSUES = False
+LIVE_ISSUES = True
 LIVE_IDEAS = False
 
 MARKER = "<!-- batonly-desk-intake:v1 -->"
 MAX_COMMENTS_PER_HOUR = 20
 FIXED_REPOSITORY = "rehatch-ai/batonly-public"
+FIXED_API_HOST = "github.com"
+ALLOWED_LABELS = frozenset({"bug", "needs info", "windows", "macos", "linux"})
 OWN_LOGINS = frozenset({"batonly-bot", "github-actions[bot]", "rehatch-ai", "sammyhuang"})
 SENTENCES = Path(__file__).with_name("intake-sentences.json")
 
@@ -183,6 +185,48 @@ def cap_state(comments: list[dict[str, Any]], now: datetime, item_number: int | 
     return recent, duplicate, trustworthy
 
 
+def valid_item_number(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def write_endpoint(kind: str, number: int) -> str:
+    """Build only an allow-listed endpoint from a validated integer."""
+    if not valid_item_number(number):
+        raise EventError("item number is invalid")
+    base = f"/repos/{FIXED_REPOSITORY}/issues/{number}"
+    if kind == "labels":
+        return base + "/labels"
+    if kind == "comment":
+        return base + "/comments"
+    raise EventError("write endpoint is not allow-listed")
+
+
+def request_issue_write(kind: str, number: int, payload: dict[str, Any], token: str) -> None:
+    """POST one allow-listed payload to GitHub with gh; never invoke a shell."""
+    endpoint = write_endpoint(kind, number)
+    if not token:
+        raise EventError("write token is unavailable")
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise EventError("live writes require GitHub Actions")
+    # The workflow supplies the GitHub App installation token. It is not a
+    # user token, so there is deliberately no GET /user identity probe.
+    environment = {**os.environ, "GH_TOKEN": token}
+    command = [
+        "gh", "api", "--hostname", FIXED_API_HOST, "--method", "POST",
+        "-H", "X-GitHub-Api-Version: 2022-11-28", endpoint, "--input", "-",
+    ]
+    completed = subprocess.run(
+        command,
+        input=json.dumps(payload, separators=(",", ":")),
+        text=True,
+        capture_output=True,
+        env=environment,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"GitHub {kind} write failed")
+
+
 def empty_result(item_type: str, number: int, reason: str) -> dict[str, Any]:
     return {
         "mode": "log-only",
@@ -194,10 +238,30 @@ def empty_result(item_type: str, number: int, reason: str) -> dict[str, Any]:
     }
 
 
+def issue_labels(form: dict[str, str]) -> list[str]:
+    labels = ["bug"]
+    platform = platform_label(form["system"])
+    if platform:
+        labels.append(platform)
+    if any(is_blank(form[key]) for key in ("what_happened", "steps", "version")):
+        labels.append("needs info")
+    return labels
+
+
+def issue_comment(missing: list[str]) -> str:
+    table = load_sentences()
+    missing_text = "; ".join(MISSING_WORDS[key] for key in missing)
+    d1 = sentence(table, "D1").replace(
+        "{the missing ones, from: what happened and what you expected; the steps to make it happen; which Batonly version you have}",
+        missing_text,
+    )
+    return MARKER + "\n" + d1 + "\n\n" + sentence(table, "D3")
+
+
 def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
     issue = object_value(event.get("issue"), "issue")
     number = issue.get("number")
-    if not isinstance(number, int) or number < 1:
+    if not valid_item_number(number):
         raise EventError("issue number is invalid")
     author = issue.get("user")
     author_login = ""
@@ -213,14 +277,8 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
     if form is None:
         return empty_result("issue", number, "not-fixed-bug-form")
 
-    table = load_sentences()
-    labels = ["bug"]
-    platform = platform_label(form["system"])
-    if platform:
-        labels.append(platform)
+    labels = issue_labels(form)
     missing = [key for key in ("what_happened", "steps", "version") if is_blank(form[key])]
-    if missing:
-        labels.append("needs info")
 
     proposed_comments: list[dict[str, Any]] = []
     recent, duplicate, timestamps_valid = cap_state(comments, now, number)
@@ -232,10 +290,7 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
     elif missing and recent >= MAX_COMMENTS_PER_HOUR:
         comment_reason = "hourly-cap"
     elif missing:
-        missing_text = "; ".join(MISSING_WORDS[key] for key in missing)
-        body = sentence(table, "D1").replace("{the missing ones, from: what happened and what you expected; the steps to make it happen; which Batonly version you have}", missing_text)
-        body += "\n\n" + sentence(table, "D3")
-        proposed_comments.append({"marker": MARKER, "body": MARKER + "\n" + body})
+        proposed_comments.append({"marker": MARKER, "body": issue_comment(missing)})
     else:
         comment_reason = "not-needed"
 
@@ -258,7 +313,7 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
 def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
     discussion = object_value(event.get("discussion"), "discussion")
     number = discussion.get("number")
-    if not isinstance(number, int) or number < 1:
+    if not valid_item_number(number):
         raise EventError("discussion number is invalid")
     author = discussion.get("user")
     author_login = ""
@@ -541,10 +596,79 @@ def plan(event: dict[str, Any], comments: list[dict[str, Any]] | None = None, no
     return result
 
 
+def apply_issue_plan(event: dict[str, Any], result: dict[str, Any], token: str) -> None:
+    """Apply only a validated issue plan; Ideas and all skips remain dry."""
+    if LIVE_IDEAS:
+        raise EventError("Ideas cannot be live")
+    if not LIVE_ISSUES:
+        result["mode"] = "log-only"
+        result["mutations"] = []
+        return
+    issue = event.get("issue")
+    if not isinstance(issue, dict):
+        return
+    validate_repository(event)
+    number = issue.get("number")
+    if not valid_item_number(number):
+        raise EventError("item number is invalid")
+    item = result.get("item")
+    if (
+        result.get("status") != "plan"
+        or not isinstance(item, dict)
+        or item.get("type") != "issue"
+        or item.get("number") != number
+        or item.get("marker") != MARKER
+    ):
+        return
+
+    proposed = result.get("proposed")
+    if not isinstance(proposed, dict):
+        raise EventError("plan payload is invalid")
+    form = parse_form(text(issue.get("body"), "issue body"))
+    if form is None:
+        raise EventError("plan payload is invalid")
+    missing = [key for key in ("what_happened", "steps", "version") if is_blank(form[key])]
+    labels = proposed.get("labels")
+    comments = proposed.get("comments")
+    if (
+        not isinstance(labels, list)
+        or len(labels) != len(set(labels))
+        or any(not isinstance(label, str) or label not in ALLOWED_LABELS for label in labels)
+        or labels != issue_labels(form)
+        or not isinstance(comments, list)
+        or len(comments) > 1
+    ):
+        raise EventError("plan payload is invalid")
+    mutations: list[dict[str, Any]] = []
+    if labels:
+        request_issue_write("labels", number, {"labels": labels}, token)
+        mutations.append({"kind": "labels", "count": len(labels)})
+
+    cap = result.get("cap")
+    if comments:
+        comment = comments[0]
+        body = comment.get("body") if isinstance(comment, dict) else None
+        if (
+            result.get("comment_status") != "proposed"
+            or not isinstance(cap, dict)
+            or cap.get("state") != "available"
+            or not isinstance(body, str)
+            or body != issue_comment(missing)
+            or body.count(MARKER) != 1
+            or comment.get("marker") != MARKER
+        ):
+            raise EventError("comment plan is invalid")
+        request_issue_write("comment", number, {"body": body}, token)
+        mutations.append({"kind": "comment", "marker": MARKER})
+    result["mode"] = "issues-live"
+    result["mutations"] = mutations
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--event-file", required=True, type=Path)
     parser.add_argument("--comments-file", type=Path, help="test fixture; bypasses read-only API comment retrieval")
+    parser.add_argument("--apply-issues", action="store_true", help="apply an issue-only plan from GitHub Actions")
     args = parser.parse_args(argv)
     try:
         event = json.loads(args.event_file.read_text(encoding="utf-8"))
@@ -568,16 +692,18 @@ def main(argv: list[str] | None = None) -> int:
                 event_name = "discussion"
             else:
                 raise EventError("event kind is missing")
-            if not isinstance(number, int) or number < 1:
+            if not valid_item_number(number):
                 raise EventError("item number is invalid")
             comments, cap_error = read_comments(event_name, number)
         result = plan(event, comments)
         if cap_error:
-            # No comment is safe to propose when the duplicate/hour state is
-            # unknown. Labels remain harmless plans in this log-only release.
+            # No comment is safe to propose when duplicate/hour state is
+            # unknown. Fixed labels can still follow the plan.
             result["cap"] = {"state": "unavailable", "limit": MAX_COMMENTS_PER_HOUR}
             result["comment_status"] = cap_error
             result["proposed"]["comments"] = []
+        if args.apply_issues and isinstance(event.get("issue"), dict):
+            apply_issue_plan(event, result, os.environ.get("GH_TOKEN", ""))
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
     except (EventError, OSError, json.JSONDecodeError, RuntimeError) as exc:
