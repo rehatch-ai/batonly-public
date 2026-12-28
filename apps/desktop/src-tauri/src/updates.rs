@@ -69,6 +69,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::UpdaterExt;
 
 pub mod fetch;
+mod package_install;
 
 use fetch::{FetchError, What};
 
@@ -1835,7 +1836,10 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), UpdateError> 
     let pause = crate::connector_service::UpdatePause::system();
     let install = async {
         let installed = around_install(&pause, || {
-            found.update.install(bytes).map_err(|e| install_failed(&e))
+            found
+                .update
+                .install(bytes)
+                .map_err(|e| package_install::install_error(&e))
         })
         .await;
         match installed {
