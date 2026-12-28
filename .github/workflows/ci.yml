@@ -1010,11 +1010,11 @@ jobs:
     needs: [changes, tree-proven]
     # The Windows leg of clippy + test runs as two parts on their own runners
     # (16 Dec 2026, steerer: about 32 min as one job, so a train waited for
-    # it). Part 1 runs clippy and all connector targets except daemon_e2e;
-    # part 2 runs daemon_e2e and every other crate. Baseline run 52291760580
-    # (46fc3210) was about 31m / 18m; the measured 6.5m daemon_e2e target is
-    # moved across the split to aim for about 25m each. Both keep this job's
-    # `if`, runner, time limit and steps;
+    # it). Part 1 runs clippy, all connector targets except daemon_e2e, and
+    # batonly-client's library target; part 2 runs daemon_e2e and every other
+    # target. Run 52313613194 measured 19.9m / 27.5m: its client library tests
+    # ran 146.39s, so moving that one target aims for about 24m / 24m. Both
+    # keep this job's `if`, runner, time limit and steps;
     # `clippy + test (windows-latest)` (check-hosted, below) needs both and
     # keeps the name the rulesets require.
     # The Windows leg of clippy + test, its own job since the Linux leg was
@@ -1159,11 +1159,14 @@ jobs:
       # its whole-workspace fallbacks are described there). '' means the
       # whole workspace, as on every other run; the
       # phase tip's run covers what a PR run leaves out.
-      # Part 1 runs every connector target except daemon_e2e after clippy.
-      # The baseline test ran daemon_e2e for 388.77s; moving that one target
-      # to part 2 brings the 31m / 18m split toward 25m / 25m without testing
-      # any target twice. scripts/ci/test_windows_shards.py checks the union.
+      # Part 1 runs every connector target except daemon_e2e after clippy,
+      # plus batonly-client's library target. Run 52313613194 measured the
+      # latter at 146.39s; moving this one target from part 2 aims to turn the
+      # measured 19.9m / 27.5m split into about 24m each without testing any
+      # target twice. scripts/ci/test_windows_shards.py checks the union.
       - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+        if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
+      - run: cargo test --locked -p batonly-client --lib
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - name: cargo test (the PR's crates and their dependents)
         if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.packages != ''
@@ -1342,11 +1345,14 @@ jobs:
           }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $debug '.fingerprint\batonly-*')
           Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $debug 'deps\batonly-*.exe'), (Join-Path $debug 'deps\batonly-*.pdb')
-      # Part 2 takes the connector's 6.5-minute daemon_e2e target (from part
-      # 1) plus every other crate, balancing the measured baseline.
+      # Part 2 takes the connector's 10.5-minute daemon_e2e target (measured
+      # in run 52313613194) plus every target except the connector's part 1
+      # targets and batonly-client's library target, balancing the run.
       - run: cargo test --locked -p batonly-connector --test daemon_e2e
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
-      - run: cargo test --locked --workspace --exclude batonly-connector
+      - run: cargo test --locked --workspace --exclude batonly-connector --exclude batonly-client
+        if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
+      - run: cargo test --locked -p batonly-client --bins --test credentials --test desktop_keys --test keep_alive --test management_key --test mode2_leftovers --test mode2_own_caps --test mode3_harness --test mode3_orchestration --test mode3_tunnel_end --test other_computer_reasons --test other_computer_words --test pin_hold --test provider_answers --test request_rows --test task_bounds
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - name: Remove the per-job temp folder (Windows)
         if: always() && runner.os == 'Windows' && env.BATONLY_JOB_TEMP != ''
