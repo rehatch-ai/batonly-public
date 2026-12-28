@@ -92,7 +92,7 @@ class IntakeTests(unittest.TestCase):
         result = self.plan(issue_event())
         self.assertEqual(result["proposed"]["labels"], ["bug", "macos"])
         self.assertEqual(result["proposed"]["comments"], [])
-        self.assertFalse(result["live"]["issues"])
+        self.assertTrue(result["live"]["issues"])
         self.assertFalse(result["live"]["ideas"])
         self.assertEqual(result["mutations"], [])
 
@@ -266,15 +266,94 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(set(generated), {"D1", "D3", "E1"})
         self.assertNotIn("Please don't post details here", json.dumps(generated))
 
-    def test_constants_stay_off_and_network_read_is_get_only(self) -> None:
-        self.assertIs(intake.LIVE_ISSUES, False)
+    def test_live_switch_is_issues_only_and_planning_stays_dry(self) -> None:
+        self.assertIs(intake.LIVE_ISSUES, True)
         self.assertIs(intake.LIVE_IDEAS, False)
+        result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
+        self.assertEqual(result["mode"], "log-only")
+        self.assertEqual(result["mutations"], [])
         source = (HERE / "intake.py").read_text(encoding="utf-8")
         self.assertIn('method="POST" if payload is not None else "GET"', source)
         self.assertNotIn("mutation ", source)
         self.assertNotIn("addComment", source)
         self.assertNotIn("addLabelsToLabelable", source)
-        self.assertNotIn("issues/{number}/labels", source)
+
+    def test_write_endpoints_are_fixed_and_item_number_is_validated(self) -> None:
+        for kind, suffix in (("labels", "labels"), ("comment", "comments")):
+            self.assertEqual(
+                intake.write_endpoint(kind, 42),
+                f"/repos/rehatch-ai/batonly-public/issues/42/{suffix}",
+            )
+        for invalid in (0, -1, True, "42", "42/../labels"):
+            with self.subTest(invalid=invalid), self.assertRaises(intake.EventError):
+                intake.write_endpoint("labels", invalid)
+        with self.assertRaises(intake.EventError):
+            intake.write_endpoint("discussion", 42)
+
+    def test_issue_write_call_uses_gh_token_and_no_shell(self) -> None:
+        identity = subprocess.CompletedProcess([], 0, "github-actions[bot]\n", "")
+        write = subprocess.CompletedProcess([], 0, "", "")
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true", "GH_TOKEN": "old"}, clear=True):
+            with patch.object(intake.subprocess, "run", side_effect=[identity, write]) as run:
+                intake.request_issue_write("comment", 42, {"body": "fixed"}, "secret")
+        self.assertEqual(run.call_args_list[0].args[0][-3:], ["user", "--jq", ".login"])
+        args = run.call_args_list[1].args[0]
+        self.assertEqual(args[:4], ["gh", "api", "--hostname", "github.com"])
+        self.assertEqual(args[-3:], ["/repos/rehatch-ai/batonly-public/issues/42/comments", "--input", "-"])
+        self.assertFalse(run.call_args_list[1].kwargs.get("shell", False))
+        self.assertEqual(run.call_args_list[1].kwargs["env"]["GH_TOKEN"], "secret")
+        self.assertEqual(json.loads(run.call_args_list[1].kwargs["input"]), {"body": "fixed"})
+
+    def test_issue_write_rejects_non_actions_identity(self) -> None:
+        identity = subprocess.CompletedProcess([], 0, "stranger\n", "")
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True):
+            with patch.object(intake.subprocess, "run", return_value=identity) as run:
+                with self.assertRaisesRegex(RuntimeError, "identity"):
+                    intake.request_issue_write("labels", 42, {"labels": ["bug"]}, "secret")
+        self.assertEqual(run.call_count, 1)
+
+    def test_live_apply_rejects_non_actions_and_bad_plan_payloads(self) -> None:
+        result = self.plan(issue_event(bug_body(**{"What did you do?": ""})))
+        with patch.dict("os.environ", {}, clear=True), self.assertRaises(intake.EventError):
+            intake.apply_issue_plan(issue_event(bug_body(**{"What did you do?": ""})), result, "secret")
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=True):
+            bad = deepcopy(result)
+            bad["proposed"]["labels"].append("attacker-label")
+            with self.assertRaises(intake.EventError):
+                intake.apply_issue_plan(issue_event(bug_body(**{"What did you do?": ""})), bad, "secret")
+
+    def test_live_apply_has_one_comment_and_fixed_labels(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": ""}))
+        result = self.plan(event)
+        with patch.object(intake, "request_issue_write") as write:
+            intake.apply_issue_plan(event, result, "secret")
+        self.assertEqual([call.args[0] for call in write.call_args_list], ["labels", "comment"])
+        self.assertEqual(write.call_args_list[1].args[2], {"body": result["proposed"]["comments"][0]["body"]})
+        self.assertEqual(result["mode"], "issues-live")
+        self.assertEqual([item["kind"] for item in result["mutations"]], ["labels", "comment"])
+
+    def test_live_apply_skips_ideas_and_guarded_issues(self) -> None:
+        for event in (
+            idea_event(),
+            issue_event(title="security concern"),
+            issue_event(user={"login": "batonly-bot"}),
+            issue_event(pull_request={}),
+        ):
+            result = self.plan(event)
+            with self.subTest(kind=result["item"]["type"]), patch.object(intake, "request_issue_write") as write:
+                intake.apply_issue_plan(event, result, "secret")
+                write.assert_not_called()
+                self.assertEqual(result["mutations"], [])
+
+    def test_cap_unavailable_applies_only_planned_labels(self) -> None:
+        event = issue_event(bug_body(**{"What did you do?": ""}))
+        result = self.plan(event)
+        result["cap"] = {"state": "unavailable", "limit": intake.MAX_COMMENTS_PER_HOUR}
+        result["comment_status"] = "cap-unavailable"
+        result["proposed"]["comments"] = []
+        with patch.object(intake, "request_issue_write") as write:
+            intake.apply_issue_plan(event, result, "secret")
+        self.assertEqual([call.args[0] for call in write.call_args_list], ["labels"])
 
     def test_discussion_comment_api_uses_plural_path(self) -> None:
         with patch.object(intake, "read_rest_pages", side_effect=[([], True), ([], True)]) as rest:
@@ -346,9 +425,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("workflow_dispatch", on)
 
     def test_permissions_are_exact_and_minimal(self) -> None:
-        section = self.workflow.split("permissions:\n", 1)[1].split("\njobs:", 1)[0]
-        self.assertEqual(section.splitlines(), ["  contents: read"])
-        self.assertNotIn("issues: write", self.workflow)
+        section = self.workflow.split("permissions:\n", 1)[1].split("\n\nconcurrency:", 1)[0]
+        self.assertEqual(section.splitlines(), ["  contents: read", "  issues: write"])
         self.assertNotIn("discussions: write", self.workflow)
 
     def test_actions_are_pinned_by_full_sha(self) -> None:
@@ -367,18 +445,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("pull_request", self.workflow)
 
     def test_event_reaches_python_as_a_file_without_shell_interpolation(self) -> None:
-        self.assertIn('--event-file "$GITHUB_EVENT_PATH"', self.workflow)
+        self.assertIn('--event-file "$GITHUB_EVENT_PATH" --apply-issues', self.workflow)
         self.assertNotIn("github.event.issue.title", self.workflow)
         self.assertNotIn("github.event.discussion.body", self.workflow)
         self.assertNotIn("github.event.sender", self.workflow)
 
-    def test_only_contents_read_token_and_no_mutating_step(self) -> None:
+    def test_live_write_step_uses_only_github_actions_token(self) -> None:
         self.assertIn("GH_TOKEN: ${{ github.token }}", self.workflow)
+        self.assertIn("--apply-issues", self.workflow)
         self.assertNotIn("secrets.", self.workflow)
         self.assertNotIn("vars.", self.workflow)
-        self.assertNotIn("gh api", self.workflow)
         self.assertNotIn("curl", self.workflow)
         self.assertNotIn("workflow_dispatch", self.workflow)
+        self.assertIn("group: desk-intake-writes", self.workflow)
+        self.assertIn("cancel-in-progress: false", self.workflow)
 
     def test_d2_is_not_in_workflow_or_sentence_output(self) -> None:
         self.assertNotIn("D2", self.workflow)
