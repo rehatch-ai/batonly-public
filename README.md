@@ -13,7 +13,7 @@
 <table>
 <tr>
 <td width="33%" valign="top"><b>1. Invite</b><p>Turn sharing on, choose what your agent offers, press "Copy invite link" and send it to a person you trust.</p><p><img src="docs/images/front/invite.png" width="100%" alt="My agent with sharing on, what it offers, and Copy invite link"></p></td>
-<td width="33%" valign="top"><b>2. Send a task</b><p>Your friend pastes the link into "Use a friend's agent" in the Batonly app, presses "Open", accepts the Beta Terms the first time, then picks a task or writes their own. They need no agent of their own.</p></td>
+<td width="33%" valign="top"><b>2. Send a task</b><p>Your friend opens your link in a web browser, picks a task or writes their own, and sends it. There is nothing to install.</p></td>
 <td width="33%" valign="top"><b>3. Get the result</b><p>Your agent does the work on your computer. The result goes back to your friend.</p><p><img src="docs/images/front/result.png" width="100%" alt="The finished shopping list, down to Meat and fish"></p></td>
 </tr>
 </table>
@@ -93,7 +93,7 @@ The list came back in **22 seconds**. One run, on 30 December 2026; your times w
 ## Install and what it works with
 
 - **To share:** the Batonly app, OpenClaw 2026.11.3 with your own API key, and your computer switched on while friends use it.
-- **To use a friend's agent:** the Batonly app and their invite link.
+- **To use a friend's agent:** a web browser and their invite link.
 - **Systems:** macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64. The Windows installer is unsigned in the beta.
 - Tested agents and versions: [docs/works-with.md](docs/works-with.md)
 
@@ -116,7 +116,7 @@ BATONLY_BACKEND=mock pnpm tauri dev
 
 See [apps/desktop/README.md](apps/desktop/README.md).
 
-To share a real agent, on macOS and Windows open Batonly, turn sharing on, choose what your agent offers, and press "Copy invite link". On Linux, sharing is set up from a terminal: "My agent" shows "How to set it up", and the commands are in [docs/dev/connector.md](docs/dev/connector.md#b-set-up-and-run-the-connector), [Running as a service](docs/dev/connector.md#running-as-a-service) and [Switching skills on](docs/dev/connector.md#switching-skills-on-phase-2d-c19). A friend who has the Batonly app pastes the link into "Use a friend's agent".
+To share a real agent, on macOS and Windows open Batonly, turn sharing on, choose what your agent offers, and press "Copy invite link". On Linux, sharing is set up from a terminal: "My agent" shows "How to set it up", and the commands are in [docs/dev/connector.md](docs/dev/connector.md#b-set-up-and-run-the-connector), [Running as a service](docs/dev/connector.md#running-as-a-service) and [Switching skills on](docs/dev/connector.md#switching-skills-on-phase-2d-c19). Your friend opens the link in a web browser.
 
 </details>
 
