@@ -88,4 +88,16 @@ describe("Save in the app", () => {
     expect(line?.textContent).toBe("The piece couldn't be saved.");
     page.stop();
   });
+
+  it("says another dialog is open, not that saving failed, on dialog_open", async () => {
+    savePiece.mockRejectedValue({ code: "dialog_open" });
+    const { root, page } = setup();
+    await openPiece(root);
+    root.querySelector<HTMLButtonElement>(".save")!.click();
+    await settle();
+    const line = root.querySelector<HTMLElement>(".save-failed");
+    expect(line?.textContent).toBe("Another confirmation is open. Answer it first, then try again.");
+    expect(line?.textContent).not.toBe("The piece couldn't be saved.");
+    page.stop();
+  });
 });

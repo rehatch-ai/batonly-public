@@ -45,3 +45,14 @@ test('a cancelled save resolves false and says nothing', async () => {
   await tick();
   assert.equal(container.kids[0].querySelector('.save-failed'), null);
 });
+
+test('dialog_open shows that another dialog is open, not that saving failed', async () => {
+  const { container } = createFakeDocument();
+  mountPiece(container, { id: 't1', versions: [v1] }, { onSave: () => Promise.reject({ code: 'dialog_open' }) });
+  const back = container.kids[0];
+  back.querySelector('.save').click();
+  await tick();
+  const line = back.querySelector('.save-failed');
+  assert.equal(line.textContent, 'Another confirmation is open. Answer it first, then try again.');
+  assert.notEqual(line.textContent, "The piece couldn't be saved.");
+});

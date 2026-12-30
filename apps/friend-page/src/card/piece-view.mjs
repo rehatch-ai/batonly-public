@@ -117,15 +117,15 @@ export function mountPiece(container, task, { drafts = createPieceDrafts(), owne
         saveFailed.remove();
         saveFailed.textContent = '';
         if (!onSave) { saveToDevice(doc, v.file); return; }
-        const failed = () => {
-          saveFailed.textContent = v.saveFailed;
+        const failed = (e) => {
+          saveFailed.textContent = e?.code === 'dialog_open' ? v.saveDialogOpen : v.saveFailed;
           root.append(saveFailed);
         };
         try {
           const done = onSave(v.file);
           if (done && typeof done.catch === 'function') done.catch(failed);
-        } catch {
-          failed();
+        } catch (e) {
+          failed(e);
         }
       });
       buttons.append(save);

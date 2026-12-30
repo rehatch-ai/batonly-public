@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window (N10: it shows friends' text). It may listen to the app's events (listen and unlisten only: it cannot emit events, and has none of the window, webview, menu, tray, path, image or app APIs) and call the app's own commands, except those that only another window may call (windows.rs, WINDOW_ONLY). No plugin APIs, no shell, no file system access, no HTTP from the web view. Notifications and the file picker run in Rust (TauriSink, pick_files), which needs no web view permission.",
+  "description": "The main window (N10: it shows friends' text). It may listen to the app's events (listen and unlisten only: it cannot emit events, and has none of the window, webview, menu, tray, path, image or app APIs) and call the app's own commands, except those that only another window may call (windows.rs, WINDOW_ONLY). No plugin APIs, no shell, no file system API of its own, no HTTP from the web view. Notifications and the file picker run in Rust (TauriSink, pick_files), and saving a piece opens the system save dialog in Rust (save_piece, granted by allow-save-piece) and writes only the path the person chooses; none needs a web view permission.",
   "windows": [
     "main"
   ],

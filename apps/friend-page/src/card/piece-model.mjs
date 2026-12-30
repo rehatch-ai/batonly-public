@@ -304,6 +304,7 @@ export function pieceView(task, draft, { ownerName = null } = {}) {
     webPages,
     saveLabel: w.save,
     saveFailed: w.saveFailed,
+    saveDialogOpen: w.saveDialogOpen,
     askLabel: draft.asking ? w.passBack : w.askChange,
     asking: draft.asking,
     note: draft.asking ? { label: w.noteSlip, text: draft.note, invalid: draft.shownEmpty } : null,

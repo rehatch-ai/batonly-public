@@ -143,7 +143,7 @@ Registered in `run()`'s `generate_handler!` list in `apps/desktop/src-tauri/src/
 | `reverify_dismiss` | `deviceId, session` | — (takes the finished `session` off the list; rejects with `{code, params}`) | § 2.9.1 |
 | `reverify_respond` | `deviceId, session, accept` | — | § 2.9.1 |
 | `reverify_start` | `deviceId` | `ReverifyView` (the new re-verification; `reverifications` holds it by the time this answers) | § 2.9.1 |
-| `save_piece` | `name, text` (`name`: a suggested file name only; Rust cleans it) | `boolean`: `true` when the piece was written to the path chosen in the system save dialog, `false` when it was cancelled (nothing said); fails `save_failed` on a write failure, `dialog_open` when another dialog is open | Use a friend's agent (§ 2.2.2): "Save" on a finished piece in the app |
+| `save_piece` | `name, text` (`name`: a suggested file name only; Rust cleans path characters, control characters and Windows device names, and bounds it) | `boolean`: `true` when the piece was written to the path chosen in the system save dialog, `false` when it was cancelled (nothing said); fails `save_failed` on a write failure, `dialog_open` when another dialog is open | Use a friend's agent (§ 2.2.2): "Save" on a finished piece in the app |
 | `send_task` | `request: SendTaskRequest`, `restore: string \| null` (the `restore` token: § 2.12.2) | `TaskView` (first state) | Compose (§ 2.4) |
 | `set_key_limits` | `change: KeyLimitsChange` | `KeyLimitsSet`; fails with `{code, params}` (§ 0.3) | Settings: § 2.12.5 |
 | `sharing_close` | none (from `main`) | nothing; closes the `sharing` window if open (the main window's key step ended without it) |
@@ -244,6 +244,7 @@ Today the errors are `BackendError` (`backend.rs:17-33`: `UnknownAgent`, `Unknow
 | | `folder_missing` | `kind` | The folder or the results directory can't be resolved (moved, deleted) | `lib.rs:629-632` |
 | | `open_failed` | — | Finder / Explorer couldn't be asked | `lib.rs:636-639` |
 | `save_piece` | `save_failed` | — | The piece couldn't be written to the chosen path (the page says it could not be saved) | `save_piece.rs` |
+| | `dialog_open` | — | Another dialog of the app is open, so the save dialog was not opened and nothing was written (the page says another confirmation is open) | `confirm.rs` |
 | `pick_files` | `file_unreadable` | `name`, `kind` | A picked file can't be examined | `files.rs:20` |
 | | `not_regular_file` | `name` | A picked item isn't a regular file | `files.rs:22` |
 | `invite_join` | — | | | Never a command error for the link: a link that starts nothing comes back `ended` with its code (§ 2.2.2); only a store failure is an error |
