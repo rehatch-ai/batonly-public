@@ -1698,6 +1698,8 @@ fn list(dir: &Path, json: bool) -> u8 {
                     "  Let in on an invite link: no safety words were compared. Remove it with `batonly pair remove {}`",
                     r.device_id
                 );
+            } else if !b_side && r.joined_by_link && !r.safety_code_verified {
+                println!("  Let in on an invite link - no safety words were compared.");
             } else if !r.safety_code_verified && !rotated && !b_side {
                 println!(
                     "  UNVERIFIED: a safety code check failed or did not finish. Nothing new is sent to it.\n  Re-verify with both of you present: `batonly pair verify {}`, or unpair and pair again in person",
