@@ -37,6 +37,7 @@ export function handsWords(ownerName, { noticesMerged = OWNER_NOTICES_MERGED } =
     backWithYou: 'Back with you',
     headingQuestion: 'Back with you: one question', // the same place and size as "Back with you"
     headingNotDone: 'Back with you: not done',
+    lastFinishedPiece: 'Your last finished piece', // above the last piece on a card that came back not done
     // "Sam's agent has it": "You can close this page. Your trip plan comes back here.", the card's piece title; a card
     // with none: "The card comes back here."
     // In the app (C53, Dee, 16 Dec): "this window".
