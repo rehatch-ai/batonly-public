@@ -1,0 +1,93 @@
+{
+  "wizard": {
+    "securityAcknowledgedAt": "2026-12-30T09:23:59.472Z",
+    "accessMode": "full",
+    "lastRunAt": "2026-12-30T09:25:20.099Z",
+    "lastRunVersion": "2026.11.3",
+    "lastRunCommand": "onboard",
+    "lastRunMode": "local"
+  },
+  "plugins": {
+    "entries": {
+      "anthropic": {
+        "config": {
+          "sessionCatalog": {
+            "enabled": false
+          }
+        }
+      },
+      "codex": {
+        "config": {
+          "sessionCatalog": {
+            "enabled": false
+          }
+        }
+      },
+      "openrouter": {
+        "enabled": true
+      }
+    }
+  },
+  "meta": {
+    "migrations": {
+      "modelPolicyAllowlist": true,
+      "utilityModelSeparation": true
+    },
+    "lastTouchedVersion": "2026.11.3"
+  },
+  "agents": {
+    "defaults": {
+      "models": {
+        "openrouter/auto": {
+          "alias": "OpenRouter",
+          "agentRuntime": {
+            "id": "openclaw"
+          }
+        }
+      },
+      "model": "openrouter/auto@openrouter:setup-made-up-linux-profile",
+      "workspace": "/home/b/.openclaw/workspace"
+    },
+    "entries": {
+      "main": {
+        "name": "main",
+        "workspace": "/home/b/.openclaw/workspace",
+        "agentDir": "/home/b/.openclaw/agents/main/agent",
+        "identity": {
+          "name": "main"
+        }
+      }
+    }
+  },
+  "auth": {
+    "profiles": {
+      "openrouter:setup-made-up-linux-profile": {
+        "provider": "openrouter",
+        "mode": "api_key"
+      }
+    }
+  },
+  "gateway": {
+    "mode": "local",
+    "port": 18789,
+    "bind": "loopback",
+    "auth": {
+      "mode": "token"
+    },
+    "tailscale": {
+      "mode": "off"
+    }
+  },
+  "tools": {
+    "profile": "full"
+  },
+  "hooks": {
+    "internal": {
+      "entries": {
+        "session-memory": {
+          "enabled": true
+        }
+      }
+    }
+  }
+}
