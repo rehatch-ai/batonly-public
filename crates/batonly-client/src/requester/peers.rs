@@ -384,6 +384,7 @@ fn relay_host(url: &str) -> String {
 /// # Errors
 ///
 /// The store fails.
+#[allow(clippy::too_many_lines)] // one read of the devices, listed in order
 pub fn peer_views(data_dir: &std::path::Path, store: &Store) -> Result<Vec<PeerView>> {
     let (stored, _) = DataDir::new(data_dir).load_peers();
     let rotations = pending_rotations(store)?;
