@@ -206,6 +206,7 @@ account_name  scripts/ci/test_windows_quick_runner.py  # the owner account name 
 account_name  scripts/ci/tip-status.py  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
 account_name  scripts/ci/landing-gate.json  # the owner account is one of the two accounts the public gate files name (confirmed by Steerer, 26 Dec 2026; exact file)
 account_name  scripts/ci/test_landing_gate.py  # made-up pull request data naming one of the same two accounts (confirmed by Steerer, 26 Dec 2026; exact file)
+account_name  scripts/desk/intake.py  # the existing owner account in OWN_LOGINS; that line is unchanged, allowed for this file only (GitHub identities step 4, 30 Dec 2026)
 
 # R29: spike set-up files; Randy read them on 24 Dec 2026 (0 real secrets, local test values)
 secret  spikes/1-openclaw-a2a/env.sh  # Randy read, 24 Dec 2026: local spike values, 0 real; Sam's yes on item 1381

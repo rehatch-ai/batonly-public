@@ -30,6 +30,7 @@ FIXED_REPOSITORY = "rehatch-ai/batonly-public"
 FIXED_API_HOST = "github.com"
 ALLOWED_LABELS = frozenset({"bug", "needs info", "windows", "macos", "linux"})
 OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai", "sammyhuang"})
+OWN_LOGINS |= frozenset({"batonly-builder"})  # one GitHub App plan: Batonly Builder opens our pull requests
 SENTENCES = Path(__file__).with_name("intake-sentences.json")
 
 ISSUE_FIELDS = {
