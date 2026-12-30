@@ -17,7 +17,7 @@ test('the privacy notice\'s date does not change the terms date kept for accepta
   assert.equal(TERMS_DATE, '2026-12-15');
   assert.equal(release.dates.terms, '2026-12-15');
   assert.equal(release.dates['beta-terms'], '2026-12-15');
-  assert.equal(release.dates.privacy, '2026-12-30');
+  assert.equal(release.dates.privacy, '2026-12-31');
 });
 
 test('first card: the line; after a pass: gone; after the terms changed: the changed line until the next pass', () => {
