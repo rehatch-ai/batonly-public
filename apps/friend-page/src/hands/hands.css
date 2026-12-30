@@ -26,7 +26,8 @@
 .hands .hands-pass { text-align: center; margin: .25rem 0; }
 .hands .hands-pass .pass { color: #000; background: #fff; border: 1px solid #000; font: inherit; line-height: 1.25; padding: .375rem 1rem; }
 .hands .hands-pass .pass, .hands .hands-actions .hands-pass-again, .hands .hands-pass-back { background: var(--purple, #5546e8); border: 1px solid var(--purple, #5546e8); color: #fff; border-radius: 999px; font-weight: 650; padding: .625rem 1.5rem; box-shadow: 0 4px 12px rgba(85, 70, 232, .28); }
-.hands .hands-pass .pass::after { content: "  \2191"; white-space: pre; }
+.hands .hands-pass .pass { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; }
+.hands .hands-pass .pass::after { content: ""; display: inline-block; width: .42em; height: .42em; border-left: 2px solid currentColor; border-top: 2px solid currentColor; transform: rotate(45deg); flex: none; }
 .hands .hands-pass .slide-hint, .hands .hands-pass .terms-line { font-size: .875rem; line-height: 1.25; color: #595959; margin: .125rem 0 0; }
 .hands .hands-pass .terms-line-link { color: inherit; text-decoration: underline; }
 

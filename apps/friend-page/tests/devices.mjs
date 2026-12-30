@@ -175,7 +175,7 @@ try {
         expect(ask.length > 0 && ask.every(([, w, h]) => w >= 43.5 && h >= 43.5), `${what}, the Forget question: its buttons at least 44 by 44 px (${ask.map(([t, w, h]) => `${t} ${w.toFixed(1)}x${h.toFixed(1)}`).join("; ")})`);
 
         // A front taller than its face: no slide, no hint, the Pass button stays; a front that fits has both.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         const tall = await page.evaluate(() => {
           const box = document.querySelector(".hands-card");
           return { taller: box.scrollHeight > box.clientHeight, hint: !!document.querySelector(".slide-hint"), off: document.querySelector(".pass-stage").hasAttribute("data-no-slide"), pass: !!document.querySelector(".hands-pass .pass") };
@@ -283,7 +283,7 @@ try {
         expect(short.sent === "" && short.hold === "friend", `${what}: a short slide goes back and passes nothing (${short.sent}; ${short.hold})`);
 
         // A front taller than its face: a mouse slide passes nothing.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         {
           const box = await page.locator(".crd").boundingBox();
           await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -309,7 +309,7 @@ try {
           const touched = await page.evaluate(() => window.sent.map((m) => m.type).join());
           expect(touched === "pass_card", `${what}: a slide up by touch passes the card (${touched})`);
           // A front taller than its face: one finger scrolls the card, and nothing is passed.
-          await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+          await page.evaluate(() => { window.draw("tall"); });
           const tb = await page.locator(".hands-card").boundingBox();
           const tx = tb.x + tb.width / 2;
           const ty = tb.y + tb.height * 0.8;
