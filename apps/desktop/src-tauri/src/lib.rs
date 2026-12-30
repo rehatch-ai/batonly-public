@@ -41,6 +41,7 @@ mod key_store_identity_gone_tests;
 mod navigation;
 mod notices;
 mod offer;
+mod save_piece;
 #[cfg(test)]
 mod update_not_installed_tests;
 // C60 (#1461): the six old pairing commands cannot be called.
@@ -2181,6 +2182,7 @@ pub fn run() {
             own_rotation::rotation_resume,
             own_rotation::rotation_start,
             own_rotation::rotation_status,
+            save_piece::save_piece,
             send_task,
             set_keep_running,
             share_setup::share_check,

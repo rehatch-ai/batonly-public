@@ -41,6 +41,7 @@
 .back-of-card .piece-md pre { white-space: pre; overflow-wrap: normal; overflow-x: auto; background: none; }
 .back-of-card .file-line { font-size: 1rem; color: #595959; margin: .5rem 0 0; } /* C38: plain grey, text only */
 .back-of-card .under-piece { font-size: .875rem; margin: .5rem 0 0; }
+.back-of-card .save-failed { font-size: .875rem; color: #595959; margin: .5rem 0 0; }
 .back-of-card .back-buttons { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; } /* two buttons, not one (#1791, Dee) */
 .back-of-card .save, .back-of-card .ask-change { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
 .back-of-card .note-slip textarea { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid #000; font: inherit; }

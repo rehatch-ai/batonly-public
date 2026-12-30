@@ -789,6 +789,8 @@ export const api = {
   rotationStart: () => invoke<RotationStarted>("rotation_start"),
   /** Settings → This computer's key: the rotation (or none) and the old-key notices that stay until dismissed. */
   rotationStatus: () => invoke<RotationState>("rotation_status"),
+  /** Save a friend's piece where the person chooses (the system save dialog in Rust); true when written, false when cancelled. */
+  savePiece: (file: { name: string; text: string }) => invoke<boolean>("save_piece", { name: file.name, text: file.text }),
   /**
    * `restore`: the token `restoreFiles` gave, when the request attaches an earlier task's files. Rejects with an
    * `IpcError` where the error has a code, among them `spend_cap_missing {field, mode}`, `spend_over_ceiling {field, value, limit}`,
