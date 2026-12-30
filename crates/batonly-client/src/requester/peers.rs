@@ -384,6 +384,7 @@ fn relay_host(url: &str) -> String {
 /// # Errors
 ///
 /// The store fails.
+#[allow(clippy::too_many_lines)] // one read of the devices, listed in order
 pub fn peer_views(data_dir: &std::path::Path, store: &Store) -> Result<Vec<PeerView>> {
     let (stored, _) = DataDir::new(data_dir).load_peers();
     let rotations = pending_rotations(store)?;
@@ -420,13 +421,24 @@ pub fn peer_views(data_dir: &std::path::Path, store: &Store) -> Result<Vec<PeerV
             name: r.name.as_deref().and_then(crate::cards::clean_device_name),
             relay_host: relay_host(&r.relay),
             paired_at: r.paired_at.to_string(),
-            safety_code: r.safety_code.to_string(),
+            // A device joined by an invite link has never compared words:
+            // its stored placeholder and its pairing date are not shown.
+            safety_code: if r.safety_code_verified {
+                r.safety_code.to_string()
+            } else {
+                String::new()
+            },
             status,
             replaces,
             code_version: r.safety_code_version,
-            verified_at: r.verified_at().to_string(),
+            verified_at: if r.safety_code_verified {
+                r.verified_at().to_string()
+            } else {
+                String::new()
+            },
             key_invalid: r.enc_key_invalid(),
             joined_by_link: r.joined_by_link,
+            safety_code_verified: r.safety_code_verified,
             // A mark cleared for the user is shown as cleared, even where
             // the file could not be written.
             // A mark this user never confirmed here is not one.
@@ -458,6 +470,7 @@ pub fn peer_views(data_dir: &std::path::Path, store: &Store) -> Result<Vec<PeerV
             verified_at: String::new(),
             key_invalid: false,
             joined_by_link: false,
+            safety_code_verified: false,
             own_device: false,
             own_device_held: false,
             own_device_blocked: None,
@@ -481,6 +494,7 @@ pub fn peer_views(data_dir: &std::path::Path, store: &Store) -> Result<Vec<PeerV
             verified_at: String::new(),
             key_invalid: false,
             joined_by_link: false,
+            safety_code_verified: false,
             own_device: false,
             own_device_held: false,
             own_device_blocked: None,
