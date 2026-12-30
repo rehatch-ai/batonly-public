@@ -9,14 +9,13 @@
 //     deployment's own pages.dev address to check it before it is promoted.
 //
 //   node deploy/check-live.mjs redirect
-//     Every address of SITE_REDIRECTS (deploy/targets.mjs), at each of its
-//     forms (/pair, /pair/, /pair.html), must answer 302 with Location exactly
-//     the page's address (https://pair.batonly.ai/ for /pair, /terms for
-//     /terms, and so on; no query, no fragment), no Set-Cookie, and no script
-//     in its body (any other body is accepted: Cloudflare does not document
-//     one); the old site's /pair.js must not be served; and the main site's
-//     home page must set no cookie for Domain=batonly.ai, one that would reach
-//     the page's address (N7). C42.
+//     Every address of SITE_REDIRECTS (deploy/targets.mjs; /pair only), at
+//     each of its forms (/pair, /pair/, /pair.html), must answer 302 with
+//     Location exactly https://pair.batonly.ai/ (no query, no fragment), no
+//     Set-Cookie, and no script in its body (any other body is accepted:
+//     Cloudflare does not document one); the old site's /pair.js must not be
+//     served; and the main site's home page must set no cookie for
+//     Domain=batonly.ai, one that would reach the page's address (N7). C42.
 //
 // Uses Node's fetch, no other code. It reads nothing secret and sends nothing
 // but plain GET requests.

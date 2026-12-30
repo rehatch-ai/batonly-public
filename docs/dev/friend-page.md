@@ -14,7 +14,7 @@ in WebAssembly).
 | The page (Svelte 5, Vite, TypeScript) | `apps/friend-page/` |
 | The core's WebAssembly binding (C30) | `apps/friend-page/core-wasm/`, a member of the root Cargo workspace |
 | The built core the page imports (C30) | `apps/friend-page/src/lib/core/` |
-| The addresses: the page, its relay, its file store, the two Pages projects, the four `batonly.ai` redirects | `apps/friend-page/deploy/targets.mjs`, the one place they are written |
+| The addresses: the page, its relay, its file store, the two Pages projects, the `batonly.ai` `/pair` redirect | `apps/friend-page/deploy/targets.mjs`, the one place they are written |
 | The response headers | `apps/friend-page/deploy/headers.mjs`, written into the build as `_headers` |
 | Who may deploy (Question S4) | `apps/friend-page/deploy/DEPLOYERS` |
 | The hand-started test deploy | `.github/workflows/friend-page-deploy.yml` |
@@ -33,9 +33,10 @@ in WebAssembly).
 ## The two addresses
 
 - **production**, `https://pair.example`: the real address, released by
-  hand with `friend-page-release.yml`, with the redirects from
-  `https://batonly.ai/pair`, `/terms`, `/beta-terms` and `/privacy` (C42,
-  [friend-page-release.md](friend-page-release.md)). Not released yet.
+  hand with `friend-page-release.yml`, with the redirect from
+  `https://batonly.ai/pair` (C42, [friend-page-release.md](friend-page-release.md));
+  the main site keeps serving its own `/terms`, `/beta-terms` and `/privacy`
+  pages. Not released yet.
 - **test**, `https://batonly-friend-page-test.pages.dev`: a Cloudflare Pages
   project's own name, outside `batonly.ai`. A unit test fails if the test
   address is ever the real one, or any `batonly.ai` name. It talks to the
@@ -62,7 +63,7 @@ pnpm test:browser   # the built pages in three browsers, with a network log
 pnpm test:narrow    # a 64-character owner name at 320 px, in three browsers (C33, C36)
 pnpm test:terms     # the three terms pages from the build at 320 px, in three browsers (C75)
 pnpm test:devices   # phones and a computer, the keyboard, a screen reader's tree, reduced motion, too old (C41); needs the test build
-pnpm test:redirect  # an invite's fragment over the batonly.ai redirects, in three browsers (C42); no build
+pnpm test:redirect  # an invite's fragment over the batonly.ai/pair redirect, in three browsers (C42); no build
 node scripts/check-terms.mjs [--release]   # the terms pages alone; --release fails on a draft
 ```
 
@@ -167,9 +168,9 @@ gh workflow run friend-page-deploy.yml --ref feature/phase2d-pass-a-card
    no `Set-Cookie` or `Access-Control-Allow-Origin` (`deploy/check-live.mjs`).
 
 `node deploy/check-live.mjs page test dist/test.SHA256SUMS` runs the same live
-check by hand; `node deploy/check-live.mjs redirect` checks the four
-`batonly.ai` redirects (each a 302 with `Location` exactly the page's address,
-no cookie, no script in its body; the old `pair.js` gone; no cookie for the whole domain on
+check by hand; `node deploy/check-live.mjs redirect` checks the `batonly.ai/pair`
+redirect (a 302 with `Location` exactly the page's address, no cookie, no
+script in its body; the old `pair.js` gone; no cookie for the whole domain on
 the main site's home page), C42.
 
 ### Setting up the test deploy (Sam's, not done)
@@ -273,8 +274,8 @@ The release, roll back, the go-live steps and the checks after go-live are in
   while that page has no approved text: the production build,
   `friend-terms-release.yml` and the release workflow all refuse it.
 - `https://batonly.ai/terms`, `/beta-terms` and `/privacy`, which the texts and
-  the app name, are 302s to the pages on `pair.example`, in the same zone
-  redirect as `/pair`.
+  the app name, are served by the main site itself; only
+  `https://batonly.ai/pair` is redirected to `pair.example`.
 - Zone settings must not change the page (no injected script, no cookie), and
   no other part of `batonly.ai` may set a cookie with `Domain=batonly.ai`.
 - Cloudflare Pages answers an unknown path with `index.html`; the live check

@@ -87,18 +87,18 @@ async function site(change: (path: string, a: Answer) => Answer = (_p, a) => a) 
   }
 }
 
-describe("the live check of the batonly.ai redirects (C42)", () => {
-  it("passes a site that redirects all four addresses, in every form", async () => {
+describe("the live check of the batonly.ai redirect (C42)", () => {
+  it("passes a site that redirects /pair, in every form", async () => {
     expect(await site()).toBe("");
   });
 
-  it("fails when one address is not redirected, or goes elsewhere", async () => {
-    expect(await site((p, a) => (p === "/privacy.html" ? { status: 200, body: "old privacy" } : a))).toMatch(
-      /\/privacy\.html: answered 200, expected 302/,
+  it("fails when /pair is not redirected, or goes elsewhere", async () => {
+    expect(await site((p, a) => (p === "/pair.html" ? { status: 200, body: "old pair page" } : a))).toMatch(
+      /\/pair\.html: answered 200, expected 302/,
     );
     expect(
-      await site((p, a) => (p === "/terms" ? { status: 302, headers: { location: "https://pair.batonly.ai/" } } : a)),
-    ).toMatch(/\/terms: Location is "https:\/\/pair\.batonly\.ai\/", expected "https:\/\/pair\.batonly\.ai\/terms"/);
+      await site((p, a) => (p === "/pair/" ? { status: 302, headers: { location: "https://pair.batonly.ai/elsewhere" } } : a)),
+    ).toMatch(/\/pair\/: Location is "https:\/\/pair\.batonly\.ai\/elsewhere", expected "https:\/\/pair\.batonly\.ai\/"/);
   });
 
   it("accepts a plain body, as Cloudflare may send one", async () => {

@@ -25,7 +25,8 @@ Note text for the phase notes (part two gathers these at the end of the phase).
   only the `friend page` job in `ci.yml` may build production from it, to check the build.
 - **C42's line:** the "Terms" link leads to the terms page of C75, and the page is not released while that page has no
   approved text (friend-page.md, The real address (C42)). The addresses the texts and the app name (`batonly.ai/terms`,
-  `/beta-terms`, `/privacy`) are 302s to these pages, in the same zone redirect as `/pair` (C42, friend-page-release.md).
+  `/beta-terms`, `/privacy`) are served by the main site's own terms pages; the friend page has its own copies at
+  `pair.example`, and only `batonly.ai/pair` is redirected there (C42, friend-page-release.md; 30 Dec decision).
 - **Open:** `release.json` `open_points`, what the texts promise and is not built yet: C36 #1437 and C53 #1454 (the
   Pass-button line, the changed-terms notice), C76 #1663 (its facts). C77 #1666 (the 12 months) is built and was taken out; so was "Erase for every friend" when Sam approved the wording of its
   outside-the-check clause (15 Dec: the app erases its own copy; OpenClaw's stored copy of a deleted conversation and

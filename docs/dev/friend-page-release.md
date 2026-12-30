@@ -13,14 +13,15 @@ C42 (#1443). The page itself, its build and its test address are in
 | `https://pair.example/` | The friend's page and nothing else: the Cloudflare Pages project `batonly-friend-page` (`TARGETS.production` in `apps/friend-page/deploy/targets.mjs`), with this one custom domain |
 | `https://pair.example/terms`, `/beta-terms`, `/privacy` | The three terms pages of C75, built with the page |
 | `https://batonly.ai/pair` (also `/pair/`, `/pair.html`, and the same on `www.example`) | A plain `302` to `https://pair.example/`, with no cookie and no script: the link people share does not change, and the browser carries its `#` part over by itself |
-| `https://batonly.ai/terms`, `/beta-terms`, `/privacy` (each also with `/` and `.html`, and on `www.example`) | A plain `302` to the same page on `pair.example`, in the same zone redirect (Steerer, 15 Dec). The texts and the app keep naming the `batonly.ai` addresses |
+| `https://batonly.ai/terms`, `/beta-terms`, `/privacy` | Served by the main site itself; not redirected (the friend's page also has its own copies at `https://pair.example/terms`, `/beta-terms` and `/privacy`). The texts and the app keep naming the `batonly.ai` addresses |
 
-The four redirects are written once, `SITE_REDIRECTS` in `deploy/targets.mjs`.
-`node apps/friend-page/deploy/redirect-rules.mjs` prints them as Cloudflare
-Single Redirect rules for the `batonly.ai` zone. Zone rules answer before the
+The `/pair` redirect is written once, `SITE_REDIRECTS` in `deploy/targets.mjs`.
+`node apps/friend-page/deploy/redirect-rules.mjs` prints it as a Cloudflare
+Single Redirect rule for the `batonly.ai` zone. The rule answers before the
 main site's Pages project (`batonly-site`) is reached, so its old `/pair` page
 (`pair.html` and `pair.js`, which handed the link to the app by `batonly://`)
-and its own terms pages are never served at these addresses.
+is never served at `/pair`. Only `/pair` is redirected (30 Dec decision): the
+main site keeps serving its own `/terms`, `/beta-terms` and `/privacy` pages.
 
 The page never hands a link to an app: the build fails if any of its scripts
 names the `batonly:` scheme (`scripts/check-dist.mjs`; an HTML page may link
@@ -64,7 +65,7 @@ gh workflow run friend-page-release.yml --ref main
    `https://pair.example` and fails unless each answers 200 with the build's
    bytes, exactly the page's headers, and no `Set-Cookie` or
    `Access-Control-Allow-Origin` (`deploy/check-live.mjs page`). Once
-   `BATONLY_FRIEND_PAGE_LIVE` is `true` it checks the four redirects too.
+   `BATONLY_FRIEND_PAGE_LIVE` is `true` it checks the `/pair` redirect too.
 
 **How a build is checked against its hash.** The build hash is the SHA-256 of
 the build's `SHA256SUMS`, which lists every served file's SHA-256. Anyone can
@@ -109,11 +110,11 @@ daily check's reference matches what is live.
 `.github/workflows/friend-page-uptime.yml`, off until the repository variable
 `BATONLY_FRIEND_PAGE_LIVE` is `true`:
 
-- every 30 minutes: `https://pair.example/` answers 200, and every address
-  of the four redirects is a plain `302` to its page, with no script and no
-  cookie; the main site's old `pair.js` is not served; the main site's home
-  page sets no cookie for `Domain=batonly.ai` (one that would reach the page's
-  address, N7);
+- every 30 minutes: `https://pair.example/` answers 200, and the `/pair`
+  redirect (at `/pair`, `/pair/` and `/pair.html`) is a plain `302` to the
+  page, with no script and no cookie; the main site's old `pair.js` is not
+  served; the main site's home page sets no cookie for `Domain=batonly.ai`
+  (one that would reach the page's address, N7);
 - once a day (and on a run by hand): every live file is the build of the
   latest successful release run, with the page's headers. The workflow reads
   that run's artifact with its own token (`actions: read`).
@@ -171,16 +172,17 @@ and when. Nothing below has been done.
    point, and the app's terms version the same as the pages' date
    ([friend-page.md](friend-page.md), "The terms pages (C75)").
 6. **The release**: `gh workflow run friend-page-release.yml --ref main`.
-7. **The zone redirect, all four addresses in one step**: the rules from
+7. **The zone redirect, `/pair` only, in one step**: the rule from
    `node apps/friend-page/deploy/redirect-rules.mjs`, as the
-   `http_request_dynamic_redirect` phase of the `batonly.ai` zone. A PUT of
-   that phase replaces all its rules, so any rule the zone already has is
-   added to the list first.
+   `http_request_dynamic_redirect` phase of the `batonly.ai` zone. The main
+   site keeps serving its own `/terms`, `/beta-terms` and `/privacy` pages and
+   gets no redirect for them (30 Dec decision). A PUT of that phase replaces
+   all its rules, so any rule the zone already has is added to the list first.
 8. **The old pair page leaves the main site**: a change to `batonly-site`
    removes `pair.html` and `pair.js` (the zone rule already stops them being
    reached at `/pair`). Then
    `node apps/friend-page/deploy/check-live.mjs redirect` must pass; it fails
-   while `pair.js` is served. It checks each redirect's status code and
+   while `pair.js` is served. It checks the redirect's status code and
    `Location` exactly, and that it sets no cookie and its body holds no
    script. Any other body is accepted: Cloudflare's documentation of Single
    Redirects
