@@ -28,8 +28,8 @@
     {
       "id": "sealed-card",
       "what": "The C67 test that shows a card passed from the page reaches the relay sealed passes on the commit released ('a card passed from the page reaches the relay sealed', apps/friend-page/tests/engine-e2e.mjs)",
-      "done": true,
-      "evidence": "CI job 'friend's page core (browsers)' runs the test 'a card passed from the page reaches the relay sealed' (apps/friend-page/tests/engine-e2e.mjs) on every code change: it passed on commit 29aa08d49ca048623d20e4f6152cbd8403905875 in run 52738155366 (job 163224706236) and on the 0.9.7 release/beta head 5432dee38aec6922775c01fcd397f7042512888c in run 52739392013 (job 163228620586). The built page in real browsers is also checked against the local relay by apps/friend-page/tests/browser-joined.mjs, which checks every stored envelope is sealed and holds none of the card's names or words."
+      "done": false,
+      "evidence": "HELD, not done yet: this flips to done once the test 'a card passed from the page reaches the relay sealed' (apps/friend-page/tests/engine-e2e.mjs) passes on this commit's final head in the CI job 'friend's page core (browsers)' and that passing final-head run is recorded here. Reference from earlier heads, not counted for this head: it passed on 29aa08d49ca048623d20e4f6152cbd8403905875 in run 52738155366 (job 163224706236) and on the 0.9.7 release/beta head 5432dee38aec6922775c01fcd397f7042512888c in run 52739392013 (job 163228620586). The built page in real browsers is also checked against the local relay by apps/friend-page/tests/browser-joined.mjs, which checks every stored envelope is sealed and holds none of the card's names or words."
     }
   ]
 }
