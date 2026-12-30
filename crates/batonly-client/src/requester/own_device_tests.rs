@@ -1133,6 +1133,35 @@ fn a_mark_that_cannot_be_saved_is_not_set_and_one_that_cannot_be_removed_stops_c
     assert!(a.holds_own_device(&b.id()));
 }
 
+/// A device joined by invite link has no compared words: its peer view
+/// carries no placeholder words and no matched date; a pair with compared
+/// words is unchanged.
+#[test]
+fn a_link_joined_device_shows_no_words_or_matched_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = B::new();
+    let mut a = a_paired_with(dir.path(), &b);
+    let paired = view_of(dir.path(), &a, &b.id());
+    assert!(paired.safety_code_verified);
+    assert_eq!(
+        paired.safety_code,
+        filed(&a, &b.id()).safety_code.to_string()
+    );
+    assert_eq!(paired.verified_at, paired.paired_at);
+    refile(&mut a, &b.id(), |r| {
+        r.joined_by_link = true;
+        r.safety_code_verified = false;
+        r.safety_code_verified_at = None;
+        r.safety_code = batonly_core::pairing::SafetyCode::from_hash(&[0; 64]);
+    });
+    let view = view_of(dir.path(), &a, &b.id());
+    assert!(view.joined_by_link);
+    assert!(!view.safety_code_verified);
+    assert_eq!(view.safety_code, "");
+    assert_eq!(view.verified_at, "");
+    assert!(!serde_json::to_string(&view).unwrap().contains("abandon"));
+}
+
 /// The app's confirmation names the pair as it was shown: a pair that
 /// changed since (re-verified, pinned anew) is not marked on the strength
 /// of the old confirmation.
