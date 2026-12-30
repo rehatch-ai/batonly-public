@@ -689,7 +689,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("self-hosted", self.workflow)
         self.assertIn("repository: rehatch-ai/batonly-public", self.workflow)
         self.assertIn("ref: develop", self.workflow)
-        self.assertNotIn("github.event", self.workflow)
+        event_lines = [line for line in self.workflow.splitlines() if "github.event" in line]
+        self.assertEqual(event_lines, [
+            "  group: desk-intake-writes-${{ github.event_name }}-${{ github.event.issue.number || github.event.discussion.number }}",
+        ])
         self.assertNotIn("head_ref", self.workflow)
         self.assertNotIn("pull_request", self.workflow)
 
@@ -707,8 +710,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("vars.", self.workflow)
         self.assertNotIn("curl", self.workflow)
         self.assertNotIn("workflow_dispatch", self.workflow)
-        self.assertIn("group: desk-intake-writes", self.workflow)
-        self.assertIn("cancel-in-progress: false", self.workflow)
+
+    def test_concurrency_is_per_post_and_only_same_post_cancels(self) -> None:
+        block = self.workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        lines = [line for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]
+        self.assertEqual(lines, [
+            "  group: desk-intake-writes-${{ github.event_name }}-${{ github.event.issue.number || github.event.discussion.number }}",
+            "  cancel-in-progress: true",
+        ])
 
     def test_d2_is_not_in_workflow_or_sentence_output(self) -> None:
         self.assertNotIn("D2", self.workflow)
