@@ -230,8 +230,9 @@ no sentence is open and no placeholder is left (a file may still hold a block
 of open sentences at its top, each inside an `[Open: ...]` marker; none does
 now). Sam approved the three texts on 15 Dec 2026 (item 606), and the privacy
 notice corrections on 30 Dec 2026: `release.json` says `approved: true`, and
-its `open_points` list what the texts promise and is not built yet (C36/C53,
-C76, C77, erase for every friend). While a point is left, or before Sam
+its `open_points` list what the texts promise and is not built yet; it is
+empty now (C36/C53, C76, C77 and erase for every friend have been taken out).
+While a point is left, or before Sam
 approves, or while the app's terms version is not the Beta Terms date:
 
 - `node apps/friend-page/scripts/check-terms.mjs --release` fails, and so does
