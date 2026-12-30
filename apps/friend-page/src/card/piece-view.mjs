@@ -108,10 +108,26 @@ export function mountPiece(container, task, { drafts = createPieceDrafts(), owne
 
     // 4. "Save" and "Ask for a change" sit under the piece, never above it.
     const buttons = el('div', { class: 'back-buttons' });
+    let saveFailed = null;
     if (v.file) {
       const save = el('button', { type: 'button', class: 'save' });
       save.textContent = v.saveLabel;
-      save.addEventListener('click', () => (onSave ? onSave(v.file) : saveToDevice(doc, v.file)));
+      saveFailed = el('p', { class: 'save-failed', role: 'status' });
+      save.addEventListener('click', () => {
+        saveFailed.remove();
+        saveFailed.textContent = '';
+        if (!onSave) { saveToDevice(doc, v.file); return; }
+        const failed = (e) => {
+          saveFailed.textContent = e?.code === 'dialog_open' ? v.saveDialogOpen : v.saveFailed;
+          root.append(saveFailed);
+        };
+        try {
+          const done = onSave(v.file);
+          if (done && typeof done.catch === 'function') done.catch(failed);
+        } catch (e) {
+          failed(e);
+        }
+      });
       buttons.append(save);
     }
 
