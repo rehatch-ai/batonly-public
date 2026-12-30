@@ -314,6 +314,135 @@ fn step3_loaded_skills_apply_to_plain_chat() {
     }
 }
 
+/// #44: an old grant that omits a skill switched on later (its default is
+/// `never`) does not inherit that skill from the connector's loaded set.
+/// When admission is given the requester's carried loaded set (the old
+/// skills only), the old card and "Something else" are admitted while a
+/// carried loaded `never` still refuses every Mode 1/2 task.
+#[test]
+fn step3_old_grant_uses_the_requesters_carried_loaded_set() {
+    let mut g = grant();
+    // `summarise` is an old card (`auto`); `tone` is not named (default
+    // `never`); "Something else" is on.
+    g.agents[0].plain_chat = Some(SkillPolicy::Auto);
+    assert!(!g.agents[0].skills.contains_key("tone"));
+    let mut o = offer();
+    // The requester's copy carries the old skill only; `tone` is absent.
+    o.loaded = ["summarise".to_owned()].into_iter().collect();
+    for mode in [Mode::BHosts, Mode::APaysTokens] {
+        // The old card works.
+        assert!(matches!(
+            decide_with(&g, &o, Some("summarise"), mode),
+            Decision::Admit { .. }
+        ));
+        // "Something else" (plain chat) works too.
+        assert!(matches!(
+            decide_with(&g, &o, None, mode),
+            Decision::Admit { .. }
+        ));
+        // The new skill cannot be reached by name: the old grant does not
+        // list it, so its default `never` refuses it.
+        assert_eq!(
+            rejected_with(&decide_with(&g, &o, Some("tone"), mode)),
+            Some(TaskReason::SkillDenied),
+            "{mode:?}"
+        );
+    }
+    // The safety rule stays: a skill the copy genuinely loads, and the
+    // grant marks `never` (`shell` in the example grant), still refuses
+    // every Mode 1/2 task, plain chat included.
+    o.loaded.insert("shell".to_owned());
+    for mode in [Mode::BHosts, Mode::APaysTokens] {
+        for skill in [None, Some("summarise")] {
+            assert_eq!(
+                rejected_with(&decide_with(&g, &o, skill, mode)),
+                Some(TaskReason::SkillDenied),
+                "{mode:?} {skill:?}"
+            );
+        }
+    }
+}
+
+/// #44: on a per-requester agent a named skill outside the requester's
+/// copy carried set is `skill_unknown` even when the grant's default would
+/// be `ask` or `auto`; the copy has no text for it, so it can be neither
+/// approved into running nor admitted. Explicitly listed skills remain
+/// known; a shared offer (no carried set) keeps the connector-wide set.
+#[test]
+fn step3_per_requester_unknown_skill_uses_the_carried_set() {
+    let mut g = grant();
+    // `tone` is not named in the grant; old grants take the default.
+    for default in [SkillPolicy::Ask, SkillPolicy::Auto] {
+        g.agents[0].default_skill_policy = default;
+        let mut r = request();
+        r.skill_id = Some("tone".into());
+        r.mode = Mode::BHosts;
+        r.caps = None;
+        r.credential = None;
+        // The connector-wide offer knows `tone`, but the old friend's copy
+        // carries only `summarise`.
+        let mut o = offer();
+        o.skills.insert("tone".into());
+        o.carried_skills = Some(["summarise".to_owned()].into_iter().collect());
+        assert_eq!(
+            rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+            Some(TaskReason::SkillUnknown),
+            "{default:?}"
+        );
+        // A skill the copy carries is known (and takes its grant policy).
+        r.skill_id = Some("summarise".into());
+        assert!(matches!(
+            admit(Some(&g), &r, &ctx(&o)).decision,
+            Decision::Admit { .. } | Decision::NeedsApproval { .. }
+        ));
+    }
+    // Empty carried set with the grant explicitly listing `summarise`: the
+    // legacy empty-copy shape knows that listed skill; an unlisted skill is
+    // still unknown, and an unreadable copy record fails closed for both.
+    let mut g = grant();
+    g.agents[0]
+        .skills
+        .insert("summarise".into(), SkillPolicy::Auto);
+    g.agents[0].default_skill_policy = SkillPolicy::Ask;
+    let mut r = request();
+    r.mode = Mode::BHosts;
+    r.caps = None;
+    r.credential = None;
+    let mut o = offer();
+    o.skills.insert("tone".into());
+    o.carried_skills = Some(std::collections::BTreeSet::new());
+    r.skill_id = Some("summarise".into());
+    assert!(matches!(
+        admit(Some(&g), &r, &ctx(&o)).decision,
+        Decision::Admit { .. }
+    ));
+    r.skill_id = Some("tone".into());
+    assert_eq!(
+        rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+        Some(TaskReason::SkillUnknown)
+    );
+    o.carried_unreadable = true;
+    r.skill_id = Some("summarise".into());
+    assert_eq!(
+        rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+        Some(TaskReason::SkillUnknown)
+    );
+    // Shared offer (no carried set): the connector-wide offered set is used.
+    let mut g = grant();
+    g.agents[0].default_skill_policy = SkillPolicy::Auto;
+    let mut r = request();
+    r.skill_id = Some("tone".into());
+    r.mode = Mode::BHosts;
+    r.caps = None;
+    r.credential = None;
+    let mut o = offer();
+    o.skills.insert("tone".into());
+    assert!(matches!(
+        admit(Some(&g), &r, &ctx(&o)).decision,
+        Decision::Admit { .. }
+    ));
+}
+
 /// #444, task-lifecycle.md rule 3: the task's own policy first
 /// (`plain_chat_denied`, or `skill_denied` for a named skill), then the
 /// loaded skills (`skill_denied`), then `skill_unknown`.

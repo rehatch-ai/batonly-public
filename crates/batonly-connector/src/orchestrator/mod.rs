@@ -1553,6 +1553,33 @@ impl Orchestrator {
         o
     }
 
+    /// [`Self::offer_now`] for a task under `grant`: on an agent served
+    /// with a copy per requester, the loaded skills are that requester's
+    /// copy's carried set (#44), not every skill loaded connector-wide. An
+    /// old grant that does not carry a skill switched on later keeps
+    /// working; a skill the copy carries as `never` still refuses.
+    pub(crate) fn offer_for(
+        &self,
+        agent_id: &str,
+        grant: Option<&batonly_core::grant::Grant>,
+    ) -> AgentOffer {
+        let mut o = self.offer_now(agent_id);
+        if let Some(grant) = grant
+            && let Some(gate) = self.copy_gate()
+            && let Some(carried) = gate.carried_skills(grant, agent_id)
+        {
+            if carried.is_empty() && gate.carried_skills_unreadable(grant, agent_id) {
+                o.loaded.clear();
+                o.carried_skills = Some(carried);
+                o.carried_unreadable = true;
+            } else {
+                o.loaded.clone_from(&carried);
+                o.carried_skills = Some(carried);
+            }
+        }
+        o
+    }
+
     fn now(&self) -> Timestamp {
         self.inner.clock.now()
     }

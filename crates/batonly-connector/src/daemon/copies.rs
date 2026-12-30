@@ -1066,6 +1066,44 @@ impl Copies {
         self.agents.contains(agent)
     }
 
+    /// The skills the copy of `grant`'s requester for `agent` carries
+    /// today (#44): `None` when `agent` is not served with copies or no
+    /// live copy exists yet (a Mode 3 only grant makes none); `Some` with
+    /// the copy's recorded set otherwise. The card and admission read this
+    /// per requester, so a skill switched on after a grant was issued
+    /// never refuses or appears for an old friend.
+    ///
+    /// # Errors
+    ///
+    /// The requester mapping or the copy record can't be read.
+    pub(super) fn carried_names_for(
+        &self,
+        grant: &Grant,
+        agent: &str,
+    ) -> Result<Option<BTreeSet<String>>, String> {
+        if !self.serves_agent(agent) {
+            return Ok(None);
+        }
+        let Some(rq) = self
+            .manager
+            .requester_for(&grant.requester)
+            .map_err(|e| format!("the requester of {}: {e}", grant.requester))?
+        else {
+            return Ok(None);
+        };
+        let rec = self
+            .store
+            .live_instance(&rq, agent)
+            .map_err(|e| format!("the copy of {} for {agent}: {e}", grant.requester))?;
+        Ok(rec.map(|r| {
+            r.skills
+                .skills
+                .into_iter()
+                .map(|s| s.name)
+                .collect::<BTreeSet<_>>()
+        }))
+    }
+
     /// The payer of `grant`'s copy of `agent` (Q-b, before 6b): `None` for
     /// a grant that makes no copy (Mode 3 only).
     ///
@@ -2844,6 +2882,23 @@ impl CopyGate for CopiesGate {
         self.0.serves_agent(agent_id) && matches!(mode, Mode::BHosts | Mode::APaysTokens)
     }
 
+    fn carried_skills(&self, grant: &Grant, agent_id: &str) -> Option<BTreeSet<String>> {
+        match self.0.carried_names_for(grant, agent_id) {
+            Ok(v) => v,
+            Err(e) => {
+                batonly_core::elog!(
+                    "batonly-connector: the carried skills of {agent_id} for {} could not be read ({e}); refusing named skills until it can be read",
+                    grant.requester
+                );
+                Some(BTreeSet::new())
+            }
+        }
+    }
+
+    fn carried_skills_unreadable(&self, grant: &Grant, agent_id: &str) -> bool {
+        self.0.carried_names_for(grant, agent_id).is_err()
+    }
+
     fn check_task(
         &self,
         grant: &Grant,
@@ -4189,6 +4244,34 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    /// #44: a copy record that cannot be read must fail closed for named
+    /// skills (`skill_unknown`), never fall back to the connector-wide
+    /// loaded set (which could admit or wait on a skill outside the copy).
+    #[tokio::test]
+    async fn unreadable_copy_record_refuses_named_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = rig_in(dir.path(), 0);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/protocol/examples/grant.valid.json"
+        );
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let grant = Grant::from_value(&v).unwrap();
+        let _copy = copy_of(&r, &grant.requester, Payer::Provider).await;
+        // Break the copy-record table under the running store, as a
+        // damaged store would when the record is read.
+        let db = rusqlite::Connection::open(dir.path().join("tasks.sqlite")).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE instances;")
+            .unwrap();
+        let carried = r.gate.carried_skills(&grant, "research");
+        assert!(
+            carried.is_some(),
+            "a broken copy record must not fall back to the loaded set"
+        );
+        assert!(carried.unwrap().is_empty());
+        assert!(r.gate.carried_skills_unreadable(&grant, "research"));
     }
 
     /// A submitted task of `dev` (stored), in `mode`.
