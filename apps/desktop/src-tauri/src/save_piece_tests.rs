@@ -33,16 +33,16 @@ fn suggested_name_is_plain_and_never_empty() {
 
 #[test]
 fn cancel_writes_nothing_and_says_nothing() {
-    assert_eq!(save_to_chosen(None, "Day 1.").unwrap(), false);
+    assert!(!save_to_chosen(None, "Day 1.").unwrap());
 }
 
 #[test]
 fn save_writes_the_chosen_path_and_a_failure_is_an_ipc_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("piece.txt");
-    assert_eq!(save_to_chosen(Some(path.clone()), "Day 1.").unwrap(), true);
+    assert!(save_to_chosen(Some(path.clone()), "Day 1.").unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Day 1.");
-    assert_eq!(save_to_chosen(Some(path.clone()), "Day 2.").unwrap(), true);
+    assert!(save_to_chosen(Some(path.clone()), "Day 2.").unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Day 2.");
     let folder = dir.path().join("folder");
     std::fs::create_dir(&folder).unwrap();
@@ -64,7 +64,7 @@ fn a_chosen_symlink_is_written_through_to_its_target() {
     std::fs::write(&target, "Old.").unwrap();
     let link = dir.path().join("chosen.txt");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert_eq!(save_to_chosen(Some(link.clone()), "New.").unwrap(), true);
+    assert!(save_to_chosen(Some(link.clone()), "New.").unwrap());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "New.");
     assert!(
         std::fs::symlink_metadata(&link)
