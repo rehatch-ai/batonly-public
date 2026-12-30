@@ -206,10 +206,6 @@
     paused = false;
     line = null;
     try {
-      if (keySaved) {
-        await copy(false);
-        return;
-      }
       let f: InviteFacts;
       try {
         f = await facts();
@@ -273,7 +269,7 @@
         failure = failureFor(null, { fix: "try_again" });
         return;
       }
-      const at = atCopyInvite({ runtime: f.runtime, windows: f.windows, keySaved: f.keySaved, someoneHasAccess: f.someoneHasAccess });
+      const at = keySaved ? { show: "copy" as const } : atCopyInvite({ runtime: f.runtime, windows: f.windows, keySaved: f.keySaved, someoneHasAccess: f.someoneHasAccess });
       if (at.show === "key_box") {
         line = null;
         onKeyBox(at.runtime);
