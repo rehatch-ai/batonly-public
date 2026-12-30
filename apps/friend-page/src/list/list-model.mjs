@@ -189,10 +189,15 @@ export function mineRows(state, { now = Date.now(), h24 } = {}) {
   }
   rows.sort((a, b) => b.at - a.at);
   // One row a card: its newest task that still has a row (a pass taken back leaves the one before it showing). "Something
-  // else" is the card "Start another card" opens, and each one the friend started is a card of its own: a piece of it
-  // that came back keeps its row when a newer one is passed.
+  // else" is the card "Start another card" opens, and each one the friend started is a card of its own: every one keeps
+  // its row whatever its last step was, until it was taken back or its 30 days are over; a newer one does not hide it.
   const seen = new Set();
-  return rows.filter((r) => { const again = seen.has(r.cardId); seen.add(r.cardId); return !again || (r.cardId === SOMETHING_ELSE_ID && r.state === 'done'); }).map(({ at, ...r }) => r);
+  return rows.filter((r) => {
+    if (r.cardId === SOMETHING_ELSE_ID) return true;
+    const again = seen.has(r.cardId);
+    seen.add(r.cardId);
+    return !again;
+  }).map(({ at, ...r }) => r);
 }
 
 /**
