@@ -2308,9 +2308,11 @@ impl std::fmt::Debug for CopiesInputs {
 
 /// The skills a copy carries for a grant (#427, instances.md § 2.4): the
 /// approved, loaded skills of its agent (`loaded`, as
-/// [`load_shared_skills`] read them at start) that the grant does not
-/// refuse (`never`, or unlisted with `default_skill_policy` `never`). An
-/// agent with none carries none.
+/// [`load_shared_skills`] read them at start) that the grant names itself
+/// with `auto` or `ask`. A skill the grant marks `never`, and one it leaves
+/// out (whatever its `default_skill_policy`, `never` or `ask`), is not
+/// carried: a skill switched on after a grant was issued never reaches that
+/// friend's copy. An agent with none carries none.
 #[must_use]
 pub fn skills_for(
     loaded: &BTreeMap<String, Vec<crate::shared_skills::SharedSkill>>,
@@ -2328,7 +2330,7 @@ pub fn skills_for(
         crate::instances::CarriedSkills::new(
             skills
                 .iter()
-                .filter(|s| ag.skill_policy(Some(&s.name)) != SkillPolicy::Never)
+                .filter(|s| matches!(ag.skills.get(&s.name), Some(p) if *p != SkillPolicy::Never))
                 .map(|s| crate::instances::SkillPin {
                     name: s.name.clone(),
                     sha256: s
@@ -3287,6 +3289,10 @@ pub fn load_shared_skills(
 /// read once at start and given to both the runtime ([`build_runtime`])
 /// and the cards ([`skill_runs_in`]). Empty for the fake runtime.
 ///
+/// This is the unfiltered set. The connector's start uses
+/// [`load_all_shared_skills_for_start`], which leaves out a skill a live
+/// grant on a shared agent holds back.
+///
 /// # Errors
 ///
 /// An approval or a skills directory can't be read.
@@ -3301,6 +3307,39 @@ pub fn load_all_shared_skills(
         .iter()
         .map(|a| Ok((a.id.clone(), load_shared_skills(connector_dir, a)?)))
         .collect()
+}
+
+/// Every agent's shared skills that load at a start: [`load_all_shared_skills`],
+/// with one skill per shared agent left out while any live grant on that
+/// agent leaves it out (explicit `never`, or an unlisted skill whose default
+/// is `never` or `ask`; [`crate::owner_skills::held_back::holds_back`]). An
+/// explicit `ask` keeps the skill loaded and waiting. One workspace
+/// (OpenClaw) or `SOUL.md` (Hermes) serves every friend of a shared agent,
+/// so a skill an active friend's grant does not allow must not be loaded at
+/// all; a per-requester agent's copies choose their own sets
+/// ([`skills_for`]). With `[sharing] multiple_requesters` on a shared agent
+/// the filter is not applied (out of scope; see connector.md).
+///
+/// # Errors
+///
+/// As [`load_all_shared_skills`].
+pub fn load_all_shared_skills_for_start(
+    cfg: &ConnectorConfig,
+    connector_dir: &Path,
+    live: &[(batonly_core::types::DeviceId, Grant)],
+    now: batonly_core::types::Timestamp,
+) -> Result<BTreeMap<String, Vec<crate::shared_skills::SharedSkill>>, ConfigError> {
+    let mut all = load_all_shared_skills(cfg, connector_dir)?;
+    for a in &cfg.agents {
+        if cfg.isolation_of(&a.id) != Isolation::Shared || cfg.sharing.multiple_requesters {
+            continue;
+        }
+        if let Some(skills) = all.get_mut(&a.id) {
+            skills
+                .retain(|s| !crate::owner_skills::held_back::holds_back(live, &a.id, &s.name, now));
+        }
+    }
+    Ok(all)
 }
 
 /// Per agent, per skill: where it runs, for the Agent Card (#427,
@@ -6369,6 +6408,218 @@ skills = [{ id = "summarise" }, { id = "send-email", name = "Send email" }]
             f("research", &grant_naming(&["other"], &[]))
                 .skills
                 .is_empty()
+        );
+    }
+
+    /// #44: a copy carries only the skills the grant itself names as `auto`
+    /// or `ask`. A skill the grant leaves out is not carried whatever its
+    /// `default_skill_policy` (`never` or `ask`), and one it marks `never`
+    /// is not carried either.
+    #[test]
+    fn a_copy_carries_only_skills_the_grant_names() {
+        let skill = |n: &str, h: &str| crate::shared_skills::SharedSkill {
+            name: n.to_owned(),
+            description: String::new(),
+            text: String::new(),
+            sha256: format!("sha256:{h}"),
+        };
+        let loaded: BTreeMap<String, Vec<_>> = [(
+            "research".to_owned(),
+            vec![
+                skill("old", &"11".repeat(32)),
+                skill("ask", &"22".repeat(32)),
+                skill("new", &"33".repeat(32)),
+                skill("never", &"44".repeat(32)),
+            ],
+        )]
+        .into();
+        let f = skills_for(&loaded);
+        let cfg = ConnectorConfig::parse(
+            "[runtime]\nkind = \"fake\"\n[[agents]]\nid = \"research\"\nskills = [{ id = \"old\" }, { id = \"ask\" }, { id = \"never\" }]\n",
+        )
+        .unwrap();
+        let make = |default: SkillPolicy| {
+            let draft = GrantDraft {
+                agents: &cfg.agents,
+                offered_modes: &[Mode::BHosts],
+                provider: dev(1),
+                requester: dev(2),
+                grant_id: crate::ids::new_id().parse().unwrap(),
+                revision: 1,
+                now: Timestamp::now(),
+                starter_key_bound: false,
+            };
+            GrantSpec {
+                agents: vec!["research".into()],
+                skills: [
+                    ("old".to_owned(), SkillPolicy::Auto),
+                    ("ask".to_owned(), SkillPolicy::Ask),
+                    ("never".to_owned(), SkillPolicy::Never),
+                ]
+                .into(),
+                default_skill_policy: default,
+                ..GrantSpec::default()
+            }
+            .to_grant(&draft)
+            .unwrap()
+        };
+        // An unlisted skill would take this default; it is still not
+        // carried (explicit-only: a later switch-on never reaches this
+        // grant's copy).
+        let g = make(SkillPolicy::Ask);
+        let got: Vec<String> = f("research", &g)
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(got, ["ask", "old"]);
+        // With the default `never`, the unlisted skill is left out too.
+        let g = make(SkillPolicy::Never);
+        let got: Vec<String> = f("research", &g)
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(got, ["ask", "old"]);
+    }
+
+    /// #44: on a shared agent (one workspace or SOUL.md for every friend)
+    /// a skill any active Mode 1/2 grant leaves out (explicit `never`, or an
+    /// unlisted skill whose default is `never` or `ask`) is not loaded at
+    /// all; an explicit `ask` stays loaded and waits. With an auto grant (no
+    /// holder) it loads; when the old grant has ended it loads for the new
+    /// grant; a per-requester agent and `multiple_requesters` are left to
+    /// their own rules.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_shared_agent_does_not_load_a_skill_a_live_grant_holds_back() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["old", "new"] {
+            let d = crate::shared_skills::source_dir(t.path(), "research")
+                .unwrap()
+                .join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("SKILL.md"),
+                format!("---\nname: {n}\ndescription: {n} line\n---\nDo {n}.\n"),
+            )
+            .unwrap();
+        }
+        let mut out = Vec::new();
+        crate::shared_skills::cli_approve(
+            t.path(),
+            "research",
+            true,
+            &mut std::io::empty(),
+            &mut out,
+        )
+        .unwrap();
+        let cfg_of = |extra: &str, agent_extra: &str| {
+            ConnectorConfig::parse_unchecked(&format!(
+                "[runtime]\nkind = \"openclaw\"\ngateway_url = \"http://127.0.0.1:1\"\n{extra}[[agents]]\nid = \"research\"\n{agent_extra}skills = [{{ id = \"old\" }}, {{ id = \"new\" }}]\n"
+            ))
+            .unwrap()
+        };
+        let make = |cfg: &ConnectorConfig, skills: &[(&str, SkillPolicy)], default: SkillPolicy| {
+            let now = Timestamp::now();
+            let draft = GrantDraft {
+                agents: &cfg.agents,
+                offered_modes: &[Mode::BHosts],
+                provider: dev(1),
+                requester: dev(2),
+                grant_id: crate::ids::new_id().parse().unwrap(),
+                revision: 1,
+                now,
+                starter_key_bound: false,
+            };
+            let mut spec = GrantSpec {
+                agents: vec!["research".into()],
+                skills: skills.iter().map(|(k, p)| ((*k).to_owned(), *p)).collect(),
+                default_skill_policy: default,
+                ..GrantSpec::default()
+            };
+            if spec.modes.is_empty() {
+                spec.modes = vec![1];
+            }
+            let mut g = spec.to_grant(&draft).unwrap();
+            // An old grant issued before `new` was listed omits it (the
+            // configured skills `to_grant` fills in are `ask` today); keep
+            // only what this test's grant named.
+            let named: BTreeSet<&str> = skills.iter().map(|(k, _)| *k).collect();
+            g.agents[0].skills.retain(|k, _| named.contains(k.as_str()));
+            g
+        };
+        let names = |cfg: &ConnectorConfig, live: &[(DeviceId, Grant)], now: Timestamp| {
+            let mut v: Vec<String> = load_all_shared_skills_for_start(cfg, t.path(), live, now)
+                .unwrap()["research"]
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        let cfg = cfg_of("", "");
+        let now = Timestamp::now();
+        // Old grant omits `new`: default never holds it back.
+        let old_never = make(&cfg, &[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(names(&cfg, &[(dev(2), old_never.clone())], now), ["old"]);
+        // An old grant whose silent default is ask also holds it back.
+        let old_ask_default = make(&cfg, &[("old", SkillPolicy::Auto)], SkillPolicy::Ask);
+        assert_eq!(names(&cfg, &[(dev(2), old_ask_default)], now), ["old"]);
+        // An explicit ask on the new skill keeps it loaded: that friend's
+        // cards wait for the owner as before (explicit ask is honoured).
+        let old_ask = make(
+            &cfg,
+            &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Ask)],
+            SkillPolicy::Never,
+        );
+        assert_eq!(names(&cfg, &[(dev(2), old_ask)], now), ["new", "old"]);
+        // A new grant naming both switched-on cards auto: loads both.
+        let new_auto = make(
+            &cfg,
+            &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Auto)],
+            SkillPolicy::Never,
+        );
+        assert_eq!(
+            names(&cfg, &[(dev(2), new_auto.clone())], now),
+            ["new", "old"]
+        );
+        // While the old grant is still active, it still holds `new` back
+        // even beside the new auto grant.
+        let old_live = make(&cfg, &[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(
+            names(
+                &cfg,
+                &[(dev(2), old_live.clone()), (dev(3), new_auto.clone())],
+                now
+            ),
+            ["old"]
+        );
+        // The old grant ends (revoked or expired): the new grant loads it.
+        let mut ended = old_live.clone();
+        ended.status = GrantStatus::Revoked;
+        assert_eq!(
+            names(&cfg, &[(dev(2), ended), (dev(3), new_auto.clone())], now),
+            ["new", "old"]
+        );
+        let mut expired = old_live;
+        expired.expires_at = Some(now);
+        assert_eq!(
+            names(&cfg, &[(dev(2), expired), (dev(3), new_auto.clone())], now),
+            ["new", "old"]
+        );
+        // A per-requester agent's copies choose their own sets (the shared
+        // filter is not applied here).
+        let per = cfg_of("", "isolation = \"per_requester\"\n");
+        let old_for_per = make(&per, &[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(names(&per, &[(dev(2), old_for_per)], now), ["new", "old"]);
+        // A shared agent with `[sharing] multiple_requesters` is out of
+        // scope: its behaviour is left as it was.
+        let multi = cfg_of("[sharing]\nmultiple_requesters = true\n", "");
+        let old_for_multi = make(&multi, &[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(
+            names(&multi, &[(dev(2), old_for_multi)], now),
+            ["new", "old"]
         );
     }
 

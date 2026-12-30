@@ -1,21 +1,19 @@
 //! The friends a switched-on skill holds back, and the terminal's and the
-//! log's words for them (C19 follow-up; Dee's words, 14 Dec).
+//! log's words for them (C19 follow-up).
 //!
-//! A switched-on skill is loaded into every card's prompt, so in Modes 1
-//! and 2 a friend whose grant does not let them use it (its own policy for
-//! the skill, or the grant's default, is `never` or `ask`) has every card
-//! refused or waiting while it is on ([`crate::policy`]'s loaded skills).
-//! "Held back" covers both, and stays true with "Ask me before each task"
-//! on.
+//! The list names friends whose active grant leaves a switched-on skill
+//! out: on a per-requester agent the friend's old copy keeps working and
+//! does not get the later skill; on a shared agent the skill stays off
+//! until no live grant holds it, or loads and waits for an explicit `ask`.
 //!
 //! Who counts: a peer with an active, unexpired grant for the agent that
 //! allows Mode 1 or 2. A pairing the owner marked as their own device is
 //! left out, of the list and of its count (one whose pairing file can't
 //! be read counts as a friend with no name). Names are the pairings'
 //! names, cleaned to text only ([`crate::notices::clean_text`]); a friend
-//! without one is named by
-//! [`nameless`] alone. Everything here is text only: names lose their
-//! control and invisible characters and their line breaks.
+//! without one is named by [`nameless`] alone. Everything here is text
+//! only: names lose their control and invisible characters and their
+//! line breaks.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,9 +27,13 @@ pub const LISTED: usize = 5;
 /// What a held-back friend's cards do while the skill is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
-    /// The grant's policy for the skill is `never`: every card is refused.
+    /// The friend does not get the skill: the grant marks it `never`, or
+    /// leaves it out with a silent default of `never` or `ask`.
     Refused,
-    /// It is `ask`: every card waits for the owner.
+    /// The grant names the skill `ask`: when the skill is loaded, every
+    /// card waits for the owner as before (on a per-requester copy the
+    /// carried `ask` applies to every task; on a shared agent the skill
+    /// stays loaded unless another friend leaves it out).
     Waits,
 }
 
@@ -49,6 +51,10 @@ pub struct Friend {
     /// line: the name when it is a plain word that names only this device,
     /// else the full device ID.
     pub arg: String,
+    /// The agent is served with a copy per requester: the friend keeps
+    /// what they had and does not get the later skill. `false` on a shared
+    /// agent, where the skill stays off until no live grant holds it.
+    pub own_copy: bool,
 }
 
 /// A paired device as these lists need it.
@@ -80,13 +86,57 @@ pub fn held_back(data_dir: &Path, agent: &str, skill: &str) -> Result<Vec<Friend
             own_device: p.record.own_device,
         })
         .collect();
-    Ok(from_grants(
-        &grants,
-        &pairings,
-        agent,
-        skill,
-        Timestamp::now(),
-    ))
+    let mut friends = from_grants(&grants, &pairings, agent, skill, Timestamp::now());
+    let own_copy = crate::daemon::ConnectorConfig::load(
+        &crate::daemon::connector_dir(data_dir).join("connector.toml"),
+    )
+    .is_ok_and(|c| c.isolation_of(agent) == crate::daemon::config::Isolation::PerRequester);
+    for f in &mut friends {
+        f.own_copy = own_copy;
+    }
+    Ok(friends)
+}
+
+/// How a grant's policy for `skill` treats a friend: an explicit `ask`
+/// waits for the owner as before; an explicit `never` or a skill the grant
+/// leaves out with default `never` or `ask` is left out; explicit `auto`
+/// or an unlisted skill with default `auto` is allowed.
+fn held_of(a: &batonly_core::grant::AgentGrant, skill: &str) -> Option<Held> {
+    match a.skills.get(skill).copied() {
+        Some(SkillPolicy::Auto) => None,
+        Some(SkillPolicy::Ask) => Some(Held::Waits),
+        Some(SkillPolicy::Never) => Some(Held::Refused),
+        None => match a.default_skill_policy {
+            SkillPolicy::Auto => None,
+            SkillPolicy::Never | SkillPolicy::Ask => Some(Held::Refused),
+        },
+    }
+}
+
+/// Whether a skill must be held back from a shared agent (one workspace or
+/// `SOUL.md` serves every friend): any active, unexpired Mode 1/2 grant
+/// leaves it out (`never`, or an unlisted skill with default `never` or
+/// `ask`). An explicit `ask` the grant names is not held back: the skill
+/// loads and that friend's cards wait for the owner as today (an explicit
+/// ask is honoured). Used by [`load_all_shared_skills_for_start`].
+#[must_use]
+pub fn holds_back(grants: &[(DeviceId, Grant)], agent: &str, skill: &str, now: Timestamp) -> bool {
+    grants.iter().any(|(_, g)| {
+        if g.status != GrantStatus::Active || g.is_expired_at(now) {
+            return false;
+        }
+        let Some(a) = g.agent(agent) else {
+            return false;
+        };
+        if !a
+            .modes
+            .iter()
+            .any(|m| matches!(m, Mode::BHosts | Mode::APaysTokens))
+        {
+            return false;
+        }
+        matches!(held_of(a, skill), Some(Held::Refused))
+    })
 }
 
 /// [`held_back`] from what was read: named friends first (by name), then
@@ -113,11 +163,7 @@ pub fn from_grants(
             {
                 return None;
             }
-            let held = match a.skill_policy(Some(skill)) {
-                SkillPolicy::Never => Held::Refused,
-                SkillPolicy::Ask => Held::Waits,
-                SkillPolicy::Auto => return None,
-            };
+            let held = held_of(a, skill)?;
             let raw = by_peer.get(peer).and_then(|p| p.name.as_deref());
             let name = raw.and_then(clean_name);
             let arg = match raw {
@@ -129,6 +175,7 @@ pub fn from_grants(
                 name,
                 held,
                 arg,
+                own_copy: false,
             })
         })
         .collect();
@@ -202,62 +249,142 @@ fn label(f: &Friend) -> String {
     }
 }
 
+/// The `grant issue` line for `f`: widen that friend's access for `skill`.
+fn let_line(skill: &str, f: &Friend) -> String {
+    match who(f) {
+        Who::Named(n) => format!(
+            "To let {n} use it: batonly grant issue {} --skill {skill}=auto",
+            f.arg
+        ),
+        Who::Nameless(_, _) => format!(
+            "To let that friend use it: batonly grant issue {} --skill {skill}=auto",
+            f.arg
+        ),
+    }
+}
+
+/// An explicit `ask` on a loaded skill: that friend's cards wait as today.
+fn wait_line(skill: &str, f: &Friend) -> String {
+    match who(f) {
+        Who::Named(n) => format!(
+            "{n}'s access leaves out {skill}. While it's on, every card from {n} waits for you."
+        ),
+        Who::Nameless(start, _) => format!(
+            "{start} has access that leaves out {skill}. While it's on, every card from that friend waits for you."
+        ),
+    }
+}
+
+/// A friend whose grant leaves `skill` out: on a per-requester copy they
+/// keep what they had; on a shared agent the skill stays off for now.
+fn refused_line(skill: &str, f: &Friend) -> String {
+    if f.own_copy {
+        match who(f) {
+            Who::Named(n) => format!(
+                "{n} keeps what they had and does not get {skill}. Their cards work as before. People you invite from now on get it."
+            ),
+            Who::Nameless(_, _) => format!(
+                "That friend keeps what they had and does not get {skill}. Their cards work as before. People you invite from now on get it."
+            ),
+        }
+    } else {
+        match who(f) {
+            Who::Named(n) => format!(
+                "{skill} stays off for now, so {n}'s cards work as before. It starts once {n}'s access ends or you let {n} use it."
+            ),
+            Who::Nameless(_, _) => format!(
+                "{skill} stays off for now, so that friend's cards work as before. It starts once that friend's access ends or you let that friend use it."
+            ),
+        }
+    }
+}
+
 /// What the terminal prints before "Switch it on?": the friends whose
-/// access leaves `skill` out. Empty when there are none.
+/// access leaves `skill` out. Empty when there are none. A per-requester
+/// friend keeps what they had (the later skill never reaches that copy);
+/// a shared agent holds the skill off until no live grant leaves it out;
+/// an explicit `ask` keeps its existing wait line.
 #[must_use]
 pub fn left_out_lines(skill: &str, friends: &[Friend]) -> Vec<String> {
     match friends {
         [] => Vec::new(),
         [f] => {
-            let ends = match f.held {
-                Held::Refused => "is refused",
-                Held::Waits => "waits for you",
+            let first = match f.held {
+                Held::Waits => wait_line(skill, f),
+                Held::Refused => refused_line(skill, f),
             };
-            match who(f) {
-                Who::Named(n) => vec![
-                    format!(
-                        "{n}'s access leaves out {skill}. While it's on, every card from {n} {ends}."
-                    ),
-                    format!(
-                        "To let {n} use it: batonly grant issue {} --skill {skill}=auto",
-                        f.arg
-                    ),
-                ],
-                Who::Nameless(start, _) => vec![
-                    format!(
-                        "{start} has access that leaves out {skill}. While it's on, every card from that friend {ends}."
-                    ),
-                    format!(
-                        "To let that friend use it: batonly grant issue {} --skill {skill}=auto",
-                        f.arg
-                    ),
-                ],
-            }
+            vec![first, let_line(skill, f)]
         }
-        many => {
-            let mut out = vec![format!(
-                "{} friends' access leaves out {skill}. While it's on:",
-                many.len()
-            )];
-            for f in many.iter().take(LISTED) {
-                let does = match f.held {
-                    Held::Refused => "every card is refused",
-                    Held::Waits => "every card waits for you",
-                };
-                out.push(format!("  {}: {does}", label(f)));
-            }
-            if many.len() > LISTED {
-                out.push(format!(
-                    "  and {} more (batonly grant list)",
-                    many.len() - LISTED
-                ));
-            }
-            out.push(format!(
-                "To let one use it: batonly grant issue <friend> --skill {skill}=auto"
-            ));
-            out
-        }
+        many => many_left_out_lines(skill, many),
     }
+}
+
+/// [`left_out_lines`] for several friends: The exact shared stay-off
+/// wording when any friend on a shared agent leaves it out, each own-copy
+/// friend's own outcome, and the wait list when everyone is on explicit ask.
+fn many_left_out_lines(skill: &str, many: &[Friend]) -> Vec<String> {
+    let all_refused = many.iter().all(|f| f.held == Held::Refused);
+    let all_own = many.iter().all(|f| f.own_copy);
+    let on_shared = many.iter().any(|f| !f.own_copy);
+    let any_refused = many.iter().any(|f| f.held == Held::Refused);
+    if all_refused && all_own {
+        return vec![
+            format!(
+                "{} friends keep what they had and do not get {skill}. Their cards work as before. People you invite from now on get it.",
+                many.len()
+            ),
+            format!("To let one use it: batonly grant issue <friend> --skill {skill}=auto"),
+        ];
+    }
+    if on_shared && any_refused {
+        // A shared agent holds the skill off for everyone while any friend
+        // leaves it out, so cards work as before; an explicit ask does not
+        // make them wait while the skill is off.
+        return vec![
+            format!(
+                "{skill} stays off for now, so your friends' cards work as before. It starts once none of them leaves it out: end their access or let each use it."
+            ),
+            format!("To let one use it: batonly grant issue <friend> --skill {skill}=auto"),
+        ];
+    }
+    if all_own && any_refused {
+        // A copy per requester: each friend keeps exactly what their own
+        // grant had; mixed friends get their own line.
+        let mut out = Vec::new();
+        for f in many.iter().take(LISTED) {
+            out.push(match f.held {
+                Held::Refused => refused_line(skill, f),
+                Held::Waits => wait_line(skill, f),
+            });
+        }
+        if many.len() > LISTED {
+            out.push(format!(
+                "and {} more (batonly grant list)",
+                many.len() - LISTED
+            ));
+        }
+        out.push(format!(
+            "To let one use it: batonly grant issue <friend> --skill {skill}=auto"
+        ));
+        return out;
+    }
+    let mut out = vec![format!(
+        "{} friends' access leaves out {skill}. While it's on:",
+        many.len()
+    )];
+    for f in many.iter().take(LISTED) {
+        out.push(format!("  {}: every card waits for you", label(f)));
+    }
+    if many.len() > LISTED {
+        out.push(format!(
+            "  and {} more (batonly grant list)",
+            many.len() - LISTED
+        ));
+    }
+    out.push(format!(
+        "To let one use it: batonly grant issue <friend> --skill {skill}=auto"
+    ));
+    out
 }
 
 /// The sentence (and list) that says these friends' cards are no longer
