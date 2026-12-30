@@ -191,11 +191,13 @@ class AppToken(unittest.TestCase):
         self.orig_expected = app_token.EXPECTED_APP_ID
         self.orig_api = app_token.API_URL
         self.orig_root = app_token._require_root
+        self.orig_check_script = app_token._check_script_file
         self.orig_loopback = app_token.ALLOW_LOOPBACK
         self.addCleanup(setattr, app_token, "KEY_DIR", self.orig_key_dir)
         self.addCleanup(setattr, app_token, "EXPECTED_APP_ID", self.orig_expected)
         self.addCleanup(setattr, app_token, "API_URL", self.orig_api)
         self.addCleanup(setattr, app_token, "_require_root", self.orig_root)
+        self.addCleanup(setattr, app_token, "_check_script_file", self.orig_check_script)
         self.addCleanup(setattr, app_token, "ALLOW_LOOPBACK", self.orig_loopback)
         self.keys = tempfile.TemporaryDirectory()
         self.addCleanup(self.keys.cleanup)
@@ -207,6 +209,7 @@ class AppToken(unittest.TestCase):
         app_token.EXPECTED_APP_ID = APP_ID
         app_token.API_URL = self.url
         app_token._require_root = lambda: None
+        app_token._check_script_file = lambda: None
         app_token.ALLOW_LOOPBACK = True
 
     def write_key(self, text, mode=0o600):
@@ -456,6 +459,24 @@ class AppToken(unittest.TestCase):
         self.assertNotIn(FAKE_TOKEN, str(caught.exception))
         self.assertNotIn("PRIVATE KEY", str(caught.exception))
         Api.fail = None
+
+    def test_script_file_checks_owner_and_mode_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            script = folder / "app_token.py"
+            script.write_text("# test script\n", encoding="utf-8")
+            os.chmod(script, 0o755)
+            with mock.patch.object(app_token, "__file__", str(script)):
+                self.orig_check_script()
+                os.chmod(script, 0o775)
+                with self.assertRaises(app_token.TokenError):
+                    self.orig_check_script()
+                os.chmod(script, 0o755)
+                link = folder / "linked-app-token.py"
+                os.symlink(script, link)
+                with mock.patch.object(app_token, "__file__", str(link)):
+                    with self.assertRaises(app_token.TokenError):
+                        self.orig_check_script()
 
     def test_proxy_environment_is_ignored_and_loopback_needs_the_test_hook(self):
         proxy_handlers = [h for h in app_token._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
