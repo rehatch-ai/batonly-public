@@ -118,6 +118,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "rotation_resume",
     "rotation_start",
     "rotation_status",
+    "save_piece",
     "send_task",
     "set_keep_running",
     "share_check",
