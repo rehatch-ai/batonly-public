@@ -651,7 +651,7 @@ The connection log (device ID, IP, times) is in the database, not the process lo
 
 ### Aggregate counts (planned)
 
-A feature that counts relay-wide totals (pairing funnel, active pairs) and writes them, with small numbers suppressed, to a file in the data directory is decided but not built. When it ships, it will be off by default (`[counts] enabled = false`): a self-hosted relay then keeps no counters and writes no file. Even when it's on, a self-hosted relay never sends the counts anywhere. See [dev/relay-counts.md](dev/relay-counts.md).
+A feature that counts relay-wide totals (pairing funnel, active pairs) and writes them, with small numbers suppressed, to a file in the data directory is decided but not built. When it ships, it will be off by default (`[counts] enabled = false`): a self-hosted relay then keeps no counters and writes no file. Even when it's on, a self-hosted relay never sends the counts anywhere.
 
 ## Limits and abuse controls
 

@@ -18,7 +18,7 @@ export const FEEDBACK_HOLDS =
 
 /** Where it goes, as the sheet says it. */
 export const FEEDBACK_GOES =
-  "Batonly doesn't upload anything itself. “Open GitHub” opens a github.com address in your browser with this text written into the address, so GitHub receives the text as soon as the page opens, and the address stays in your browser history. If you aren't signed in to GitHub, its sign-in page receives the address too. GitHub then shows it in a new-issue form, and the issue is posted only when you press Submit there. The project is private for now: without access, GitHub shows “Page not found”; ask whoever invited you to the beta for access.";
+  "Batonly doesn't upload anything itself. “Open GitHub” opens a github.com address in your browser with this text written into the address, so GitHub receives the text as soon as the page opens, and the address stays in your browser history. If you aren't signed in to GitHub, its sign-in page receives the address too. GitHub then shows it in a new-issue form, and the issue is posted only when you press Submit there.";
 
 /** The line under the box: what not to write. */
 export const FEEDBACK_DONT = "Please don't write keys, invite links, passwords or what your tasks say.";

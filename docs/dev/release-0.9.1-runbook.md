@@ -1,5 +1,7 @@
 # Release 0.9.1 (private beta, guided setup): runbook and rehearsal
 
+**History.** This runbook was written for the old repository, which is now archived. Its commands name that repository.
+
 Written 2026-12-08 from the v0.9.0 run (release run 47850707644, tag run, all jobs green in about 27 minutes), the dry runs on `release/beta` (47850625388, 47737003094) and [releases.md](releases.md). Nothing here has been run for 0.9.1. The 0.9.1 notes and the invite text are in [beta.md](beta.md#release-notes-for-091-and-the-tester-invite-draft-guided-setup).
 
 **Who does what.** *Session* means the steering or builder session, which can open pull requests and read runs. *Sam* means the owner: only he can push a `v*` tag (tag ruleset), publish a draft, and decide on the download page host and the invite list. A session never pushes a tag, publishes a draft or runs **Publish update** without Sam's yes for that step.

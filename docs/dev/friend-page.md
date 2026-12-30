@@ -1,5 +1,7 @@
 # The friend's page: build, checks and the test deploy
 
+**Note:** the friend page workflows named below (`friend-...yml`) are not in this repository.
+
 The page a friend opens from an invite link (Phase 2D, C29 #1430). Design note
 part one, [N7](phase2d-note-part1.md#n7-trust-in-the-web-pages-code) (its own
 address, the headers, who may deploy) and N13 (Svelte 5, Vite, the Rust core
@@ -191,11 +193,7 @@ been made. The workflow stops at "Credentials are there" until these exist:
    `feature/phase2d-pass-a-card` and `main` only; then the secrets
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 
-**One account for Sam and the bots.** The bots work through the same GitHub
-login as Sam (`sammyhuang`), so neither `DEPLOYERS` nor the environment's
-required reviewer can tell Sam from a bot. Until the bots have a login of their
-own, the rule that only Sam starts or approves a deploy is a rule the bots
-keep, not one GitHub enforces.
+**One account for the maintainer and the bots (history).** When this was written, the bots worked through the maintainer's GitHub login (`sammyhuang`), so neither `DEPLOYERS` nor the environment's required reviewer could tell the maintainer from a bot. That only the maintainer starts or approves a deploy was a rule the bots kept, not one GitHub enforced.
 
 ## The terms pages (C75)
 
