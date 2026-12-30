@@ -5,6 +5,8 @@
  * connector prints is never shown or parsed (ui-contract.md § 1).
  */
 
+import { releaseProblem, unsupportedVersionWords } from "./versionWords";
+
 export type CheckParams = Record<string, unknown>;
 
 /** Extra, caller-made text. `deviceName` must already be an isolated device label (as `quotedDevice` + `isolate` make it); it is never taken from the params. */
@@ -102,8 +104,14 @@ const WORDS: Record<string, (p: CheckParams, x: CheckExtras) => string> = {
         return `This version of ${name} is one Batonly has checked.`;
       case "unreviewed_allowed":
         return `Batonly hasn't checked this version of ${name} yet; it is shared because you allowed it, but it isn't checked.`;
-      case "unreviewed_refused":
+      case "unreviewed_refused": {
+        if (p.runtime === "hermes" && p.reason === "program_trust") {
+          return "Batonly won't share this Hermes: someone else on this computer can change the Hermes program or its folder. Install Hermes in a folder that only you can change, inside your own user folder, then check again.";
+        }
+        const problem = releaseProblem(typeof p.runtime === "string" ? p.runtime : "", p.version, p.reason);
+        if (problem) return unsupportedVersionWords(problem, typeof p.version === "string" ? p.version : null).text;
         return `Batonly won't share ${name} for now, because it hasn't checked this version of ${name} or can't read which version it is.`;
+      }
       default:
         return `Batonly could not tell which version of ${name} this is, so it can't say whether sharing is safe.`;
     }

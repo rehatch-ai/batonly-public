@@ -886,12 +886,80 @@ async fn detect_with(
     // The rows' programs stay here; the web view gets their folders.
     crate::share_hermes::remember_search(&kept.hermes, &found);
     crate::share_openclaw::remember(&kept.openclaw, &found);
-    let mut v = serde_json::to_value(found).map_err(|_| IpcError::new(code::INTERNAL))?;
+    let mut v = serde_json::to_value(&found).map_err(|_| IpcError::new(code::INTERNAL))?;
+    // A0b (#68): what kind of unsupported version this is, when that is what
+    // stops the runtime (the app's words pick their case from it).
+    if let Some(p) = found
+        .openclaw
+        .as_ref()
+        .and_then(batonly_connector::daemon::detect::OpenClaw::version_problem)
+    {
+        v["openclaw"]["version_problem"] = json!(p.as_str());
+    }
+    if let Some(p) = found
+        .hermes
+        .as_ref()
+        .and_then(batonly_connector::daemon::detect::Hermes::version_problem)
+    {
+        v["hermes"]["version_problem"] = json!(p.as_str());
+    }
+    for (i, h) in found.hermes_found.iter().enumerate() {
+        if let Some(p) = h.hermes.version_problem() {
+            v["hermes_found"][i]["version_problem"] = json!(p.as_str());
+        }
+    }
     // #1490: whether the folder is set up already, by the same test
     // [`create`] refuses on, so the window goes to the check and never
     // to a create that is refused.
     v["set_up"] = json!(place.is_some_and(|p| p.set_up));
     Ok(v)
+}
+
+/// A0b (#68): the `version_problem` of a serialized runtime entry (`openclaw`
+/// or `hermes`, as `share_detect` gives it, with or without the field added
+/// above). Used by `turn_on` to hand the app what its words need when a
+/// turn-on finds no program ready.
+pub(crate) fn version_problem_for(runtime: &str, entry: &Value) -> Option<&'static str> {
+    use batonly_connector::version_words::{
+        OpenclawStanding, hermes_version_readable, openclaw_standing,
+    };
+    if let Some(s) = entry.get("version_problem").and_then(Value::as_str) {
+        return Some(match s {
+            "openclaw_too_new" => "openclaw_too_new",
+            "openclaw_too_old" => "openclaw_too_old",
+            "openclaw_unreadable" => "openclaw_unreadable",
+            "hermes_unsupported" => "hermes_unsupported",
+            "hermes_unreadable" => "hermes_unreadable",
+            _ => return None,
+        });
+    }
+    let version = entry.get("version").and_then(Value::as_str);
+    match runtime {
+        "openclaw" => {
+            if entry.get("problem").is_some() {
+                return None;
+            }
+            match entry.get("verdict").and_then(Value::as_str) {
+                Some("not_supported") => match openclaw_standing(version) {
+                    OpenclawStanding::TooNew => Some("openclaw_too_new"),
+                    OpenclawStanding::TooOld => Some("openclaw_too_old"),
+                    OpenclawStanding::Unreadable => Some("openclaw_unreadable"),
+                    OpenclawStanding::Supported => None,
+                },
+                Some("unknown") => Some("openclaw_unreadable"),
+                _ => None,
+            }
+        }
+        "hermes" => match entry.get("verdict").and_then(Value::as_str) {
+            Some("not_supported" | "unknown") => Some(if hermes_version_readable(version) {
+                "hermes_unsupported"
+            } else {
+                "hermes_unreadable"
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Find OpenClaw and Hermes on this computer (G2). Reads only, but starts

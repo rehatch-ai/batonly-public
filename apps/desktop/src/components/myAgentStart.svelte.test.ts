@@ -214,14 +214,65 @@ describe("sharing on (C52)", () => {
 });
 
 describe("no agent yet", () => {
-  it("a program with no agent: its own title and text, and 'Check again' with no setup button", async () => {
+  it("a Hermes whose version can't be read: its own title and text, and 'Check again' as the only button", async () => {
     const { reads } = show({ reads: { detect: async () => found({ found: [{ runtime: "hermes", version: null, verdict: "unknown" }] }) } });
+    await settle();
+    expect(text("my-agent-title")).toBe("Batonly can't tell which version of Hermes this is");
+    expect(text("my-agent-text")).toBe(
+      'Batonly works with Hermes at commit b5f15a6d3188. It couldn\'t read the version on this computer. Press "Check again".',
+    );
+    expect(q("my-agent-show-where")).toBeNull();
+    expect(q("my-agent")!.querySelectorAll("button")).toHaveLength(1);
+    await press("my-agent-check");
+    expect(reads.detect).toHaveBeenCalledTimes(2);
+  });
+  it("a Hermes the trust check refused is still the not-set-up screen, with 'Check again' and no unsupported-version words", async () => {
+    const { reads } = show({ reads: { detect: async () => found({ found: [{ runtime: "hermes", version: "v1.1.2", verdict: "not_allowed_other_account" }] }) } });
     await settle();
     expect(text("my-agent-title")).toBe("Hermes isn't set up yet");
     expect(text("my-agent-text")).toBe("There's nothing to share until Hermes is set up on this computer.");
     expect(q("my-agent-show-where")).toBeNull();
+    expect(q("my-agent")!.querySelectorAll("button")).toHaveLength(1);
     await press("my-agent-check");
     expect(reads.detect).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    [
+      { runtime: "openclaw" as const, version: "2026.12.24", verdict: "not_supported" as const },
+      "Batonly can't share this version of OpenClaw yet",
+      'You have OpenClaw 2026.12.24. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    ],
+    [
+      { runtime: "openclaw" as const, version: "2026.3.13", verdict: "not_supported" as const },
+      "This version of OpenClaw is too old to share",
+      'You have OpenClaw 2026.3.13. Batonly works with OpenClaw 2026.11.3. Install 2026.11.3, not the newest one, then press "Check again".',
+    ],
+    [
+      { runtime: "openclaw" as const, version: null, verdict: "unknown" as const },
+      "Batonly can't tell which version of OpenClaw this is",
+      'Batonly works with OpenClaw 2026.11.3. It couldn\'t read the version on this computer. Press "Check again".',
+    ],
+    [
+      { runtime: "hermes" as const, version: "v1.1.2", verdict: "not_supported" as const },
+      "Batonly can't share this version of Hermes yet",
+      'You have Hermes v1.1.2. Batonly works with Hermes at commit b5f15a6d3188. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    ],
+  ])("an unsupported version (%o) shows Dee's title and text on Mac and Windows", async (f, title, body) => {
+    for (const platform of ["mac", "windows"] as const) {
+      const { reads } = show({ platform, reads: { detect: async () => found({ found: [f] }) } });
+      await settle();
+      expect(text("my-agent-title")).toBe(title);
+      expect(text("my-agent-text")).toBe(body);
+      expect(q("my-agent-show-where")).toBeNull();
+      expect(q("my-agent-check")).not.toBeNull();
+      expect(q("my-agent")!.querySelectorAll("button")).toHaveLength(1);
+      await press("my-agent-check");
+      expect(reads.detect).toHaveBeenCalledTimes(2);
+      for (const c of mounted) void unmount(c);
+      mounted = [];
+      flushSync();
+      document.body.innerHTML = "";
+    }
   });
   it("no program: the words, 'Check again', and the one place to show Batonly where it is", async () => {
     const { reads, onHandOver } = show({});
