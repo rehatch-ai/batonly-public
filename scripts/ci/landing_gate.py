@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""R8 (#1972), reworked by R36 (#2067) for the ONE public repo: the check, designed to be
-required (not yet: see the operations notes), that guards the way into develop for an outside pull request (the design is
-in the operations notes).
+"""R8 (#1972), reworked by R36 (#2067) for the ONE public repo: the required check
+that guards the way into develop for an outside pull request (the design is in the
+operations notes).
 
-Run by the job `landing gate` of ci.yml on every pull request of the public repo:
+Run by the job `landing gate` of .github/workflows/landing-gate.yml on every pull request of the public repo:
 
     python3 -I scripts/ci/landing_gate.py --repo OWNER/NAME --pr N --head SHA --head-ref REF
 
@@ -26,18 +26,20 @@ passes only when ALL of:
      and a stranger's commit text is not read at all): exactly one commit, with
      exactly one well-formed trailer naming the public repo, a title that points at
      no workshop number (note 7);
-  2. Randy's verdict: a comment by a reviewer login whose first line is
-     `<this pull request's head id> READY` and whose last line signs him
-     (`-- Randy, the reviewer bot ...`), i.e. a verdict on THIS head, not an earlier one;
-  3. Sam's approval: a review APPROVED by an approver login ON THIS HEAD (its
-     commit id), whose text holds the line `LANDING APPROVED: <repo>#<n> @ <outside head id>`
-     naming exactly the head in the trailer (for a fork pull request: `<this repo>#<this
-     pull request's number> @ <its head id>`), and it is that login's latest review;
+  2. the reviewer's verdict: a comment by the pinned reviewer identity whose
+     first line is `<this pull request's head id> READY` and whose last line
+     signs the reviewer (`-- Randy, the reviewer bot ...`), i.e. a verdict on
+     THIS head, not an earlier one;
+  3. the approver's approval: a review APPROVED by the pinned approver identity
+     ON THIS HEAD (its commit id), whose text holds the line
+     `LANDING APPROVED: <repo>#<n> @ <outside head id>` naming exactly the head in
+     the trailer (for a fork pull request: `<this repo>#<this pull request's
+     number> @ <its head id>`), and it is that account's latest review;
   4. a change in a sensitive folder (see the operations notes) also
-     needs the line `SECURITY: READY` in Randy's comment;
+     needs the line `SECURITY: READY` in the reviewer's comment;
   5. a change that touches a PART (tests, the choice of machines, the scripts for
-     our machines) also needs, per part, `SECURITY: READY for <part>` in Randy's
-     comment and `APPROVE PART: <part>` in Sam's review;
+     our machines) also needs, per part, `SECURITY: READY for <part>` in the
+     reviewer's comment and `APPROVE PART: <part>` in the approver's review;
   6. the contributor agreement (R19, #1983): the OUTSIDE
      head named in the trailer (for a fork pull request: its own head) carries a commit status `license/cla` = success on
      the public repo, set by our own contributor agreement App (R31, #2036; its bot login is in cla_status_creators; the status
@@ -45,9 +47,13 @@ passes only when ALL of:
      such status, a pending or failed one, or one set by another account is
      NO_CLA; a status that cannot be read is an error (red), never a pass.
 
-Only comments and reviews of the listed logins are read: the pull request's
-text, its commit messages and anyone else's comment never count (R6 part three).
-Missing or unreadable data is a refusal, never a pass.
+Only comments from the pinned reviewer identity and reviews from the pinned
+approver identity are read. Each is matched by login, numeric user id and
+account type, and an identity configured with an App id must also match the
+comment's `performed_via_github_app.id`; a login or a `[bot]` suffix alone
+never matches. The pull request's text, its commit messages and anyone else's
+comment never count (R6 part three). Missing or unreadable data is a refusal,
+never a pass.
 
 Exit codes: 0 pass; 1 refused (each reason is a named code on its own line,
 `REFUSED <CODE>: <plain words>`); 2 error (bad input, GitHub unreachable): the
@@ -107,18 +113,45 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 OPENER = urllib.request.build_opener(NoRedirect)
 
+VERDICT_SIGNATURE = "-- Randy, the reviewer bot"
+
 
 class Err(Exception):
     pass
 
 
+def _is_pinned_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _check_identity(s, key):
+    ident = s.get(key)
+    if not isinstance(ident, dict):
+        raise ValueError(f"{key} must be an object")
+    login = ident.get("login")
+    if not isinstance(login, str) or not login.strip() or login != login.strip() or any(c.isspace() for c in login):
+        raise ValueError(f"{key}.login is missing or malformed")
+    kind = ident.get("type")
+    if kind not in ("User", "Bot"):
+        raise ValueError(f"{key}.type must be User or Bot")
+    if not _is_pinned_id(ident.get("user_id")):
+        raise ValueError(f"{key}.user_id must be a positive whole number")
+    app_id = ident.get("app_id")
+    if app_id is not None and not _is_pinned_id(app_id):
+        raise ValueError(f"{key}.app_id must be a positive whole number when present")
+    if kind == "Bot" and not _is_pinned_id(app_id):
+        raise ValueError(f"{key}.app_id is required for a Bot identity")
+
+
 def load_settings(path=SETTINGS):
     try:
         s = json.loads(Path(path).read_text(encoding="utf-8"))
-        for k in ("public_repo", "reviewer_logins", "approver_logins", "integration_heads", "landing_head_prefix", "landing_label", "cla_status_context", "cla_status_creators"):
+        for k in ("public_repo", "reviewer", "approver", "integration_heads", "landing_head_prefix", "landing_label", "cla_status_context", "cla_status_creators"):
             s[k]
-        if not s["reviewer_logins"] or not s["approver_logins"] or not s["cla_status_creators"] or not s["cla_status_context"]:
-            raise ValueError("no login")
+        _check_identity(s, "reviewer")
+        _check_identity(s, "approver")
+        if not s["cla_status_creators"] or not s["cla_status_context"]:
+            raise ValueError("no CLA status context or creator")
         for r in s["integration_heads"]:
             re.compile(r)
         return s
@@ -243,6 +276,34 @@ def login_of(x):
     return (u or {}).get("login", "") if isinstance(u, dict) else ""
 
 
+def identity_matches(x, ident):
+    """True only when the object's user matches the pinned login, numeric id and account
+    type, and (when the identity pins an App id) its performed_via_github_app.id matches
+    that pinned App id. A displayed name or a `[bot]` suffix alone never matches."""
+    if not isinstance(x, dict) or not isinstance(ident, dict):
+        return False
+    user = x.get("user")
+    if not isinstance(user, dict):
+        return False
+    login = user.get("login")
+    if not isinstance(login, str) or login.lower() != str(ident.get("login", "")).lower():
+        return False
+    if user.get("type") != ident.get("type"):
+        return False
+    uid = user.get("id")
+    if not _is_pinned_id(uid) or uid != ident.get("user_id"):
+        return False
+    app_id = ident.get("app_id")
+    if app_id is not None:
+        app = x.get("performed_via_github_app")
+        if not isinstance(app, dict):
+            return False
+        aid = app.get("id")
+        if not _is_pinned_id(aid) or aid != app_id:
+            return False
+    return True
+
+
 def lines_of(text):
     return [ln.rstrip("\r") for ln in (text or "").split("\n")]
 
@@ -335,36 +396,34 @@ def decide(s, data, head, head_ref, cla_reader=None):
         if not cla_signed(s, statuses):
             out.append(("NO_CLA", "the outside pull request has no signature on record: the author has not signed the contributor agreement through the agreement App "
                                   f"(no `{s['cla_status_context']}` = success on {out_head[:12]}); a pull request without a signature cannot land"))
-    # Randy: the latest verdict comment of a reviewer login that names this head
-    reviewers = {x.lower() for x in s["reviewer_logins"]}
-    verdicts = [c for c in data["comments"] if login_of(c).lower() in reviewers
+    # the reviewer: the latest verdict comment of the pinned reviewer that names this head
+    verdicts = [c for c in data["comments"] if identity_matches(c, s["reviewer"])
                 and (lines_of(c.get("body"))[0:1] or [""])[0].startswith(head + " ")]
-    randy = verdicts[-1] if verdicts else None
-    rl = lines_of(randy.get("body")) if randy else []
-    if not randy or rl[0].strip() != head + " READY":
-        out.append(("NO_VERDICT", "no verdict `<this head> READY` by the reviewer on this exact head (a verdict on an earlier head does not carry over)"))
-    elif not any(ln.startswith("-- Randy, the reviewer bot") for ln in rl[-3:]):
-        out.append(("UNSIGNED_VERDICT", "the reviewer's verdict on this head is not signed `-- Randy, the reviewer bot ...`"))
+    verdict = verdicts[-1] if verdicts else None
+    rl = lines_of(verdict.get("body")) if verdict else []
+    if not verdict or rl[0].strip() != head + " READY":
+        out.append(("NO_VERDICT", "no verdict `<this head> READY` by the pinned reviewer on this exact head (a verdict on an earlier head does not carry over)"))
+    elif not any(ln.startswith(VERDICT_SIGNATURE) for ln in rl[-3:]):
+        out.append(("UNSIGNED_VERDICT", f"the reviewer's verdict on this head is not signed `{VERDICT_SIGNATURE} ...`"))
     elif sens and "SECURITY: READY" not in [ln.strip() for ln in rl]:
         out.append(("NO_SECURITY", "the change touches a sensitive folder (" + ", ".join(sorted(sens)) + ") and the verdict has no line `SECURITY: READY`"))
     for part in sorted(parts):
-        if not randy or f"SECURITY: READY for {part}" not in [ln.strip() for ln in rl]:
+        if not verdict or f"SECURITY: READY for {part}" not in [ln.strip() for ln in rl]:
             out.append(("NO_SECURITY_PART", f"the change touches the part `{part}` and the verdict has no line `SECURITY: READY for {part}`"))
-    # Sam: his latest review, on this head, APPROVED
-    approvers = {x.lower() for x in s["approver_logins"]}
-    sam = [r for r in data["reviews"] if login_of(r).lower() in approvers]
-    last = sam[-1] if sam else None
+    # the approver account: its latest review, on this head, APPROVED
+    approvals = [r for r in data["reviews"] if identity_matches(r, s["approver"])]
+    last = approvals[-1] if approvals else None
     if not last or last.get("state") != "APPROVED":
-        out.append(("NO_APPROVAL", "no approval by Sam (his latest review must be an approval)"))
+        out.append(("NO_APPROVAL", "no approval by the pinned approver (the latest review must be an approval)"))
     elif last.get("commit_id") != head:
-        out.append(("STALE_APPROVAL", "Sam's approval is on an earlier head: it does not carry over to a new push"))
+        out.append(("STALE_APPROVAL", "the approver's approval is on an earlier head: it does not carry over to a new push"))
     else:
         body = [ln.strip() for ln in lines_of(last.get("body"))]
         if out_head is None or f"LANDING APPROVED: {ref}" not in body:
-            out.append(("APPROVAL_NOT_FOR_HEAD", "Sam's approval does not name the outside head: it needs the line `LANDING APPROVED: <repo>#<n> @ <outside head id>` exactly as in the trailer"))
+            out.append(("APPROVAL_NOT_FOR_HEAD", "the approver's approval does not name the outside head: it needs the line `LANDING APPROVED: <repo>#<n> @ <outside head id>` exactly as in the trailer"))
         for part in sorted(parts):
             if f"APPROVE PART: {part}" not in body:
-                out.append(("NO_PART_APPROVAL", f"the change touches the part `{part}` and Sam's approval has no line `APPROVE PART: {part}`"))
+                out.append(("NO_PART_APPROVAL", f"the change touches the part `{part}` and the approver's approval has no line `APPROVE PART: {part}`"))
     return out
 
 
