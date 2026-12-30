@@ -73,6 +73,10 @@ In Settings, "What was sent" lists the last 100 events Batonly tried to send, ex
 - An invite link carries its details after the "#". Browsers never send that part to any server.
 - The pages follow nobody across other sites, so a "Do Not Track" or Global Privacy Control signal changes nothing they do. Batonly treats such a signal as a request not to sell or share your data, which it does not do anyway.
 
+## Email you send us
+
+If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai.
+
 ## What Batonly uses it for, and why it may
 
 - To carry your messages and run the service you use. That is needed to give you what you asked for.
