@@ -787,7 +787,7 @@ impl Orchestrator {
         let grant = store.grant(&spec.grant_id)?;
         let open_tasks = store.open_tasks_for_grant(&spec.grant_id)?;
         let open = open_tasks.len() as u64;
-        let offer = &self.offer_now(&spec.agent_id);
+        let offer = &self.offer_for(&spec.agent_id, grant.as_ref());
         // No task is left out here: a resubmission's predecessor is
         // terminal, and its sandbox holds its slot until it is gone.
         let mode3_ctx = self.mode3_context(request.mode, &spec.agent_id, new.sender, None);
@@ -1769,7 +1769,7 @@ impl Orchestrator {
             )
             .reason(TaskReason::InputHiddenText));
         }
-        let offer = &self.offer_now(&t.agent_id);
+        let offer = &self.offer_for(&t.agent_id, grant.as_ref());
         // A card task keeps the answer rules even if the owner's record is
         // gone or can't be read now (fail closed).
         if t.card_id.is_some() || offer.cards().is_some() || matches!(offer.owner, Some(Err(_))) {

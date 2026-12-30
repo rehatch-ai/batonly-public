@@ -270,7 +270,7 @@ impl Orchestrator {
             .map_err(|_| Skip::Infra)?
             .len() as u64;
         let now = self.now();
-        let offer = &self.offer_now(&spec.agent_id);
+        let offer = &self.offer_for(&spec.agent_id, grant.as_ref());
         let mode3_ctx = self.mode3_context(
             request.mode,
             &old.agent_id,

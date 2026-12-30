@@ -122,6 +122,29 @@ pub trait CopyGate: Send + Sync {
     /// copy's proxy profile is disabled at its last open task).
     async fn reap(&self);
 
+    /// The skills the requester's copy of `agent_id` carries for `grant`
+    /// (#44), as recorded on the copy: `None` when the agent is not served
+    /// with a copy per requester (or the copy cannot be read). Admission
+    /// uses this set instead of the connector-wide loaded skills, so a
+    /// skill a grant does not carry never refuses or reaches that friend.
+    fn carried_skills(
+        &self,
+        grant: &Grant,
+        agent_id: &str,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        let _ = (grant, agent_id);
+        None
+    }
+
+    /// Whether the copy record for `grant`'s requester could not be read:
+    /// when true, an empty [`Self::carried_skills`] set means failure, not
+    /// a copy that carries nothing, and admission refuses every named
+    /// skill as `skill_unknown` (fail closed, never the loaded superset).
+    fn carried_skills_unreadable(&self, grant: &Grant, agent_id: &str) -> bool {
+        let _ = (grant, agent_id);
+        false
+    }
+
     /// Whether task `t`'s runtime context was minted in its requester's
     /// live copy (an empty one: no).
     fn owns_context(&self, t: &TaskRecord) -> bool;

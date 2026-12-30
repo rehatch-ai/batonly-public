@@ -48,6 +48,13 @@ pub struct OwnerSkillsSetup {
     /// as `connector.toml` had it at start). The Agent Card's
     /// `cards.lookups` says this.
     pub lookups: BTreeSet<String>,
+    /// Agents served with a copy per requester (`per_requester`): their
+    /// copies each carry their own skill set, so the shared-agent
+    /// held-back filter is not applied to them.
+    pub per_requester: BTreeSet<String>,
+    /// `[sharing] multiple_requesters`: the held-back filter for a shared
+    /// agent is out of scope then (connector.md).
+    pub multiple_requesters: bool,
 }
 
 /// What would load when this process last started again for the skills
@@ -215,6 +222,28 @@ const WITH_THE_AGENT: &[TaskState] = &[
     TaskState::InputRequired,
 ];
 
+/// The active, unexpired grants stored under `cdir`'s data directory, read
+/// for a blocking owner-skills call (the skills list). A read that fails is
+/// logged and gives no grants (the list says what the files say).
+fn live_grants_in(
+    cdir: &std::path::Path,
+) -> Vec<(batonly_core::types::DeviceId, batonly_core::grant::Grant)> {
+    let data_dir = cdir.parent().unwrap_or(cdir);
+    let now = batonly_core::types::Timestamp::now();
+    match crate::daemon::list_grants(data_dir) {
+        Ok(gs) => gs
+            .into_iter()
+            .filter(|(_, g)| {
+                g.status == batonly_core::grant::GrantStatus::Active && !g.is_expired_at(now)
+            })
+            .collect(),
+        Err(e) => {
+            batonly_core::elog!("batonly-connector: skills: grants could not be read: {e}");
+            Vec::new()
+        }
+    }
+}
+
 impl OwnerSkillsSetup {
     /// What would load for `agent` now: approved and unchanged, and either
     /// listed in `connector.toml` or switched on from the owner's folders.
@@ -223,14 +252,35 @@ impl OwnerSkillsSetup {
         cdir: &std::path::Path,
         agent: &str,
     ) -> Result<Vec<(String, String)>, String> {
+        let now = batonly_core::types::Timestamp::now();
+        let live = live_grants_in(cdir);
+        self.would_load_with(cdir, agent, &live, now)
+    }
+
+    /// [`Self::would_load`] with the live grants given: on a shared agent
+    /// (one copy for every friend) a skill a live Mode 1/2 grant leaves out
+    /// (explicit `never`, or an unlisted skill whose default is `never` or
+    /// `ask`) does not load; an explicit `ask` stays loaded and waiting.
+    /// The watch sees a grant change that lets it load and restarts then.
+    fn would_load_with(
+        &self,
+        cdir: &std::path::Path,
+        agent: &str,
+        live: &[(batonly_core::types::DeviceId, batonly_core::grant::Grant)],
+        now: batonly_core::types::Timestamp,
+    ) -> Result<Vec<(String, String)>, String> {
         let sourced: BTreeSet<String> = owner_skills::load(cdir, agent)?
             .map(|r| r.sources.into_iter().map(|s| s.name).collect())
             .unwrap_or_default();
         let listed = self.listed.get(agent);
-        Ok(owner_skills::loadable(cdir, agent)?
+        let mut out: Vec<(String, String)> = owner_skills::loadable(cdir, agent)?
             .into_iter()
             .filter(|(n, _)| sourced.contains(n) || listed.is_some_and(|l| l.contains(n)))
-            .collect())
+            .collect();
+        if !self.multiple_requesters && !self.per_requester.contains(agent) {
+            out.retain(|(n, _)| !owner_skills::held_back::holds_back(live, agent, n, now));
+        }
+        Ok(out)
     }
 }
 
@@ -265,6 +315,20 @@ impl Shared {
             w.last = Some(Instant::now());
         }
         let cdir = connector_dir(&self.data_dir);
+        let now = self.now();
+        let live: Vec<_> = match self.orch.store().grants() {
+            Ok(gs) => gs
+                .into_iter()
+                .filter(|g| {
+                    g.status == batonly_core::grant::GrantStatus::Active && !g.is_expired_at(now)
+                })
+                .map(|g| (g.requester.clone(), g))
+                .collect(),
+            Err(e) => {
+                batonly_core::elog!("batonly-connector: skills: grants could not be read: {e}");
+                return;
+            }
+        };
         let mut pending = false;
         let mut wanted = BTreeMap::new();
         for a in &self.agents {
@@ -272,7 +336,7 @@ impl Shared {
                 Ok(gone) => log_withdrawn(&cdir, &a.id, &gone),
                 Err(e) => batonly_core::elog!("batonly-connector: skills of {}: {e}", a.id),
             }
-            match setup.would_load(&cdir, &a.id) {
+            match setup.would_load_with(&cdir, &a.id, &live, now) {
                 Ok(now) => {
                     let then = setup.loaded.get(&a.id).cloned().unwrap_or_default();
                     pending |= now != then;
@@ -1003,6 +1067,116 @@ mod tests {
         let v = run("sharing.ask_off", None);
         assert_eq!(v["ask_each_task"], false, "{v}");
         assert_eq!(run("skill.list", None)["ask_each_task"], false);
+    }
+
+    /// #44: `would_load` on a shared agent leaves out a skill a live
+    /// Mode 1/2 grant leaves out (explicit `never`, or unlisted with default
+    /// `never`/`ask`), so the watch sees the grant change that lets it load
+    /// and restarts then; an explicit `ask` stays loaded and waits. A
+    /// per-requester agent and `multiple_requesters` are not filtered.
+    #[test]
+    fn a_shared_agents_would_load_follows_the_live_grants() {
+        use batonly_core::grant::{Grant, GrantStatus, SkillPolicy};
+        use batonly_core::types::Timestamp;
+
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        for n in ["old", "new"] {
+            let d = src.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("SKILL.md"),
+                format!("---\nname: {n}\ndescription: {n} line\n---\nDo {n}.\n"),
+            )
+            .unwrap();
+        }
+        let cdir = t.path().join("connector");
+        std::fs::create_dir_all(&cdir).unwrap();
+        let roots = vec![Root {
+            kind: RootKind::OpenclawManaged,
+            dir: src,
+        }];
+        for n in ["old", "new"] {
+            owner_skills::switch_on(&cdir, &roots, "research", n, None).unwrap();
+        }
+        let setup = OwnerSkillsSetup {
+            roots,
+            ..OwnerSkillsSetup::default()
+        };
+        let now: Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
+        let mk = |skills: &[(&str, SkillPolicy)], default: SkillPolicy| {
+            let dev = crate::sharing::tests::dev(1);
+            let mut g = crate::sharing::tests::grant(&dev, &["research"], GrantStatus::Active);
+            g.expires_at = None;
+            let a = &mut g.agents[0];
+            a.skills.clear();
+            for (name, p) in skills {
+                a.skills.insert((*name).to_owned(), *p);
+            }
+            a.default_skill_policy = default;
+            (dev, g)
+        };
+        let names = |live: &[(batonly_core::types::DeviceId, Grant)]| {
+            setup
+                .would_load_with(&cdir, "research", live, now)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        let old_never = mk(&[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        let old_ask_default = mk(&[("old", SkillPolicy::Auto)], SkillPolicy::Ask);
+        let new_auto = mk(
+            &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Auto)],
+            SkillPolicy::Never,
+        );
+        // The old grant omits `new` (default never) or has default ask:
+        // `new` is held back.
+        assert_eq!(names(std::slice::from_ref(&old_never)), ["old"]);
+        assert_eq!(names(&[old_ask_default]), ["old"]);
+        // An explicit ask on `new` keeps it loaded: the friend's cards wait
+        // for the owner as before (explicit ask is honoured).
+        let old_explicit_ask = mk(
+            &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Ask)],
+            SkillPolicy::Never,
+        );
+        assert_eq!(
+            names(std::slice::from_ref(&old_explicit_ask)),
+            ["new", "old"]
+        );
+        // The new auto grant alone: both load.
+        assert_eq!(names(std::slice::from_ref(&new_auto)), ["new", "old"]);
+        // Old grant still live beside the new auto grant: `new` stays held.
+        assert_eq!(names(&[old_never.clone(), new_auto.clone()]), ["old"]);
+        // The old grant ended: the change the watch notices loads `new`.
+        let mut ended = old_never;
+        ended.1.status = GrantStatus::Revoked;
+        assert_eq!(names(&[ended, new_auto]), ["new", "old"]);
+        // The same grant under a per-requester agent is not filtered.
+        let mut per = setup.clone();
+        per.per_requester.insert("research".to_owned());
+        let old_again = mk(&[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(
+            per.would_load_with(&cdir, "research", &[old_again], now)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>(),
+            ["new", "old"]
+        );
+        // `[sharing] multiple_requesters` is out of scope: not filtered.
+        let mut multi = setup;
+        multi.multiple_requesters = true;
+        let old_again = mk(&[("old", SkillPolicy::Auto)], SkillPolicy::Never);
+        assert_eq!(
+            multi
+                .would_load_with(&cdir, "research", &[old_again], now)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>(),
+            ["new", "old"]
+        );
     }
 
     /// The body of each skill of [`Owner`]: what must never reach a card.

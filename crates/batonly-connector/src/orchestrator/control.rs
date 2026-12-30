@@ -1519,7 +1519,7 @@ impl Orchestrator {
                 has_tag_chars: false,
                 mode3: t.mode3.clone(),
             };
-            let offer = &self.offer_now(&t.agent_id);
+            let offer = &self.offer_for(&t.agent_id, grant.as_ref());
             let open = self.inner.store.open_tasks_for_grant(&t.grant_id)?.len() as u64;
             let mode3_ctx = self.mode3_context(t.mode, &t.agent_id, &t.requester, Some(&t.task_id));
             // The deadline recorded at admission is the only one; a task
