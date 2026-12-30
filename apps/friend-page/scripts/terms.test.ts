@@ -54,17 +54,18 @@ describe("the repository's three pages", () => {
 
   it("are Dee's texts word for word: only slots differ, each standing for exactly her words", () => {
     // Each slot in a file stands where Dee's text has a figure or the date; filled in with the
-    // values of today's release.json and retention.json, the texts read as approved (terms and Beta Terms 15 Dec 2026, privacy corrections 30 Dec 2026).
+    // values of today's release.json and retention.json, the texts read as approved (terms and Beta Terms 15 Dec 2026, privacy notice 31 Dec 2026).
     const want = {
       terms: ["Last changed: 15 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
       "beta-terms": ["Last changed: 15 December 2026", "the record of your computer itself 12 months after it last connected."],
-      privacy: ["Last changed: 30 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
+      privacy: ["Last changed: 31 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
         "until 12 months after that computer last connected.",
         "roughly what kind of message it is, for example a task, an answer or an invite link.",
         "They are marked for deletion after 3 days and are usually gone within 5, so those can last that much longer.",
         "Both see your internet address. When you download an update, its file name also shows the version and the kind of computer.",
-        "If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai."],
+        "If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai.",
+        "Once a day Batonly notes how many times the home page, the download page and each short link were asked for. These are totals only, with no single visitor in them. We keep them for 12 months."],
     };
     for (const n of NAMES) for (const s of want[n]) expect(t.pages[n]?.body, `${n}: ${s}`).toContain(s);
   });
@@ -77,7 +78,8 @@ describe("the repository's three pages", () => {
       expect(relayPart(kept).replace(/\{\{[^}]*\}\}/g, ""), n).not.toMatch(/\b(?:14|8|7|30|180|3) days/);
     }
     const emailSentence = "If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai.";
-    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8").replace(emailSentence, ""), n).not.toMatch(/December 2026|12 months/);
+    const visitsSentence = "Once a day Batonly notes how many times the home page, the download page and each short link were asked for. These are totals only, with no single visitor in them. We keep them for 12 months.";
+    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8").replace(emailSentence, "").replace(visitsSentence, ""), n).not.toMatch(/December 2026|12 months/);
   });
 
   it("link to one another where the text names them, and nowhere else", () => {
@@ -188,7 +190,7 @@ describe("release.json", () => {
     const beta = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, "beta-terms": "2027-01-04" } }));
     expect(beta.pages["beta-terms"]?.body).toContain("Last changed: 4 January 2027");
     expect(beta.pages.terms?.body).toContain("Last changed: 15 December 2026");
-    expect(beta.pages.privacy?.body).toContain("Last changed: 30 December 2026");
+    expect(beta.pages.privacy?.body).toContain("Last changed: 31 December 2026");
     const privacy = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, privacy: "2027-01-04" } }));
     expect(privacy.pages.privacy?.body).toContain("Last changed: 4 January 2027");
     expect(privacy.pages.terms?.body).toContain("Last changed: 15 December 2026");
@@ -357,7 +359,7 @@ describe("the relay's figures", () => {
     expect(fillSlots("{{ relay.file_max_days }}", r, rel)).toBe(String(r.file_max_days));
     expect(fillSlots("{{release.last_changed}}", r, rel, {}, "terms")).toBe("15 December 2026");
     expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("15 December 2026");
-    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("30 December 2026");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("31 December 2026");
     // A half-written slot is an error too, never shown as it is.
     expect(() => fillSlots("at most {{relay.file_max_days} days", r, rel)).toThrow(/not a whole slot/);
     expect(() => fillSlots("at most relay.file_max_days}} days", r, rel)).toThrow(/not a whole slot/);
