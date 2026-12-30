@@ -14,7 +14,7 @@ Batonly is an app on your computer. It lets you lend a part of an AI agent you a
 
 ## Install
 
-Sharing works with OpenClaw 2026.11.3. To use a friend's agent, all you need is the Batonly app and their invite link. Hermes Agent cannot be shared from the Batonly app yet. On Linux, one reviewed version can be turned on from the terminal; this is experimental. That version is commit b5f15a6d3188e94f815d504d5ebbeb926e1bd08a. See [docs/works-with.md](docs/works-with.md).
+Sharing works with OpenClaw 2026.11.3. To use a friend's agent you need no agent at all. See [docs/works-with.md](docs/works-with.md).
 
 Build from source: [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-the-tests) covers the Rust workspace, its tests and the desktop app (Node 22 or later and pnpm).
 
