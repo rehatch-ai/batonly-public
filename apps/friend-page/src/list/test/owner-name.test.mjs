@@ -40,14 +40,14 @@ test('every place that shows the name shortens it: list, card, back of a card, g
   const short = displayName(LONG);
   const w = listWords(LONG);
   assert.equal(w.agentName, `${short}'s agent`);
-  assert.equal(w.bottomLine, `Nothing to install. ${short} can see what you send.`);
+  assert.equal(w.taskLine, `Pick one. ${short}'s agent does it on ${short}'s computer, and the result comes back here. ${short} and the AI company the agent uses can see what you send.`);
   assert.equal(w.offTop, `${short}'s agent is off right now.`);
   assert.equal(words(LONG).pass, `Pass to ${short}'s agent`);
   assert.equal(pieceWords(LONG).versionLine(1, 1), `Version 1 · From ${short}'s agent`);
   assert.equal(tagText('agent', LONG), `${short}'s agent`);
   assert.equal(tagText('owner', LONG), short);
   assert.equal(confirmText(LONG), `This removes your cards from this browser. To come back you need a new link from ${short}.`);
-  for (const s of [w.agentName, w.bottomLine, words(LONG).pass, tagText('owner', LONG)]) assert.doesNotMatch(s, new RegExp(LONG));
+  for (const s of [w.agentName, w.taskLine, words(LONG).pass, tagText('owner', LONG)]) assert.doesNotMatch(s, new RegExp(LONG));
 });
 
 test('for display only: the state and what the page keeps hold the whole name', () => {

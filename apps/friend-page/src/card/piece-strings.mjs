@@ -34,6 +34,7 @@ export function pieceWords(name) {
     versionStep: (n, of) => `Version ${n} of ${of}`,
     versionStepSpoken: (n, of) => `Version ${n} of ${of}, show version ${n === 1 ? of : n - 1}`,
     save: 'Save',
+    saveDone: 'Saved.',
     // In the app, when the system save dialog's chosen path could not be written (#46): a plain line under the buttons.
     saveFailed: "The piece couldn't be saved.",
     // The app's existing `dialog_open` words (`apps/desktop/src/lib/format.ts`): another system dialog is open, so

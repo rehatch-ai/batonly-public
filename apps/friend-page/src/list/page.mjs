@@ -264,7 +264,7 @@ async function begin(o) {
     if (state.unreadable && !was.unreadable && !state.list && !state.ending) {
       draw();
       // The screen changed under the friend: the focus goes to the sentence, as on an ending's title.
-      root.children?.[0]?.focus?.();
+      (root.querySelectorAll?.('.page-title')[0] ?? root.querySelectorAll?.('.page-sentence')[0] ?? root.children?.[0])?.focus?.();
       return;
     }
     if (ev.type === 'link_expired') forgetLink(store); // the link's time is up: its secret goes, in or not (N9)
@@ -279,7 +279,7 @@ async function begin(o) {
       draw();
       stop(); // the table (a card the friend had open) closes with the channel, and the list's place shows again
       // The screen changed under the friend (a row or a card may have had the focus): the focus goes to its title.
-      root.children?.[0]?.focus?.();
+      (root.querySelectorAll?.('.page-title')[0] ?? root.querySelectorAll?.('.page-sentence')[0] ?? root.children?.[0])?.focus?.();
       return;
     }
     if (state.in && (ev.type === 'cards' || state.paused !== was.paused)) keep();

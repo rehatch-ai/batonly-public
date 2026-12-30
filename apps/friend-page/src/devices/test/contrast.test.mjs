@@ -47,7 +47,7 @@ test('the grey of the hint and the terms line, and black on the pale red slip', 
   assert.equal(grey, '#595959');
   assert.ok(contrast(grey, '#ffffff') >= AA);
   const red = HANDS_CSS.match(/\[data-tone="red"\] \{ background: (#[0-9a-f]{6})/i)?.[1];
-  assert.equal(red, '#fde8e8');
+  assert.equal(red, '#fdecec');
   assert.ok(contrast('#000000', red) >= AA);
 });
 
