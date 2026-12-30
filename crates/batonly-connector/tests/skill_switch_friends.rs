@@ -1,7 +1,7 @@
 //! Issue #44, 0.9.7 skill-switch fault: switching on one more skill must
 //! not cut off friends already paired. The tests here are end to end:
 //!
-//! 1. Tess's shared OpenClaw case: an old friend on the shared OpenClaw
+//! 1. The shared OpenClaw case: an old friend on the shared OpenClaw
 //!    agent keeps completing an old card and a plain "Something else"
 //!    question after the owner switches on a new skill; the new skill is
 //!    not in the shared runtime while the old grant marks it `never`; a
@@ -145,12 +145,12 @@ async fn pair(relay: &Relay, b_dir: &Path, a_dir: &Path) -> DeviceId {
     let (b_dev, a_dev) = (
         Device {
             identity: &b_id,
-            name: Some("Sam's PC"),
+            name: Some("Owner's PC"),
             features: &[],
         },
         Device {
             identity: &a_id,
-            name: Some("Alex's laptop"),
+            name: Some("Friend's laptop"),
             features: &[],
         },
     );
@@ -447,7 +447,7 @@ fn reason_of(t: &batonly_connector::store::TaskRecord) -> &str {
         .unwrap_or_default()
 }
 
-// ======================= 1. shared OpenClaw (Tess) =======================
+// ========================= 1. shared OpenClaw ==========================
 
 fn write_base(dir: &Path, port: u16) -> PathBuf {
     let ws_main = dir.join("ws-main");
