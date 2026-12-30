@@ -9,6 +9,7 @@
  */
 
 import { checkWords, COPIES_WAITING_FIX, NOTHING_CHANGED, removableSettings, removeFailedText } from "./checkWords";
+import { copyText } from "./clipboard";
 import { ownFix, ownWords, reservedAgentWords, RESERVED_AGENT, type Forms } from "./failureWords";
 
 /**
@@ -421,7 +422,7 @@ export function friendSlipOfCode(code: string | null | undefined): FriendSlipCod
 /** Copies {@link failureDetails}; false when the clipboard refused. */
 export async function copyDetails(code: string | null | undefined): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(failureDetails(code));
+    await copyText(failureDetails(code));
     return true;
   } catch {
     return false;

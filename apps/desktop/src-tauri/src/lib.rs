@@ -19,6 +19,7 @@ mod billing;
 mod c61_paused_tests;
 mod card_box;
 mod card_notice;
+mod clipboard;
 mod confirm;
 mod connector_service;
 #[cfg(any(unix, windows))]
@@ -2117,6 +2118,7 @@ pub fn run() {
             sharer::connector_stop_task,
             connector_service::connector_turn_off,
             sharer::connector_unpair,
+            clipboard::copy_text,
             card_box::decide_card,
             card_box::decide_close,
             card_box::decide_open_card,
@@ -2150,6 +2152,7 @@ pub fn run() {
             offer::offer_card_sentence,
             offer::invite::offer_invite_copy,
             offer::invite::offer_invite_facts,
+            offer::invite::offer_invite_stop,
             offer::offer_name_set,
             offer::offer_switch,
             offer::offer_view,

@@ -2,6 +2,7 @@
   import { escapeCloses } from "../lib/sheet";
   import { onMount, untrack } from "svelte";
   import { api } from "../lib/api";
+  import { copyText } from "../lib/clipboard";
   import { countdown, newerPairing, quotedDevice, shortId, sixWordsRefusal } from "../lib/format";
   import { kept, PAIR_NAME } from "../lib/kept";
   import { pairDialogWords } from "../lib/pairingWords";
@@ -233,7 +234,7 @@
 
   async function copy(text: string, which: "link" | "app" | "download") {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       // An earlier "Couldn't copy" no longer holds.
       error = null;
       copied = which;
