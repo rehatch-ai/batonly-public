@@ -1259,32 +1259,19 @@ mod tests {
         assert_eq!(run(Some("{"), Some(8))[0].status, Status::Fail);
     }
 
-    #[test]
-    fn an_unreviewed_release_fails_or_warns_with_the_opt_in() {
-        let run = |allow: bool, v: &[Option<&str>]| {
-            let mut out = Vec::new();
-            reviewed(&mut out, allow, v);
-            out
-        };
-        let ok = run(false, &[Some("2026.11.3"), Some("2026.11.3")]);
-        assert_eq!(ok.len(), 1);
-        assert_eq!(ok[0].status, Status::Pass);
-        assert_eq!(run(false, &[None, None]).len(), 0);
-        let fail = run(false, &[Some("2026.11.3"), Some("2026.11.5")]);
-        assert_eq!(fail[0].status, Status::Fail);
-        assert!(
-            fail[0]
-                .detail
-                .starts_with("openclaw_version_unreviewed (version=2026.11.5")
-        );
-        let warn = run(true, &[Some("2026.11.5"), None]);
-        assert_eq!(warn[0].status, Status::Warn);
+    fn reviewed_run(allow: bool, versions: &[Option<&str>]) -> Vec<Check> {
+        let mut out = Vec::new();
+        reviewed(&mut out, allow, versions);
+        out
+    }
+
+    fn refused_release_versions_fail_with_or_without_opt_in() {
         // From 2026.11.13 the opt-in does not serve it (#927): a failure
         // with its own text, with or without the opt-in, ahead of an
         // unreadable gateway version.
         for allow in [false, true] {
             for v in ["2026.11.13", "2026.12.0", "2027.1.0", "2026.11.13-beta.1"] {
-                let out = run(allow, &[Some("2026.11.3"), Some(v)]);
+                let out = reviewed_run(allow, &[Some("2026.11.3"), Some(v)]);
                 assert_eq!(out.len(), 1);
                 assert_eq!(out[0].status, Status::Fail, "{v} {allow}");
                 assert!(
@@ -1304,6 +1291,9 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn unreadable_release_versions_fail_with_or_without_opt_in() {
         // No three ASCII-numeric parts: refused as unreadable, opt-in or not.
         for allow in [false, true] {
             for v in [
@@ -1313,7 +1303,7 @@ mod tests {
                 "garbage",
                 "2026.11.\u{ff13}",
             ] {
-                let out = run(allow, &[Some("2026.11.3"), Some(v)]);
+                let out = reviewed_run(allow, &[Some("2026.11.3"), Some(v)]);
                 assert_eq!(out[0].status, Status::Fail, "{v} {allow}");
                 assert!(
                     out[0]
@@ -1329,15 +1319,13 @@ mod tests {
                 );
             }
         }
-        // 2026.11.12 stays a warning with the opt-in.
-        assert_eq!(
-            run(true, &[Some("2026.11.12"), None])[0].status,
-            Status::Warn
-        );
+    }
+
+    fn too_old_release_below_the_minimum_fails_with_or_without_opt_in() {
         // Below the adapter minimum the opt-in does not serve it: a failure
         // that says to install the working version, never a served warning.
         for allow in [false, true] {
-            let old = run(allow, &[Some("2026.3.13"), None]);
+            let old = reviewed_run(allow, &[Some("2026.3.13"), None]);
             assert_eq!(old[0].status, Status::Fail, "{allow}");
             assert!(
                 old[0].detail.contains("is too old to share")
@@ -1349,6 +1337,12 @@ mod tests {
                 old[0].detail
             );
         }
+    }
+
+    fn runtime_release_codes_and_warn_words_are_kept() {
+        let ok = reviewed_run(false, &[Some("2026.11.3"), Some("2026.11.3")]);
+        let fail = reviewed_run(false, &[Some("2026.11.3"), Some("2026.11.5")]);
+        let warn = reviewed_run(true, &[Some("2026.11.5"), None]);
         // The `runtime_release` code for each status (`--json`).
         let code = |c: &Check| {
             let code = c.code.as_ref().expect("a code");
@@ -1369,7 +1363,7 @@ mod tests {
         // is the reason given, before an unreviewed CLI, and its version is
         // "unknown".
         for allow in [false, true] {
-            let odd = run(allow, &[Some("2026.11.5"), Some("weird \u{1b}[2J")]);
+            let odd = reviewed_run(allow, &[Some("2026.11.5"), Some("weird \u{1b}[2J")]);
             assert_eq!(odd[0].status, Status::Fail);
             assert_eq!(code(&odd[0]), params("unknown", "unreviewed_refused"));
             assert!(
@@ -1387,6 +1381,32 @@ mod tests {
                 .detail
                 .contains("allow_unreviewed_runtime_version = true")
         );
+    }
+
+    #[test]
+    fn an_unreviewed_release_fails_or_warns_with_the_opt_in() {
+        let ok = reviewed_run(false, &[Some("2026.11.3"), Some("2026.11.3")]);
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].status, Status::Pass);
+        assert_eq!(reviewed_run(false, &[None, None]).len(), 0);
+        let fail = reviewed_run(false, &[Some("2026.11.3"), Some("2026.11.5")]);
+        assert_eq!(fail[0].status, Status::Fail);
+        assert!(
+            fail[0]
+                .detail
+                .starts_with("openclaw_version_unreviewed (version=2026.11.5")
+        );
+        let warn = reviewed_run(true, &[Some("2026.11.5"), None]);
+        assert_eq!(warn[0].status, Status::Warn);
+        refused_release_versions_fail_with_or_without_opt_in();
+        unreadable_release_versions_fail_with_or_without_opt_in();
+        // 2026.11.12 stays a warning with the opt-in.
+        assert_eq!(
+            reviewed_run(true, &[Some("2026.11.12"), None])[0].status,
+            Status::Warn
+        );
+        too_old_release_below_the_minimum_fails_with_or_without_opt_in();
+        runtime_release_codes_and_warn_words_are_kept();
     }
 
     /// A control whose `plugins.list` says Codex is not installed; nothing
