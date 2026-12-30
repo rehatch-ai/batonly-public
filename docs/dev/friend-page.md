@@ -22,8 +22,8 @@ in WebAssembly).
 | The uptime check and the daily check of the live files (C42) | `.github/workflows/friend-page-uptime.yml` |
 | The CI job | `friend page` in `.github/workflows/ci.yml` |
 | The three terms pages (C75, #1645), one text file each, Dee's words, approved by Sam only: the friend's terms (`/terms`), the Beta Terms (`/beta-terms`), the Privacy notice (`/privacy`) | `apps/friend-page/terms/friend-terms.md`, `beta-terms.md`, `privacy-notice.md` |
-| Their approval and their one date | `apps/friend-page/terms/release.json` |
-| The six moments and the line at the Pass button (C36, #1437); the terms' date it compares with is the `date` above | `apps/friend-page/src/hands/` |
+| Their approval and their per-page dates | `apps/friend-page/terms/release.json` |
+| The six moments and the line at the Pass button (C36, #1437); the terms' date it compares with is `dates.terms` above | `apps/friend-page/src/hands/` |
 | Phones and computers, screen readers, the supported browsers and the too-old sentence (C41, #1442) | `apps/friend-page/src/devices/` |
 | The relay's retention figures the pages show, the one place they are written | `apps/friend-page/terms/retention.json` |
 | The release check of the pages | `.github/workflows/friend-terms-release.yml` (`node apps/friend-page/scripts/check-terms.mjs --release`) |
@@ -210,8 +210,9 @@ Three more pages are built with the friend's page, each from one text file in
 
 At build time `scripts/terms.mjs` reads each text, fills each
 `{{relay.<name>}}` from `terms/retention.json`,
-`{{release.last_changed}}` from the one `date` of `terms/release.json` (the
-day Sam approves; the same on all three pages), and `{{open.<name>}}` from the
+`{{release.last_changed}}` from that page's date in `terms/release.json`
+(`dates`, one per page: `terms`, `beta-terms`, `privacy`; the day Sam approves
+that page's words), and `{{open.<name>}}` from the
 file's own block of open sentences, and writes the text into its page as
 HTML: every character escaped, and only `h1`, `h2`, `p`, `ul`, `li`, `strong`,
 and `a` where the text names `batonly.ai/terms`, `batonly.ai/beta-terms` or
@@ -226,11 +227,11 @@ The host serves each without `.html`; the live check fetches them there.
 The words are Dee's and only Sam approves them. The three texts are complete:
 no sentence is open and no placeholder is left (a file may still hold a block
 of open sentences at its top, each inside an `[Open: ...]` marker; none does
-now). Sam approved the three texts on 15 Dec 2026 (item 606): `release.json`
-says `approved: true`, and its `open_points` list what the texts promise and
-is not built yet (C36/C53, C76, C77, erase for every friend). While a point
-is left, or before Sam approves, or while the app's terms version is not the
-pages' date:
+now). Sam approved the three texts on 15 Dec 2026 (item 606), and the privacy
+notice corrections on 30 Dec 2026: `release.json` says `approved: true`, and
+its `open_points` list what the texts promise and is not built yet (C36/C53,
+C76, C77, erase for every friend). While a point is left, or before Sam
+approves, or while the app's terms version is not the Beta Terms date:
 
 - `node apps/friend-page/scripts/check-terms.mjs --release` fails, and so does
   `friend-terms-release.yml`, which runs it on a pull request into `main` and
@@ -242,8 +243,9 @@ pages' date:
   other workflow says so.
 
 The release check also fails until the app's terms version (`VERSION` in
-`apps/desktop/src-tauri/src/terms.rs`) is the pages' date: when the Beta Terms
-go live the app asks every owner again. Changing `VERSION` is a change to the
+`apps/desktop/src-tauri/src/terms.rs`) is the Beta Terms date: when the Beta
+Terms go live the app asks every owner again. The Privacy notice date does not
+change the terms date, so a privacy correction alone asks nobody again. Changing `VERSION` is a change to the
 app and goes out with an app release, together with the terminal's copy
 (`VERSION` in `crates/batonly-connector/src/terms.rs`, C79): the app's test
 `the_terminal_has_the_same_version` fails while the two differ.
