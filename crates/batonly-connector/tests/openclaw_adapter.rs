@@ -1854,7 +1854,9 @@ async fn first_refused_versions_are_refused_even_with_the_opt_in() {
                 assert!(
                     e.contains("Can't share OpenClaw")
                         && e.contains("Nothing was changed")
-                        && e.contains("Batonly app"),
+                        && e.contains("Batonly app")
+                        && e.contains("Install OpenClaw 2026.11.3")
+                        && !e.contains("allow_unreviewed_runtime_version"),
                     "{e}"
                 );
                 assert_eq!(t.control.patch_count(), 0, "nothing written: {v}");
@@ -2006,6 +2008,8 @@ async fn unreviewed_versions_are_refused_unless_b_opts_in() {
         );
         assert!(e.contains("Can't share OpenClaw"), "{e}");
         assert!(e.contains("Nothing was changed"), "{e}");
+        assert!(e.contains("allow_unreviewed_runtime_version = true"), "{e}");
+        assert!(e.contains("Install OpenClaw 2026.11.3"), "{e}");
         assert_eq!(t.control.patch_count(), 0, "nothing written: {v}");
         // A gateway already on it, behind a reviewed CLI: refused too.
         let t = setup(json!({})).await;
@@ -2550,7 +2554,8 @@ async fn the_live_list_and_an_unnamed_gateway_version_are_checked() {
             assert!(why.starts_with(LOCKDOWN_PREFIX), "{why}");
             assert!(
                 why.contains("openclaw_version_unreviewed (version=unknown,")
-                    && why.contains("Can't tell which version of OpenClaw this is"),
+                    && why.contains("Can't tell which version of OpenClaw this is")
+                    && why.contains("allow_unreviewed_runtime_version = true"),
                 "{why}"
             );
         }

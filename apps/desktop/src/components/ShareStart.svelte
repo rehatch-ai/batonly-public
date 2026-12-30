@@ -359,7 +359,7 @@
         busy={busy}
         onFix={() => (again === "watch" ? watch() : void press())}
         testid="share-start-failed" />
-      {@render programLine()}
+      {#if !versionNotice}{@render programLine()}{/if}
     {:else}
       <button class="primary" disabled={busy} onclick={() => void press()} data-testid="share-start-turn-on">{TURN_ON}</button>
       {@render programLine()}

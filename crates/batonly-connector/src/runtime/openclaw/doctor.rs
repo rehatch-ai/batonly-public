@@ -129,9 +129,15 @@ pub async fn checks(input: &DoctorInput<'_>, control: &dyn OpenClawControl) -> V
         reviewed_unreadable(&mut out);
         return out;
     }
-    if cli_release_refuses(cli.as_deref(), input.allow_unreviewed) {
+    let release_refused = cli_release_refuses(cli.as_deref(), input.allow_unreviewed);
+    if release_refused {
         reviewed(&mut out, input.allow_unreviewed, &[cli.as_deref()]);
-        return out;
+        // With no config there is nothing else to check: the version words
+        // stand in for "set up OpenClaw". With a config, the remaining
+        // checks still run (their own lines are added after the refusal).
+        if !input.config_path.exists() {
+            return out;
+        }
     }
     // The gateway over HTTP, then through the CLI: the CLI's gateway calls
     // (the live checks) go to the same port (the connector passes
@@ -168,11 +174,13 @@ pub async fn checks(input: &DoctorInput<'_>, control: &dyn OpenClawControl) -> V
         tokio::time::sleep(GATEWAY_RETRY).await;
     };
     let gateway_version = status.version;
-    reviewed(
-        &mut out,
-        input.allow_unreviewed,
-        &[cli.as_deref(), gateway_version.as_deref()],
-    );
+    if !release_refused {
+        reviewed(
+            &mut out,
+            input.allow_unreviewed,
+            &[cli.as_deref(), gateway_version.as_deref()],
+        );
+    }
     hook_refusal(&mut out, input.records_dir, status.pid);
     let config = config_file(&mut out, input.config_path, input.copies);
     let Some((text, root)) = config else {
@@ -300,6 +308,10 @@ fn cli_release_refuses(cli: Option<&str>, allow: bool) -> bool {
     if !super::readable_version(v) {
         return true;
     }
+    if parse_version(v).is_some_and(|p| p < MIN_VERSION) {
+        // Below the adapter minimum: refused with or without the opt-in.
+        return true;
+    }
     super::unreviewed_version(v).is_some() && !allow
 }
 
@@ -316,7 +328,10 @@ fn reviewed_unreadable(out: &mut Vec<Check>) {
     out.push(release_code(
         Check::fail(
             "OpenClaw release",
-            crate::version_words::with_prefix("openclaw_version_unknown (version=unknown)", &words),
+            crate::version_words::with_prefix(
+                "openclaw_version_unknown (version=unknown)",
+                &format!("{words} {}", super::install_advice()),
+            ),
             "run `openclaw --version` and check [runtime] openclaw_bin",
         ),
         "openclaw",
@@ -336,13 +351,16 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
     if let Some((v, why)) = versions
         .iter()
         .flatten()
-        .find_map(|v| super::refused_version(v).map(|why| (*v, why)))
+        .find_map(|v| super::refused_version(v).map(|why| (v, why)))
     {
         let words = terminal_openclaw(OpenclawStanding::TooNew, Some(v));
         out.push(release_code(
             Check::fail(
                 "OpenClaw release",
-                crate::version_words::with_prefix(&reason_prefix(&why), &words),
+                crate::version_words::with_prefix(
+                    &reason_prefix(&why),
+                    &format!("{words} {}", super::install_advice()),
+                ),
                 format!("install OpenClaw {y}.{m}.{p}"),
             ),
             "openclaw",
@@ -365,7 +383,7 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
                 "OpenClaw release",
                 crate::version_words::with_prefix(
                     "openclaw_version_unknown (version=unknown)",
-                    &words,
+                    &format!("{words} {}", super::install_advice()),
                 ),
                 format!("install OpenClaw {y}.{m}.{p}"),
             ),
@@ -378,7 +396,7 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
     let first = versions
         .iter()
         .flatten()
-        .find_map(|v| super::unreviewed_version(*v).map(|why| (*v, why)));
+        .find_map(|v| super::unreviewed_version(v).map(|why| (v, why)));
     let Some((version, why)) = first else {
         if let Some(v) = versions.iter().flatten().next() {
             let standing = openclaw_standing(Some(v));
@@ -394,7 +412,8 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
         return;
     };
     let key = crate::runtime::UNREVIEWED_VERSION_OPT_IN;
-    if allow {
+    let below_min = parse_version(version).is_some_and(|p| p < MIN_VERSION);
+    if allow && !below_min {
         out.push(release_code(
             Check::warn(
                 "OpenClaw release",
@@ -408,10 +427,18 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
     } else {
         let standing = openclaw_standing(Some(version));
         let words = terminal_openclaw(standing, Some(version));
+        let advice = if below_min {
+            super::install_advice()
+        } else {
+            super::unreviewed_advice()
+        };
         out.push(release_code(
             Check::fail(
                 "OpenClaw release",
-                crate::version_words::with_prefix(&reason_prefix(&why), &words),
+                crate::version_words::with_prefix(
+                    &reason_prefix(&why),
+                    &format!("{words} {advice}"),
+                ),
                 format!("install OpenClaw {y}.{m}.{p}"),
             ),
             "openclaw",
@@ -1307,6 +1334,21 @@ mod tests {
             run(true, &[Some("2026.11.12"), None])[0].status,
             Status::Warn
         );
+        // Below the adapter minimum the opt-in does not serve it: a failure
+        // that says to install the working version, never a served warning.
+        for allow in [false, true] {
+            let old = run(allow, &[Some("2026.3.13"), None]);
+            assert_eq!(old[0].status, Status::Fail, "{allow}");
+            assert!(
+                old[0].detail.contains("is too old to share")
+                    && old[0]
+                        .detail
+                        .contains("Install OpenClaw 2026.11.3 to share it.")
+                    && !old[0].detail.contains("UNREVIEWED, served only"),
+                "{}",
+                old[0].detail
+            );
+        }
         // The `runtime_release` code for each status (`--json`).
         let code = |c: &Check| {
             let code = c.code.as_ref().expect("a code");

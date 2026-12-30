@@ -91,7 +91,19 @@ describe("check words", () => {
     expect(w("openclaw", "unreviewed_refused")).toContain("You have OpenClaw 2026.12.24");
     expect(w("openclaw", "unreviewed_refused")).toContain("Batonly works with OpenClaw 2026.11.3");
     expect(w("hermes", "unreviewed_refused")).toContain("You have Hermes 2026.12.24");
+    expect(w("hermes", "unreviewed_refused")).toContain("Batonly works with Hermes at commit b5f15a6d3188");
     expect(new Set([w("hermes", "reviewed"), w("hermes", "unreviewed_allowed"), w("hermes", "unreviewed_refused")]).size).toBe(3);
+  });
+
+  it("does not call a trust refusal an unsupported Hermes version", () => {
+    const refused = checkWords("runtime_release", { runtime: "hermes", version: "v1.1.2", status: "unreviewed_refused", reason: "program_trust" });
+    expect(refused).toContain("someone else on this computer can change the Hermes program");
+    expect(refused).toContain("folder that only you can change");
+    expect(refused).not.toContain("You have Hermes");
+    expect(refused).not.toContain("No version of Hermes");
+    expect(checkWords("runtime_release", { runtime: "hermes", version: "v1.1.2", status: "unreviewed_refused" })).toContain(
+      "Batonly works with Hermes at commit b5f15a6d3188",
+    );
   });
 
   it("does not echo the peer or version params on a reviewed release", () => {

@@ -76,7 +76,8 @@ describe("where My agent stands", () => {
       at: "unsupported",
       runtime: "hermes",
       problem: "hermes_unreadable",
-      title: "Batonly can't share Hermes yet",
+      title: "Batonly can't tell which version of Hermes this is",
+      text: 'Batonly works with Hermes at commit b5f15a6d3188. It couldn\'t read the version on this computer. Press "Check again".',
     });
     const tooNew = view([{ runtime: "openclaw", version: "2026.12.24", verdict: "not_supported" }]);
     expect(await readMyAgent(reads({ found: tooNew }))).toMatchObject({
@@ -101,7 +102,8 @@ describe("where My agent stands", () => {
     expect(await readMyAgent(reads({ found: hermes }))).toMatchObject({
       at: "unsupported",
       problem: "hermes_unsupported",
-      text: 'You have Hermes v1.1.2. No version of Hermes can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+      title: "Batonly can't share this version of Hermes yet",
+      text: 'You have Hermes v1.1.2. Batonly works with Hermes at commit b5f15a6d3188. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
     });
   });
   it("keeps the not-set-up screen only for a reason other than the version", async () => {

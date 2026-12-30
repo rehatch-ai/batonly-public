@@ -13,6 +13,10 @@ export type VersionProblem =
 /** The OpenClaw version that works today. If several are reviewed, write them with "or". */
 export const OPENCLAW_SUPPORTED = "2026.11.3";
 
+/** The Hermes commit that works today, and the short form the words name. */
+export const HERMES_SUPPORTED_COMMIT = "b5f15a6d3188e94f815d504d5ebbeb926e1bd08a";
+export const HERMES_SUPPORTED = HERMES_SUPPORTED_COMMIT.slice(0, 12);
+
 /** A plain version text as shown: only `[A-Za-z0-9._+-]`, at most 64 characters, never "unknown". */
 export function plainVersion(version: string | null | undefined): string | null {
   if (typeof version !== "string") return null;
@@ -52,7 +56,9 @@ function loose(v: string): [number, number, number] | null {
 }
 
 /** Why an OpenClaw version is not supported, from the version text alone. */
-export function openclawProblem(version: string | null | undefined): "openclaw_too_new" | "openclaw_too_old" | "openclaw_unreadable" {
+export function openclawProblem(
+  version: string | null | undefined,
+): "openclaw_too_new" | "openclaw_too_old" | "openclaw_unreadable" | null {
   const v = plainVersion(version);
   if (v === null) return "openclaw_unreadable";
   const firstRefused: [number, number, number] = [2026, 11, 13];
@@ -64,9 +70,9 @@ export function openclawProblem(version: string | null | undefined): "openclaw_t
   const supported = OPENCLAW_SUPPORTED.split(".").map(Number) as [number, number, number];
   if (cmp(number, supported) < 0) return "openclaw_too_old";
   if (cmp(number, supported) > 0) return "openclaw_too_new";
-  // The supported release itself with a suffix (`2026.11.3-beta.1`) is not
-  // a reviewed release; never send the person back to an older one.
-  return "openclaw_too_new";
+  // The supported release itself is fine; with a suffix (`2026.11.3-beta.1`)
+  // it is not a reviewed release, so never send the person back to an older one.
+  return v === OPENCLAW_SUPPORTED ? null : "openclaw_too_new";
 }
 
 /** The `version_problem` of a found runtime, from the backend's field or (an older answer) its values. */
@@ -91,7 +97,8 @@ export function versionProblemOf(f: {
 }
 
 /** The version problem a `connector doctor` `runtime_release` line names (`unreviewed_refused`). */
-export function releaseProblem(runtime: string, version: unknown): VersionProblem | null {
+export function releaseProblem(runtime: string, version: unknown, reason?: unknown): VersionProblem | null {
+  if (reason !== undefined) return null;
   const v = typeof version === "string" ? version : null;
   if (runtime === "openclaw") return openclawProblem(v);
   if (runtime === "hermes") return plainVersion(v) !== null ? "hermes_unsupported" : "hermes_unreadable";
@@ -121,18 +128,18 @@ export function unsupportedVersionWords(problem: VersionProblem, version: string
     case "hermes_unsupported":
       if (found !== null) {
         return {
-          title: "Batonly can't share Hermes yet",
-          text: `You have Hermes ${found}. No version of Hermes can be shared from the app yet. You can still use a friend's agent: open "Use a friend's agent".`,
+          title: "Batonly can't share this version of Hermes yet",
+          text: `You have Hermes ${found}. Batonly works with Hermes at commit ${HERMES_SUPPORTED}. Nothing was changed. You can still use a friend's agent: open "Use a friend's agent".`,
         };
       }
       return {
-        title: "Batonly can't share Hermes yet",
-        text: `Hermes is on this computer, but no version of it can be shared from the app yet. You can still use a friend's agent: open "Use a friend's agent".`,
+        title: "Batonly can't tell which version of Hermes this is",
+        text: `Batonly works with Hermes at commit ${HERMES_SUPPORTED}. It couldn't read the version on this computer. Press "Check again".`,
       };
     case "hermes_unreadable":
       return {
-        title: "Batonly can't share Hermes yet",
-        text: `Hermes is on this computer, but no version of it can be shared from the app yet. You can still use a friend's agent: open "Use a friend's agent".`,
+        title: "Batonly can't tell which version of Hermes this is",
+        text: `Batonly works with Hermes at commit ${HERMES_SUPPORTED}. It couldn't read the version on this computer. Press "Check again".`,
       };
   }
 }

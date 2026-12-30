@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OPENCLAW_SUPPORTED, unsupportedVersionWords, versionProblemOf } from "./versionWords";
+import { HERMES_SUPPORTED, HERMES_SUPPORTED_COMMIT, OPENCLAW_SUPPORTED, openclawProblem, releaseProblem, unsupportedVersionWords, versionProblemOf } from "./versionWords";
 
 // A0b (#68): Dee's exact words, the same on Mac, Windows and Linux.
 describe("Dee's words for a version Batonly does not support yet", () => {
@@ -19,14 +19,14 @@ describe("Dee's words for a version Batonly does not support yet", () => {
     });
   });
 
-  it("names Hermes with its version, and without it when unreadable", () => {
+  it("names Hermes with its version and the commit that works, and without a version when unreadable", () => {
     expect(unsupportedVersionWords("hermes_unsupported", "Hermes-Agent-v1.1.2")).toEqual({
-      title: "Batonly can't share Hermes yet",
-      text: `You have Hermes Hermes-Agent-v1.1.2. No version of Hermes can be shared from the app yet. ${H}`,
+      title: "Batonly can't share this version of Hermes yet",
+      text: `You have Hermes Hermes-Agent-v1.1.2. Batonly works with Hermes at commit ${HERMES_SUPPORTED}. Nothing was changed. ${H}`,
     });
     const unreadable = {
-      title: "Batonly can't share Hermes yet",
-      text: `Hermes is on this computer, but no version of it can be shared from the app yet. ${H}`,
+      title: "Batonly can't tell which version of Hermes this is",
+      text: `Batonly works with Hermes at commit ${HERMES_SUPPORTED}. It couldn't read the version on this computer. Press "Check again".`,
     };
     expect(unsupportedVersionWords("hermes_unreadable", null)).toEqual(unreadable);
     expect(unsupportedVersionWords("hermes_unsupported", null)).toEqual(unreadable);
@@ -51,13 +51,20 @@ describe("Dee's words for a version Batonly does not support yet", () => {
     expect(versionProblemOf({ runtime: "openclaw", version: "2026.11.3", verdict: "reviewed", problem: "node_not_found" })).toBeNull();
     expect(versionProblemOf({ runtime: "hermes", version: "v1.1.2", verdict: "not_supported" })).toBe("hermes_unsupported");
     expect(versionProblemOf({ runtime: "hermes", version: null, verdict: "unknown" })).toBe("hermes_unreadable");
+    expect(versionProblemOf({ runtime: "hermes", version: "v1.1.2", verdict: "not_allowed_other_account" })).toBeNull();
+    expect(openclawProblem("2026.11.3")).toBeNull();
+    expect(openclawProblem("2026.11.3-beta.1")).toBe("openclaw_too_new");
+    expect(releaseProblem("hermes", "v1.1.2", "program_trust")).toBeNull();
   });
 
-  it("has the supported OpenClaw version the connector uses", async () => {
+  it("has the supported OpenClaw and Hermes versions the connector uses", async () => {
     const { readFileSync } = await import("node:fs");
     const rust = readFileSync(new URL("../../../../crates/batonly-connector/src/runtime/openclaw/mod.rs", import.meta.url), "utf8");
     expect(rust).toContain("pub const MAX_REVIEWED_VERSION: (u32, u32, u32) = (2026, 11, 3);");
     const env = readFileSync(new URL("../../../../scripts/contract/versions.env", import.meta.url), "utf8");
     expect(env).toContain(`OPENCLAW_PINNED=${OPENCLAW_SUPPORTED}`);
+    expect(env).toContain(`HERMES_PINNED=${HERMES_SUPPORTED_COMMIT}`);
+    const hermes = readFileSync(new URL("../../../../crates/batonly-connector/src/runtime/hermes/version.rs", import.meta.url), "utf8");
+    expect(hermes).toContain(`pub const REVIEWED_COMMIT: &str = "${HERMES_SUPPORTED_COMMIT}";`);
   });
 });

@@ -1034,14 +1034,16 @@ fn version_refusal_before_init(dir: &Path, runtime: RuntimeKind) -> Option<Strin
         .build()
         .ok()?;
     let config = daemon::config_path(dir);
-    let detected = rt.block_on(daemon::detect::this_computer(
-        &config,
-        &std::env::temp_dir(),
-    ));
     match runtime {
         RuntimeKind::Openclaw => {
+            // Look only for OpenClaw: init does not need to search for or
+            // run every Hermes on this computer.
+            let detected = rt.block_on(daemon::detect::this_computer_openclaw(
+                &config,
+                &std::env::temp_dir(),
+            ));
             let oc = detected.openclaw?;
-            if oc.problem.is_some() {
+            if !oc.program || oc.problem.is_some() {
                 return None;
             }
             let p = oc.version_problem()?;
@@ -1059,6 +1061,12 @@ fn version_refusal_before_init(dir: &Path, runtime: RuntimeKind) -> Option<Strin
             ))
         }
         RuntimeKind::Hermes => {
+            // Look only for Hermes: init does not need to search for or run
+            // OpenClaw on this computer.
+            let detected = rt.block_on(daemon::detect::this_computer_hermes(
+                &config,
+                &std::env::temp_dir(),
+            ));
             let h = detected.hermes?;
             h.version_problem()
                 .map(|_| batonly_connector::version_words::terminal_hermes(h.version.as_deref()))

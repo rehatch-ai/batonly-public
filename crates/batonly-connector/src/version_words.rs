@@ -16,9 +16,9 @@ pub enum VersionProblem {
     OpenclawTooOld,
     /// An OpenClaw whose version can't be read.
     OpenclawUnreadable,
-    /// A Hermes with a version, none of which the app can share yet.
+    /// A Hermes other than the reviewed commit.
     HermesUnsupported,
-    /// A Hermes whose version can't be read.
+    /// A Hermes whose version or commit can't be read.
     HermesUnreadable,
 }
 
@@ -61,6 +61,13 @@ pub fn openclaw_supported() -> String {
     } else {
         format!("{y0}.{m0}.{p0} or {y}.{m}.{p}")
     }
+}
+
+/// The Hermes commit that works, as the words name it (the short hash).
+#[must_use]
+pub fn hermes_supported() -> &'static str {
+    let commit = crate::runtime::hermes::version::REVIEWED_COMMIT;
+    &commit[..commit.len().min(12)]
 }
 
 /// A version as shown in the words: its trimmed text when it is plain
@@ -156,20 +163,23 @@ pub fn terminal_openclaw(standing: OpenclawStanding, version: Option<&str>) -> S
             "Can't tell which version of OpenClaw this is. Batonly works with OpenClaw {supported}. To see yours: openclaw --version"
         ),
         OpenclawStanding::Supported => {
-            format!("Can't share OpenClaw {found} yet. Batonly works with OpenClaw {supported}.")
+            format!("Batonly works with OpenClaw {supported}.")
         }
     }
 }
 
-/// The terminal words for a Hermes version Batonly does not support (any
-/// version, or one whose version can't be read).
+/// The terminal words for a Hermes other than the reviewed commit, or
+/// whose version can't be read.
 #[must_use]
 pub fn terminal_hermes(version: Option<&str>) -> String {
+    let supported = hermes_supported();
     match shown_version(version) {
         Some(found) => format!(
-            "Can't share Hermes {found} yet. No version of Hermes can be shared yet. Nothing was changed. You can still use a friend's agent in the Batonly app."
+            "Can't share Hermes {found} yet. Batonly works with Hermes at commit {supported}. Nothing was changed. You can still use a friend's agent in the Batonly app."
         ),
-        None => "Can't share Hermes yet: no version of it can be shared. Nothing was changed. You can still use a friend's agent in the Batonly app.".to_owned(),
+        None => format!(
+            "Can't tell which version of Hermes this is. Batonly works with Hermes at commit {supported}. Nothing was changed. You can still use a friend's agent in the Batonly app."
+        ),
     }
 }
 
@@ -230,13 +240,22 @@ mod tests {
                 "Can't tell which version of OpenClaw this is. Batonly works with OpenClaw {s}. To see yours: openclaw --version"
             )
         );
+        let h = hermes_supported();
         assert_eq!(
             terminal_hermes(Some("v1.1.2")),
-            "Can't share Hermes v1.1.2 yet. No version of Hermes can be shared yet. Nothing was changed. You can still use a friend's agent in the Batonly app."
+            format!(
+                "Can't share Hermes v1.1.2 yet. Batonly works with Hermes at commit {h}. Nothing was changed. You can still use a friend's agent in the Batonly app."
+            )
         );
         assert_eq!(
             terminal_hermes(None),
-            "Can't share Hermes yet: no version of it can be shared. Nothing was changed. You can still use a friend's agent in the Batonly app."
+            format!(
+                "Can't tell which version of Hermes this is. Batonly works with Hermes at commit {h}. Nothing was changed. You can still use a friend's agent in the Batonly app."
+            )
+        );
+        assert_eq!(
+            terminal_openclaw(OpenclawStanding::Supported, Some("2026.11.3")),
+            format!("Batonly works with OpenClaw {s}.")
         );
     }
 }

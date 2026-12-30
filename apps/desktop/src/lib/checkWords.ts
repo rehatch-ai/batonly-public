@@ -105,7 +105,10 @@ const WORDS: Record<string, (p: CheckParams, x: CheckExtras) => string> = {
       case "unreviewed_allowed":
         return `Batonly hasn't checked this version of ${name} yet; it is shared because you allowed it, but it isn't checked.`;
       case "unreviewed_refused": {
-        const problem = releaseProblem(typeof p.runtime === "string" ? p.runtime : "", p.version);
+        if (p.runtime === "hermes" && p.reason === "program_trust") {
+          return "Batonly won't share this Hermes: someone else on this computer can change the Hermes program or its folder. Install Hermes in a folder that only you can change, inside your own user folder, then check again.";
+        }
+        const problem = releaseProblem(typeof p.runtime === "string" ? p.runtime : "", p.version, p.reason);
         if (problem) return unsupportedVersionWords(problem, typeof p.version === "string" ? p.version : null).text;
         return `Batonly won't share ${name} for now, because it hasn't checked this version of ${name} or can't read which version it is.`;
       }

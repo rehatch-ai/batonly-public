@@ -135,13 +135,13 @@ describe("Share your agent", () => {
     ],
     [
       { runtime: "hermes", version: "v1.1.2", version_problem: "hermes_unsupported" },
-      "Batonly can't share Hermes yet",
-      'You have Hermes v1.1.2. No version of Hermes can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+      "Batonly can't share this version of Hermes yet",
+      'You have Hermes v1.1.2. Batonly works with Hermes at commit b5f15a6d3188. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
     ],
     [
       { runtime: "hermes", version_problem: "hermes_unreadable" },
-      "Batonly can't share Hermes yet",
-      'Hermes is on this computer, but no version of it can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+      "Batonly can't tell which version of Hermes this is",
+      'Batonly works with Hermes at commit b5f15a6d3188. It couldn\'t read the version on this computer. Press "Check again".',
     ],
     [{}, "No agent to share yet", "Batonly shares an agent from OpenClaw or Hermes, and neither is ready on this computer."],
   ])("nothing ready (%o) is said in Dee's words, with Check again and no Copy details", async (params, title, cause) => {
@@ -151,8 +151,14 @@ describe("Share your agent", () => {
     expect(text("share-start-failed-cause")).toBe(cause);
     expect(text("share-start-failed-fix")).toBe(CHECK_AGAIN);
     expect(q("share-start-failed-copy")).toBeNull();
-    // A0b: the "Turn sharing on first..." paragraph is hidden for an unsupported version.
-    expect(q("share-start-text")).toBe(params.version_problem ? null : q("share-start-text"));
+    // A0b: the "Turn sharing on first..." paragraph is hidden for an unsupported version, and kept for other failures.
+    const versionProblem = "version_problem" in params ? params.version_problem : null;
+    if (versionProblem) {
+      expect(q("share-start-text")).toBeNull();
+      expect(q("share-start")!.querySelectorAll("button")).toHaveLength(1);
+    } else {
+      expect(q("share-start-text")).not.toBeNull();
+    }
     await press("share-start-failed-fix");
     expect(calls).toHaveBeenCalledTimes(2);
   });

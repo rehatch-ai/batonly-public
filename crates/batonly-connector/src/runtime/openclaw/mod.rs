@@ -258,8 +258,28 @@ pub fn refused_version(version: &str) -> Option<String> {
     );
     Some(crate::version_words::with_prefix(
         &format!("{OPENCLAW_VERSION_REFUSED} (version={v}, first_refused={first})"),
-        &words,
+        &format!("{words} {}", install_advice()),
     ))
+}
+
+/// What to do when the OpenClaw found cannot be served: install the
+/// reviewed version.
+fn install_advice() -> String {
+    format!(
+        "Install OpenClaw {} to share it.",
+        dotted(MAX_REVIEWED_VERSION)
+    )
+}
+
+/// What to do when an unreviewed OpenClaw between the adapter minimum and
+/// the reviewed release cannot be served: install the reviewed version, or
+/// opt in to serve it anyway.
+fn unreviewed_advice() -> String {
+    format!(
+        "Install OpenClaw {}, or set {} = true under [runtime] in connector.toml to serve it anyway.",
+        dotted(MAX_REVIEWED_VERSION),
+        crate::runtime::UNREVIEWED_VERSION_OPT_IN
+    )
 }
 
 /// The code-and-parameters part of a refusal reason, before its `): `.
@@ -1260,7 +1280,7 @@ impl Up {
                 return Err(TemplateError::Unreviewed(
                     crate::version_words::with_prefix(
                         &format!("{OPENCLAW_VERSION_UNKNOWN} (version={:?})", v.trim()),
-                        &words,
+                        &format!("{words} {}", install_advice()),
                     ),
                 ));
             }
@@ -1270,8 +1290,16 @@ impl Up {
             if !allow {
                 let standing = crate::version_words::openclaw_standing(Some(v));
                 let words = crate::version_words::terminal_openclaw(standing, Some(v));
+                let advice = if parse_version(v).is_some_and(|p| p < MIN_VERSION) {
+                    install_advice()
+                } else {
+                    unreviewed_advice()
+                };
                 return Err(TemplateError::Unreviewed(
-                    crate::version_words::with_prefix(&reason_prefix(&why), &words),
+                    crate::version_words::with_prefix(
+                        &reason_prefix(&why),
+                        &format!("{words} {advice}"),
+                    ),
                 ));
             }
             if self.unreviewed_warned.insert(v.trim().to_owned()) {
@@ -1296,7 +1324,10 @@ impl Up {
                 None,
             );
             return Err(TemplateError::Unreviewed(
-                crate::version_words::with_prefix(&reason_prefix(&why), &words),
+                crate::version_words::with_prefix(
+                    &reason_prefix(&why),
+                    &format!("{words} {}", unreviewed_advice()),
+                ),
             ));
         }
         if self.unreviewed_warned.insert("unknown".to_owned()) {
@@ -5184,7 +5215,9 @@ mod tests {
             assert!(
                 why.contains("Can't share OpenClaw")
                     && why.contains("Nothing was changed")
-                    && why.contains("Batonly app"),
+                    && why.contains("Batonly app")
+                    && why.contains("Install OpenClaw 2026.11.3")
+                    && !why.contains("allow_unreviewed_runtime_version"),
                 "{why}"
             );
             // No opt-in serves it; only the contract bypass does.

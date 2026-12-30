@@ -133,30 +133,29 @@ describe("Share your agent: which program", () => {
     expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
   });
 
-  it("Dee's 6b: a chosen program no longer ready shows its own failure, and the line stays to choose back", async () => {
+  it("a chosen program whose version is not supported shows its failure with Check again as the only control", async () => {
     const { calls } = start(async () => BOTH, async (_own, program) =>
       program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes", version_problem: "hermes_unsupported", version: "v1.1.2" } }) : { on: true },
     );
     await settle();
     await press("share-start-other");
     await press("share-start-turn-on");
-    expect(text("share-start-failed-title")).toBe("Batonly can't share Hermes yet");
+    expect(text("share-start-failed-title")).toBe("Batonly can't share this version of Hermes yet");
     expect(text("share-start-failed-cause")).toBe(
-      'You have Hermes v1.1.2. No version of Hermes can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+      'You have Hermes v1.1.2. Batonly works with Hermes at commit b5f15a6d3188. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
     );
     expect(q("share-start-text")).toBeNull();
     expect(text("share-start-failed-fix")).toBe(CHECK_AGAIN);
-    expect(text("share-start-program")).toContain(PROGRAM_LINE.hermes);
-    // Choosing back clears the failure and asks nothing; the button then sets up OpenClaw.
-    await press("share-start-other");
-    expect(q("share-start-failed")).toBeNull();
-    expect(text("share-start-program")).toContain(PROGRAM_LINE.openclaw);
-    expect(calls).toHaveBeenCalledTimes(1);
-    await press("share-start-turn-on");
-    expect(calls.mock.calls[1]).toEqual([false, "openclaw"]);
+    expect(q("share-start-program")).toBeNull();
+    expect(q("share-start-other")).toBeNull();
+    const buttons = q("share-start")!.querySelectorAll("button");
+    expect([...buttons].map((b) => b.textContent?.trim())).toEqual([CHECK_AGAIN]);
+    await press("share-start-failed-fix");
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls.mock.calls[1]).toEqual([false, "hermes"]);
   });
 
-  it("Dee's rule (2) for OpenClaw: a press with OpenClaw not ready says so, with the line and link kept under it", async () => {
+  it("a press with an unsupported OpenClaw says so, with Check again as the only control", async () => {
     const { calls } = start(async () => ({ shares: "openclaw", other: "hermes" }), async (_own, program) =>
       program === "openclaw" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "openclaw", version_problem: "openclaw_too_new", version: "2026.12.24" } }) : { on: true },
     );
@@ -168,13 +167,28 @@ describe("Share your agent: which program", () => {
       'You have OpenClaw 2026.12.24. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
     );
     expect(q("share-start-text")).toBeNull();
-    expect(text("share-start-program")).toBe(
-      "This shares your OpenClaw agent, and this version can't change that later. Share your Hermes agent instead",
+    expect(q("share-start-program")).toBeNull();
+    expect(q("share-start-other")).toBeNull();
+    expect([...q("share-start")!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([CHECK_AGAIN]);
+    await press("share-start-failed-fix");
+    expect(calls.mock.calls[1]).toEqual([false, "openclaw"]);
+  });
+
+  it("keeps the program line and link for a failure that is not about a version", async () => {
+    const { calls } = start(async () => BOTH, async (_own, program) =>
+      program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes" } }) : { on: true },
     );
-    // The line was not read again: the refusal came before anything was set up.
+    await settle();
     await press("share-start-other");
     await press("share-start-turn-on");
-    expect(calls.mock.calls[1]).toEqual([false, "hermes"]);
+    expect(text("share-start-failed-title")).toBe("Hermes isn't set up yet");
+    expect(q("share-start-text")).not.toBeNull();
+    expect(text("share-start-program")).toContain(PROGRAM_LINE.hermes);
+    await press("share-start-other");
+    expect(q("share-start-failed")).toBeNull();
+    expect(text("share-start-program")).toContain(PROGRAM_LINE.openclaw);
+    await press("share-start-turn-on");
+    expect(calls.mock.calls[1]).toEqual([false, "openclaw"]);
   });
 
   it("after a press that set up and stopped, the line is read again and goes once Rust says set up", async () => {

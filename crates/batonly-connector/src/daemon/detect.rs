@@ -272,6 +272,27 @@ pub struct Probe<'a> {
 
 /// [`detect`] for the running user, with the programs on `PATH`.
 pub async fn this_computer(connector_config: &Path, scratch: &Path) -> Detected {
+    this_computer_parts(connector_config, scratch, true, true).await
+}
+
+/// [`this_computer`] looking only for OpenClaw: `connector init
+/// --runtime openclaw` does not search for or run Hermes.
+pub async fn this_computer_openclaw(connector_config: &Path, scratch: &Path) -> Detected {
+    this_computer_parts(connector_config, scratch, true, false).await
+}
+
+/// [`this_computer`] looking only for Hermes: `connector init --runtime
+/// hermes` does not search for or run OpenClaw.
+pub async fn this_computer_hermes(connector_config: &Path, scratch: &Path) -> Detected {
+    this_computer_parts(connector_config, scratch, false, true).await
+}
+
+async fn this_computer_parts(
+    connector_config: &Path,
+    scratch: &Path,
+    look_openclaw: bool,
+    look_hermes: bool,
+) -> Detected {
     let env = |k: &str| std::env::var_os(k);
     let cwd = std::env::current_dir().unwrap_or_default();
     let lookup = Lookup {
@@ -281,70 +302,88 @@ pub async fn this_computer(connector_config: &Path, scratch: &Path) -> Detected 
     };
     let dirs = usual_hermes_dirs(std::env::home_dir().as_deref());
     let (openclaw_dirs, node_dirs) = usual_openclaw_places(std::env::home_dir().as_deref());
-    detect(&Probe {
-        lookup: &lookup,
-        openclaw_bin: Path::new("openclaw"),
-        openclaw_dirs: &openclaw_dirs,
-        node_dirs: &node_dirs,
-        hermes_bin: Path::new("hermes"),
-        hermes_dirs: &dirs,
-        hermes_budget: HERMES_SEARCH_BUDGET,
-        hermes_commit: version::REVIEWED_COMMIT,
-        scratch,
-        wait: OPENCLAW_WAIT,
-        connector_config,
-    })
+    detect_part(
+        &Probe {
+            lookup: &lookup,
+            openclaw_bin: Path::new("openclaw"),
+            openclaw_dirs: &openclaw_dirs,
+            node_dirs: &node_dirs,
+            hermes_bin: Path::new("hermes"),
+            hermes_dirs: &dirs,
+            hermes_budget: HERMES_SEARCH_BUDGET,
+            hermes_commit: version::REVIEWED_COMMIT,
+            scratch,
+            wait: OPENCLAW_WAIT,
+            connector_config,
+        },
+        look_openclaw,
+        look_hermes,
+    )
     .await
 }
 
 /// What this computer can share.
 pub async fn detect(probe: &Probe<'_>) -> Detected {
+    detect_part(probe, true, true).await
+}
+
+async fn detect_part(probe: &Probe<'_>, look_openclaw: bool, look_hermes: bool) -> Detected {
     // The lookup is not `Sync`: everything from it is read before a wait.
     let config = openclaw_config(probe.lookup);
     let allowed = opt_ins(probe.connector_config);
-    #[cfg(target_os = "macos")]
-    let openclaw = openclaw_searched(probe, config, allowed.openclaw).await;
-    #[cfg(not(target_os = "macos"))]
-    let openclaw = openclaw(probe.openclaw_bin, config, probe.scratch, probe.wait)
-        .await
-        .map(|(found, release)| OpenClaw {
-            verdict: release.verdict(allowed.openclaw),
-            ..found
-        });
-    let configured = configured_hermes(probe.connector_config);
-    let places = crate::runtime::program_trust::search(
-        "hermes",
-        configured.as_deref(),
-        std::env::var_os("PATH").as_deref(),
-        probe.hermes_bin,
-        probe.hermes_dirs,
-        MAX_HERMES_RUNS,
-    );
-    let started = std::time::Instant::now();
+    let openclaw = if !look_openclaw {
+        None
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            openclaw_searched(probe, config, allowed.openclaw).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            openclaw(probe.openclaw_bin, config, probe.scratch, probe.wait)
+                .await
+                .map(|(found, release)| OpenClaw {
+                    verdict: release.verdict(allowed.openclaw),
+                    ..found
+                })
+        }
+    };
     let mut hermes_found = Vec::new();
-    for program in places {
-        let left = probe.hermes_budget.saturating_sub(started.elapsed());
-        let (version, release) = if left < Duration::from_secs(1) {
-            (None, Release::NotChecked)
-        } else {
-            hermes(&program, probe.hermes_commit, probe.scratch, left).await
-        };
-        let folder = program
-            .parent()
-            .map(|d| {
-                crate::runtime::hermes::profile::without_verbatim(d)
-                    .display()
-                    .to_string()
-            })
-            .unwrap_or_default();
-        hermes_found.push(HermesFound {
-            folder,
-            program: program.clone(),
-            hermes: Hermes {
-                version,
-                verdict: release.verdict(allowed.hermes),
-            },
-        });
+    if look_hermes {
+        let configured = configured_hermes(probe.connector_config);
+        let places = crate::runtime::program_trust::search(
+            "hermes",
+            configured.as_deref(),
+            std::env::var_os("PATH").as_deref(),
+            probe.hermes_bin,
+            probe.hermes_dirs,
+            MAX_HERMES_RUNS,
+        );
+        let started = std::time::Instant::now();
+        for program in places {
+            let left = probe.hermes_budget.saturating_sub(started.elapsed());
+            let (version, release) = if left < Duration::from_secs(1) {
+                (None, Release::NotChecked)
+            } else {
+                hermes(&program, probe.hermes_commit, probe.scratch, left).await
+            };
+            let folder = program
+                .parent()
+                .map(|d| {
+                    crate::runtime::hermes::profile::without_verbatim(d)
+                        .display()
+                        .to_string()
+                })
+                .unwrap_or_default();
+            hermes_found.push(HermesFound {
+                folder,
+                program: program.clone(),
+                hermes: Hermes {
+                    version,
+                    verdict: release.verdict(allowed.hermes),
+                },
+            });
+        }
     }
     let hermes = hermes_found
         .iter()
