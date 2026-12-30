@@ -6487,6 +6487,7 @@ skills = [{ id = "summarise" }, { id = "send-email", name = "Send email" }]
     /// grant has ended it loads for the new grant; a per-requester agent
     /// and `multiple_requesters` are left to their own rules.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn a_shared_agent_does_not_load_a_skill_a_live_grant_holds_back() {
         let t = tempfile::tempdir().unwrap();
         for n in ["old", "new"] {
@@ -6561,13 +6562,14 @@ skills = [{ id = "summarise" }, { id = "send-email", name = "Send email" }]
         // An old grant whose silent default is ask also holds it back.
         let old_ask_default = make(&cfg, &[("old", SkillPolicy::Auto)], SkillPolicy::Ask);
         assert_eq!(names(&cfg, &[(dev(2), old_ask_default)], now), ["old"]);
-        // An explicit ask on the new skill holds it back too.
+        // An explicit ask on the new skill keeps it loaded: that friend's
+        // cards wait for the owner as before (explicit ask is honoured).
         let old_ask = make(
             &cfg,
             &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Ask)],
             SkillPolicy::Never,
         );
-        assert_eq!(names(&cfg, &[(dev(2), old_ask)], now), ["old"]);
+        assert_eq!(names(&cfg, &[(dev(2), old_ask)], now), ["new", "old"]);
         // A new grant naming both switched-on cards auto: loads both.
         let new_auto = make(
             &cfg,

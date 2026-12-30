@@ -9996,6 +9996,7 @@ fn agent_offer(
             .filter(|m| *m != Mode::AHostsExecution || mode3.is_some())
             .collect::<BTreeSet<_>>(),
         loaded: loaded_chat(a, runs_in),
+        carried_skills: None,
         mode1_caps,
         mode3: mode3.cloned(),
         mode3_skills: if mode3.is_some() {

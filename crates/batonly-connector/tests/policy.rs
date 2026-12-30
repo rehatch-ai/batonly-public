@@ -363,6 +363,55 @@ fn step3_old_grant_uses_the_requesters_carried_loaded_set() {
     }
 }
 
+/// #44: on a per-requester agent a named skill outside the requester's
+/// copy carried set is `skill_unknown` even when the grant's default would
+/// be `ask` or `auto`; the copy has no text for it, so it can be neither
+/// approved into running nor admitted. Explicitly listed skills remain
+/// known; a shared offer (no carried set) keeps the connector-wide set.
+#[test]
+fn step3_per_requester_unknown_skill_uses_the_carried_set() {
+    let mut g = grant();
+    // `tone` is not named in the grant; old grants take the default.
+    for default in [SkillPolicy::Ask, SkillPolicy::Auto] {
+        g.agents[0].default_skill_policy = default;
+        let mut r = request();
+        r.skill_id = Some("tone".into());
+        r.mode = Mode::BHosts;
+        r.caps = None;
+        r.credential = None;
+        // The connector-wide offer knows `tone`, but the old friend's copy
+        // carries only `summarise`.
+        let mut o = offer();
+        o.skills.insert("tone".into());
+        o.carried_skills = Some(["summarise".to_owned()].into_iter().collect());
+        assert_eq!(
+            rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+            Some(TaskReason::SkillUnknown),
+            "{default:?}"
+        );
+        // A skill the copy carries is known (and takes its grant policy).
+        r.skill_id = Some("summarise".into());
+        assert!(matches!(
+            admit(Some(&g), &r, &ctx(&o)).decision,
+            Decision::Admit { .. } | Decision::NeedsApproval { .. }
+        ));
+    }
+    // Shared offer (no carried set): the connector-wide offered set is used.
+    let mut g = grant();
+    g.agents[0].default_skill_policy = SkillPolicy::Auto;
+    let mut r = request();
+    r.skill_id = Some("tone".into());
+    r.mode = Mode::BHosts;
+    r.caps = None;
+    r.credential = None;
+    let mut o = offer();
+    o.skills.insert("tone".into());
+    assert!(matches!(
+        admit(Some(&g), &r, &ctx(&o)).decision,
+        Decision::Admit { .. }
+    ));
+}
+
 /// #444, task-lifecycle.md rule 3: the task's own policy first
 /// (`plain_chat_denied`, or `skill_denied` for a named skill), then the
 /// loaded skills (`skill_denied`), then `skill_unknown`.

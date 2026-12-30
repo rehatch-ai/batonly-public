@@ -1569,7 +1569,8 @@ impl Orchestrator {
                 .copy_gate()
                 .and_then(|g| g.carried_skills(grant, agent_id))
         {
-            o.loaded = carried;
+            o.loaded = carried.clone();
+            o.carried_skills = Some(carried);
         }
         o
     }

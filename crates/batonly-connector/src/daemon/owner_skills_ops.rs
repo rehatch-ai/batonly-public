@@ -1130,10 +1130,20 @@ mod tests {
         );
         // The old grant omits `new` (default never) or has default ask:
         // `new` is held back.
-        assert_eq!(names(&[old_never.clone()]), ["old"]);
+        assert_eq!(names(std::slice::from_ref(&old_never)), ["old"]);
         assert_eq!(names(&[old_ask_default]), ["old"]);
+        // An explicit ask on `new` keeps it loaded: the friend's cards wait
+        // for the owner as before (explicit ask is honoured).
+        let old_explicit_ask = mk(
+            &[("old", SkillPolicy::Auto), ("new", SkillPolicy::Ask)],
+            SkillPolicy::Never,
+        );
+        assert_eq!(
+            names(std::slice::from_ref(&old_explicit_ask)),
+            ["new", "old"]
+        );
         // The new auto grant alone: both load.
-        assert_eq!(names(&[new_auto.clone()]), ["new", "old"]);
+        assert_eq!(names(std::slice::from_ref(&new_auto)), ["new", "old"]);
         // Old grant still live beside the new auto grant: `new` stays held.
         assert_eq!(names(&[old_never.clone(), new_auto.clone()]), ["old"]);
         // The old grant ended: the change the watch notices loads `new`.

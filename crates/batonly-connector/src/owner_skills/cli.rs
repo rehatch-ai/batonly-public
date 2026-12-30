@@ -549,7 +549,7 @@ mod tests {
         );
         let shown = String::from_utf8(out).unwrap();
         let left = format!(
-            "A {who} has access that leaves out tone. While it's on, every card from that friend is refused.\nTo let that friend use it: batonly grant issue {peer} --skill tone=auto\n"
+            "tone stays off for now, so that friend's cards work as before. It starts once that friend's access ends or you let that friend use it.\nTo let that friend use it: batonly grant issue {peer} --skill tone=auto\n"
         );
         let at = shown.find(&left).unwrap_or_else(|| panic!("{shown}"));
         assert!(at < shown.find("Switch tone on").unwrap(), "{shown}");

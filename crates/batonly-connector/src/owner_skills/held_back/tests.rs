@@ -89,15 +89,38 @@ fn who_is_held_back() {
 fn one_named_friend_switching_on() {
     let maya = dev(1);
     let p = [named(&maya, "Maya")];
+    // Shared agent: the skill stays off until the friend's access ends or
+    // the owner lets them use it (Dee).
     let f = held(&[friend_grant(&maya, Some(SkillPolicy::Never))], &p);
     assert_eq!(
         left_out_lines("trip-planner", &f),
         [
-            "Maya's access leaves out trip-planner. While it's on, every card from Maya is refused.",
+            "trip-planner stays off for now, so Maya's cards work as before. It starts once Maya's access ends or you let Maya use it.",
             "To let Maya use it: batonly grant issue Maya --skill trip-planner=auto",
         ]
     );
+    // An explicit ask keeps the today wait line (the skill stays loaded).
     let f = held(&[friend_grant(&maya, Some(SkillPolicy::Ask))], &p);
+    assert_eq!(
+        left_out_lines("trip-planner", &f),
+        [
+            "Maya's access leaves out trip-planner. While it's on, every card from Maya waits for you.",
+            "To let Maya use it: batonly grant issue Maya --skill trip-planner=auto",
+        ]
+    );
+    // Per-requester copy: the friend keeps what they had (Dee).
+    let mut f = held(&[friend_grant(&maya, Some(SkillPolicy::Never))], &p);
+    f[0].own_copy = true;
+    assert_eq!(
+        left_out_lines("trip-planner", &f),
+        [
+            "Maya keeps what they had and does not get trip-planner. Their cards work as before. People you invite from now on get it.",
+            "To let Maya use it: batonly grant issue Maya --skill trip-planner=auto",
+        ]
+    );
+    // Per-requester explicit ask still waits for the owner as before.
+    let mut f = held(&[friend_grant(&maya, Some(SkillPolicy::Ask))], &p);
+    f[0].own_copy = true;
     assert_eq!(
         left_out_lines("trip-planner", &f),
         [
@@ -116,9 +139,7 @@ fn one_nameless_friend_switching_on() {
         assert_eq!(
             left_out_lines("trip-planner", &f),
             [
-                format!(
-                    "A friend with no name (device {s}\u{2026}) has access that leaves out trip-planner. While it's on, every card from that friend is refused."
-                ),
+                "trip-planner stays off for now, so that friend's cards work as before. It starts once that friend's access ends or you let that friend use it.".to_owned(),
                 format!(
                     "To let that friend use it: batonly grant issue {d} --skill trip-planner=auto"
                 ),
@@ -131,6 +152,12 @@ fn one_nameless_friend_switching_on() {
         format!(
             "A friend with no name (device {s}\u{2026}) has access that leaves out trip-planner. While it's on, every card from that friend waits for you."
         )
+    );
+    let mut f = held(&[friend_grant(&d, Some(SkillPolicy::Never))], &[]);
+    f[0].own_copy = true;
+    assert_eq!(
+        left_out_lines("trip-planner", &f)[0],
+        "That friend keeps what they had and does not get trip-planner. Their cards work as before. People you invite from now on get it."
     );
 }
 
@@ -200,18 +227,23 @@ fn over_five_friends() {
     let f = held(&gs, &ps);
     let l = left_out_lines("trip-planner", &f);
     assert_eq!(
-        l[0],
-        "8 friends' access leaves out trip-planner. While it's on:"
+        l,
+        [
+            "trip-planner stays off for now, so your friends' cards work as before. It starts once none of them leaves it out: end their access or let each use it.",
+            "To let one use it: batonly grant issue <friend> --skill trip-planner=auto",
+        ]
     );
+    let mut per = f.clone();
+    for x in &mut per {
+        x.own_copy = true;
+    }
     assert_eq!(
-        l[1..6],
-        names[..5]
-            .iter()
-            .map(|n| format!("  {n}: every card is refused"))
-            .collect::<Vec<_>>()
+        left_out_lines("trip-planner", &per),
+        [
+            "8 friends keep what they had and do not get trip-planner. Their cards work as before. People you invite from now on get it.",
+            "To let one use it: batonly grant issue <friend> --skill trip-planner=auto",
+        ]
     );
-    assert_eq!(l[6], "  and 3 more (batonly grant list)");
-    assert_eq!(l.len(), 8);
 
     let w = withdrawn_lines("trip-planner", &f);
     assert_eq!(
