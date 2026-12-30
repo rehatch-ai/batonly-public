@@ -1784,9 +1784,10 @@ jobs:
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    # 45 minutes per part (the one-job Intel leg ran past its 60 in the trial
-    # run 51893877113; the hosted Intel image is slow).
-    timeout-minutes: 45
+    # 60 minutes per part (recent green runs took 36-40 min for part 1 and
+    # 16-20 min for part 2; the one-job Intel leg ran past its 60 in the trial
+    # run 51893877113, and the hosted Intel image is slow).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'
@@ -1821,9 +1822,10 @@ jobs:
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    # 45 minutes per part (the one-job Intel leg ran past its 60 in the trial
-    # run 51893877113; the hosted Intel image is slow).
-    timeout-minutes: 45
+    # 60 minutes per part (recent green runs took 36-40 min for part 1 and
+    # 16-20 min for part 2; the one-job Intel leg ran past its 60 in the trial
+    # run 51893877113, and the hosted Intel image is slow).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'

@@ -480,7 +480,7 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
             block = job_block(self.text, f"check-macos-x64-{n}")
             self.assertIn(f"\n    name: clippy + test (macos-x64, part {n})\n", block)
             self.assertIn("\n    runs-on: macos-15-intel\n", block)
-            self.assertIn("\n    timeout-minutes: 45\n", block)
+            self.assertIn("\n    timeout-minutes: 60\n", block)
         summary = job_block(self.text, "check-macos-x64")
         self.assertIn("\n    name: clippy + test (macos-x64)\n", summary)  # tip-status.py reads this name
         self.assertIn("!cancelled()", job_if(summary))
