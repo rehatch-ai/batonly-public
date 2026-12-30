@@ -337,7 +337,8 @@ test('no name in the link or from the owner: "your friend" everywhere on the lis
   t.channel.emit({ ...OFF, ownerName: null });
   assert.equal(one(t.root, 'agent-name').textContent, "Your friend's agent");
   assert.equal(one(t.root, 'off-line').textContent, "Your friend's agent is off right now.");
-  assert.equal(one(t.root, 'bottom-line-text').textContent, 'Your friend can see what you send.');
+  assert.equal(one(t.root, 'bottom-line-text').textContent, '');
+  assert.equal(one(t.root, 'task-line').textContent, "Pick one. Your friend's agent does it on your friend's computer, and the result comes back here. Your friend and the AI company the agent uses can see what you send.");
   h.stop();
 });
 

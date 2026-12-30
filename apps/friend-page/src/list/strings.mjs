@@ -40,8 +40,8 @@ export function listWords(ownerName) {
     agentName: Agent,
     question: 'What can it do for you?',
     somethingElse: 'Something else',
-    taskLine: `Pick one. ${Agent} does it on ${owner ? `${owner}'s computer` : "your friend's computer"}, and the result comes back here.`,
-    bottomLine: `${Who} can see what you send.`,
+    taskLine: `Pick one. ${Agent} does it on ${owner ? `${owner}'s computer` : "your friend's computer"}, and the result comes back here. ${Who} and the AI company the agent uses can see what you send.`,
+    bottomLine: '',
     terms: 'Terms',
     // "Your cards" at the top of the list (C39, #1440; Dee, 15 Dec; picture 7). A row: the holder's glove, the card's
     // name, and where it is, its parts joined by " · " (the time from when.mjs).

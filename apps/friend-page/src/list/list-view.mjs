@@ -66,7 +66,7 @@ export function mountList(root, { onOpen, onForget, onTryAgain, mountGlove = mou
     terms.setAttribute('href', TERMS_PATH);
     terms.setAttribute('target', '_blank');
     terms.setAttribute('rel', 'noopener noreferrer');
-    line.append(lineText, doc.createTextNode(' '), terms);
+    line.append(lineText, terms);
     // The owner lends nothing on this link (#861): Dee's sentences in the rows' place. Hidden while there are rows.
     const nothing = el('div', 'nothing-yet');
     nothing.hidden = true;

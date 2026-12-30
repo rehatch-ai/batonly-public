@@ -198,7 +198,7 @@ at a time, "lent to someone else" until the owner removes it).
 
 "Sam's agent" with its dot, "What can it do for you?", one row (a button) per
 card the owner switched on, "Something else" if it is on, and the bottom line
-"Sam can see what you send." with a small "Terms" link
+the new line under the question ends with who can see it; "Terms" and "Forget this browser" stay at the bottom
 (`/terms`, the page's own origin, a new tab, `rel="noopener noreferrer"`) and
 then "Forget this browser" (C32's `mountForget`). Neither link is on any
 other screen. A friend who comes back sees "Your cards" above it (below).

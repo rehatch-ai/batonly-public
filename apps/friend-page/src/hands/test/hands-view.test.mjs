@@ -69,6 +69,16 @@ test('the wordmark sits top right on a card screen, drawn inside the page, and a
   assert.match(css, /\.hands \.batonly-mark \{ position: absolute; top: 0; right: 0; width: 64px; height: 29px; margin: 0; \}/);
 });
 
+test('a note slip hides "+ Add a note" while it is open, and removing it brings the button back', () => {
+  const s = setup();
+  s.q('.add-note').click();
+  assert.ok(s.q('.note-slip'));
+  assert.equal(s.q('.add-note'), null, 'one note at a time; the button is hidden while the slip is open');
+  s.q('.remove-note').click();
+  assert.equal(s.q('.note-slip'), null);
+  assert.ok(s.q('.add-note'));
+});
+
 test('pressing Pass sends the card once, keeps the terms\' date, and the line is gone', async () => {
   const s = setup();
   s.q('.pass').click();
