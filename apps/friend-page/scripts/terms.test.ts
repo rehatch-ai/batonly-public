@@ -63,7 +63,8 @@ describe("the repository's three pages", () => {
         "until 12 months after that computer last connected.",
         "roughly what kind of message it is, for example a task, an answer or an invite link.",
         "They are marked for deletion after 3 days and are usually gone within 5, so those can last that much longer.",
-        "Both see your internet address. When you download an update, its file name also shows the version and the kind of computer."],
+        "Both see your internet address. When you download an update, its file name also shows the version and the kind of computer.",
+        "If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai."],
     };
     for (const n of NAMES) for (const s of want[n]) expect(t.pages[n]?.body, `${n}: ${s}`).toContain(s);
   });
@@ -75,7 +76,7 @@ describe("the repository's three pages", () => {
       const kept = text.slice(text.indexOf("It keeps:") > 0 ? text.indexOf("It keeps:") : text.indexOf("The relay keeps:"));
       expect(relayPart(kept).replace(/\{\{[^}]*\}\}/g, ""), n).not.toMatch(/\b(?:14|8|7|30|180|3) days/);
     }
-    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8"), n).not.toMatch(/December 2026|12 months/);
+    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8"), n).not.toMatch(/December 2026|12 months after/);
   });
 
   it("link to one another where the text names them, and nowhere else", () => {
