@@ -2092,13 +2092,15 @@ fn openclaw_auth_profiles(a: Option<&Value>, u: &mut Vec<String>) {
     }
 }
 
-/// `agents.defaults.models` (#884): absent, or display names only, as
-/// `openclaw onboard` writes it: each model reference maps to exactly
-/// `{"alias": <text>}`. Only once OpenClaw has moved its model allow list
-/// out of this map (`meta.migrations.modelPolicyAllowlist: true`, which
-/// 2026.11.3 writes): before that, OpenClaw reads the map as an allow list
-/// and its next write turns it into `agents.defaults.modelPolicy`. Neither
-/// a reference nor an alias may name one of Batonly's own providers.
+/// `agents.defaults.models` (#884, fault 4a): absent, or display names as
+/// `openclaw onboard` writes them: each model reference maps to exactly
+/// `{"alias": <text>}` or, as the fresh 2026.11.3 Windows/Linux onboard
+/// writes it, exactly `{"alias": <text>, "agentRuntime": {"id": "openclaw"}}`.
+/// Only once OpenClaw has moved its model allow list out of this map
+/// (`meta.migrations.modelPolicyAllowlist: true`, which 2026.11.3 writes):
+/// before that, OpenClaw reads the map as an allow list and its next write
+/// turns it into `agents.defaults.modelPolicy`. Neither a reference nor an
+/// alias may name one of Batonly's own providers.
 fn openclaw_model_aliases(root: &Value, u: &mut Vec<String>) {
     let models = match root.pointer("/agents/defaults/models") {
         None | Some(Value::Null) => return,
@@ -2112,16 +2114,28 @@ fn openclaw_model_aliases(root: &Value, u: &mut Vec<String>) {
         );
     }
     for (model, e) in models {
-        let alias = e
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.get("alias"))
-            .and_then(Value::as_str);
-        match alias {
-            Some(a) if !names_batonly_proxy(model) && !names_batonly_proxy(a) => {}
-            _ => u.push(format!(
-                "agents.defaults.models.{model} (only exactly {{\"alias\": <text>}})"
-            )),
+        let accepted = e.as_object().is_some_and(|o| {
+            let Some(alias) = o.get("alias").and_then(Value::as_str) else {
+                return false;
+            };
+            if names_batonly_proxy(alias) {
+                return false;
+            }
+            match o.len() {
+                1 => true,
+                2 => o
+                    .get("agentRuntime")
+                    .and_then(Value::as_object)
+                    .is_some_and(|rt| {
+                        rt.len() == 1 && rt.get("id").and_then(Value::as_str) == Some("openclaw")
+                    }),
+                _ => false,
+            }
+        });
+        if !accepted || names_batonly_proxy(model) {
+            u.push(format!(
+                "agents.defaults.models.{model} (only exactly {{\"alias\": <text>}} or exactly {{\"alias\": <text>, \"agentRuntime\": {{\"id\": \"openclaw\"}}}})"
+            ));
         }
     }
 }

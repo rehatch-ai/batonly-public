@@ -10,7 +10,6 @@ eb64032e369e0f62 2779 **The model key in a file (`api_key_file`, Phase 2B G3).**
 4182fcd404161a55 3325 - **Reviewed runtime releases.** The connector serves only t
 c0196863cd5aa919 2393 **The OpenClaw program on a Mac (#1351).** An app opened fro
 ac8529b5a515068e 4514 **Who else can change the Hermes program (#1342).** Running 
-eab515478d839e39 14280 - **OpenClaw** (#72): the adapter writes the shared agent's 
 13a6414bdbaf7cf1 3804 After a kill, OpenClaw 2026.11.3's session recovery re-runs 
 b656069e76ceb4d9 2772 **Routing and where a task ran.** Two template bindings rout
 56420267a299c852 5985 - **Hermes** (#73): the connector writes the shared agent's 
