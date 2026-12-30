@@ -136,6 +136,7 @@
     "allow-take-pair-link",
     "allow-take-open-target",
     "allow-background-settings",
-    "allow-set-keep-running"
+    "allow-set-keep-running",
+    "allow-copy-text"
   ]
 }

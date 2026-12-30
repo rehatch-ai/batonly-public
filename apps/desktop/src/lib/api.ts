@@ -544,6 +544,8 @@ export const api = {
   connectorStopTask: (taskId: string) => invoke<Record<string, unknown>>("connector_stop_task", { taskId }),
   connectorTurnOff: () => invoke<ConnectorServiceAction>("connector_turn_off"),
   connectorUnpair: (deviceId: string) => invoke<Record<string, unknown>>("connector_unpair", { deviceId }),
+  /** Writes `text` to the system clipboard in Rust (macOS `NSPasteboard`): resolves or rejects `copy_failed`. Writes only; reads nothing and logs or keeps nothing. */
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
   dismissAgentNotice: (deviceId: string, agentId: string, code: string) =>
     invoke<void>("dismiss_agent_notice", { deviceId, agentId, code }),
   /**
@@ -609,6 +611,8 @@ export const api = {
   offerInviteCopy: () => invoke<{ link: string }>("offer_invite_copy"),
   /** C44 part 2 (`sharing` only): what a press of "Copy invite link" needs to know first; reads only. */
   offerInviteFacts: () => invoke<InviteFacts>("offer_invite_facts"),
+  /** C44 part 2 (`sharing` only): ends the link just made when copying it failed; takes the link, returns success or failure, never logs or keeps it. */
+  offerInviteStop: (link: string) => invoke<void>("offer_invite_stop", { link }),
   /** C44, `sharing` window only: "Your name"; refused `name_empty`, `name_refused`. */
   offerNameSet: (name: string) => invoke<OfferName>("offer_name_set", { name }),
   /** C44, `sharing` window only: one switch, one press, no question; the screen again. */
