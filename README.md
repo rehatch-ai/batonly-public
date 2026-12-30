@@ -1,16 +1,24 @@
 # Batonly
 
-Batonly lets you share an agent with a person you trust, and use theirs, without handing over your keys or your files. An agent is the AI helper you already run: OpenClaw or Hermes Agent.
+Let a friend use your AI agent, without handing over your files.
+
+They send a task. Your agent does it on your computer. The result goes back to them.
+
+[Download Batonly](https://batonly.ai/download)
+
+Free beta for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.
+
+Batonly lets you share an agent with a person you trust, and use theirs, without handing over your keys or your files. An agent is the AI helper you already run. Today you can share an OpenClaw agent.
 
 Batonly is an app on your computer. It lets you lend a part of an AI agent you already run to people you invite: they pass it a card, it works on the card on your computer, and the result goes back to them. Messages and files are end-to-end encrypted; the relay in between never sees what is in them. The relay does see which device talks to which, when, from which internet address, whether a device joined from a web page, how large a message is, and roughly what kind of message it is.
 
 ## Install
 
-To share your agent you need OpenClaw 2026.11.3, or Hermes Agent at commit b5f15a6 of 11 November installed from git; other versions, newer ones included, do not work yet, and to use a friend's agent you need no agent at all. See [docs/works-with.md](docs/works-with.md).
+Sharing works with OpenClaw 2026.11.3. To use a friend's agent, all you need is the Batonly app and their invite link. Hermes Agent cannot be shared from the Batonly app yet. On Linux, one reviewed version can be turned on from the terminal; this is experimental. That version is commit b5f15a6d3188e94f815d504d5ebbeb926e1bd08a. See [docs/works-with.md](docs/works-with.md).
 
 Build from source: [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-the-tests) covers the Rust workspace, its tests and the desktop app (Node 22 or later and pnpm).
 
-You can get the Batonly app for macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64 from the [releases page](https://github.com/rehatch-ai/batonly-releases/releases); when the website is live, https://batonly.ai/download links to the same files. Each release lists its installers and archives in a signed `SHA256SUMS`, with `SHA256SUMS.minisig` and `minisign.pub` ([docs/dev/releases.md](docs/dev/releases.md#verifying-a-release-yourself)). The Windows installer is unsigned in the beta.
+You can get the Batonly app for macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64 from the [releases page](https://github.com/rehatch-ai/batonly-releases/releases); https://batonly.ai/download links to the same files. Each release lists its installers and archives in a signed `SHA256SUMS`, with `SHA256SUMS.minisig` and `minisign.pub` ([docs/dev/releases.md](docs/dev/releases.md#verifying-a-release-yourself)). The Windows installer is unsigned in the beta.
 
 ## Try it
 
@@ -24,13 +32,15 @@ BATONLY_BACKEND=mock pnpm tauri dev
 
 See [apps/desktop/README.md](apps/desktop/README.md).
 
-To share a real agent, on macOS and Windows open Batonly, turn sharing on, choose what your agent offers, and press "Copy invite link". On Linux, sharing is set up from a terminal: "My agent" shows "How to set it up", and the commands are in [docs/dev/connector.md](docs/dev/connector.md#b-set-up-and-run-the-connector), [Running as a service](docs/dev/connector.md#running-as-a-service) and [Switching skills on](docs/dev/connector.md#switching-skills-on-phase-2d-c19). The friend's page in a browser is not live yet; until it is, a friend who has the Batonly app can paste the link into "Use a friend's agent".
+To share a real agent, on macOS and Windows open Batonly, turn sharing on, choose what your agent offers, and press "Copy invite link". On Linux, sharing is set up from a terminal: "My agent" shows "How to set it up", and the commands are in [docs/dev/connector.md](docs/dev/connector.md#b-set-up-and-run-the-connector), [Running as a service](docs/dev/connector.md#running-as-a-service) and [Switching skills on](docs/dev/connector.md#switching-skills-on-phase-2d-c19). A friend who has the Batonly app pastes the link into "Use a friend's agent".
 
 ## Bots write here
 
 Issues and reviews are largely written by AI agents, under one maintainer. AI-assisted contributions are welcome and must be disclosed.
 
 ## Where to go
+
+Most open issues are our own to-do list.
 
 - **Contributing:** how to start, the CLA and the rules for a pull request: [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Governance:** who decides, and how fast we respond: [GOVERNANCE.md](GOVERNANCE.md)
