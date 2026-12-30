@@ -55,9 +55,9 @@ impl OpenClawControl for NoCodex {
     }
 }
 
-fn with_entry(entry: Value) -> Value {
+fn with_entry(entry: &Value) -> Value {
     let mut root: Value = serde_json::from_str(WINDOWS_ONBOARD).unwrap();
-    root["agents"]["defaults"]["models"] = json!({"openrouter/auto": entry});
+    root["agents"]["defaults"]["models"] = json!({"openrouter/auto": entry.clone()});
     root["plugins"]["entries"]
         .as_object_mut()
         .unwrap()
@@ -127,7 +127,7 @@ fn accepted_model_entries_include_only_the_exact_openclaw_runtime() {
         json!({"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}),
     ] {
         let kept = openclaw_kept_settings_problems(
-            &with_entry(entry.clone()),
+            &with_entry(&entry),
             "shared",
             GlobalToolsProfile::Accepted,
         );
@@ -216,7 +216,7 @@ fn other_runtime_ids_and_extra_fields_are_refused() {
     ];
     for (name, entry) in refused {
         let kept = openclaw_kept_settings_problems(
-            &with_entry(entry.clone()),
+            &with_entry(&entry),
             "shared",
             GlobalToolsProfile::Accepted,
         );
@@ -228,7 +228,7 @@ fn other_runtime_ids_and_extra_fields_are_refused() {
         );
     }
     // A batonly-* model reference stays refused with the accepted runtime shape.
-    let mut root = with_entry(json!({"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}));
+    let mut root = with_entry(&json!({"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}));
     root["agents"]["defaults"]["models"] =
         json!({"batonly-mode2/m": {"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}});
     let kept = openclaw_kept_settings_problems(&root, "shared", GlobalToolsProfile::Accepted);
@@ -241,7 +241,7 @@ fn other_runtime_ids_and_extra_fields_are_refused() {
 
 #[test]
 fn model_policy_allowlist_must_still_be_true() {
-    let mut root = with_entry(json!({"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}));
+    let mut root = with_entry(&json!({"alias": "OpenRouter", "agentRuntime": {"id": "openclaw"}}));
     root["meta"]["migrations"]["modelPolicyAllowlist"] = json!(false);
     let kept = openclaw_kept_settings_problems(&root, "shared", GlobalToolsProfile::Accepted);
     assert_eq!(kept.settings, ["agents.defaults.models"], "{kept:?}");
@@ -249,7 +249,7 @@ fn model_policy_allowlist_must_still_be_true() {
 
 #[test]
 fn refusal_text_names_both_accepted_model_shapes() {
-    let root = with_entry(json!({"alias": "OpenRouter", "agentRuntime": {"id": "codex"}}));
+    let root = with_entry(&json!({"alias": "OpenRouter", "agentRuntime": {"id": "codex"}}));
     let kept = openclaw_kept_settings_problems(&root, "shared", GlobalToolsProfile::Accepted);
     let text = kept.text();
     assert!(text.contains("only exactly {\"alias\": <text>} or exactly {\"alias\": <text>, \"agentRuntime\": {\"id\": \"openclaw\"}}"), "{text}");
