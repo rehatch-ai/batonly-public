@@ -1,11 +1,13 @@
 // A card that came back not done keeps its slip, and under it shows its last finished piece as it looked when it came
 // back (Dee): the latest version, its line above with the row's kind of time, and the done card's controls. With no
 // finished version the slip stands alone.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDocument } from './fake-dom.mjs';
 import { mountHands } from '../hands-view.mjs';
 import { pageTask } from '../../engine/wire.mjs';
+import { spokenWords } from '../announce.mjs';
+import { moment } from '../moment.mjs';
 
 const CARD = { id: 'trip-plan', title: 'Plan a trip', pieceTitle: 'Your trip plan', sentence: [{ text: 'Plan a trip.' }] };
 const HOUR = 3600 * 1000;
@@ -36,7 +38,8 @@ test('not done with a finished piece: the slip is at the top, then "Your last fi
   const s = setup(notDone([v1, v2]));
   const hands = s.q('.hands');
   const kids = hands.kids.map((k) => k.getAttribute('class'));
-  assert.ok(kids.indexOf('hands-slip') < kids.indexOf('hands-last-piece'), kids.join());
+  assert.ok(kids.indexOf('hands-slip') < kids.indexOf('hands-actions'), kids.join());
+  assert.ok(kids.indexOf('hands-actions') < kids.indexOf('hands-last-piece'), kids.join());
   assert.equal(s.q('.hands-slip').hidden, false);
   assert.equal(s.q('.hands-slip-text').textContent, "Sam's agent couldn't finish this card.");
   const last = s.q('.hands-last-piece');
@@ -120,4 +123,108 @@ test('the row time of the last finished piece is its own end time, not when the 
   assert.equal(t.versions[0].endedAt, '2026-12-20T09:30:00Z');
   const s = setup(t);
   assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · 2 hours ago');
+});
+
+test('the actions come before the last piece, and the slip scroll never scrolls past them into the old piece', () => {
+  const s = setup(notDone([v1, v2]));
+  const hands = s.q('.hands');
+  const kids = hands.kids.map((k) => k.getAttribute('class'));
+  assert.ok(kids.indexOf('hands-slip') < kids.indexOf('hands-actions'), kids.join());
+  assert.ok(kids.indexOf('hands-actions') < kids.indexOf('hands-last-piece'), kids.join());
+  const seen = [];
+  for (const cls of ['.hands-slip', '.hands-actions', '.hands-last-piece', '.hands-last-piece .back-of-card']) {
+    const e = s.q(cls);
+    e.scrollIntoView = () => seen.push(cls);
+  }
+  // A new slip (the card opens with its slip) brings the slip, then its way buttons, into view; nothing after them.
+  s.h.receive({ type: 'presence', paused: false });
+  assert.deepEqual(seen, []);
+  s.h.update({ ...notDone([v1, v2]), cause: { code: 'limit_time' } });
+  assert.deepEqual(seen, ['.hands-slip', '.hands-actions']);
+});
+
+test('the last-piece gate is the "Back with you: not done" moment kind, not every not_done state', () => {
+  for (const [code, kind] of [['agent_stopped', 'in_hand'], ['concurrency_limit', 'still_with_you']]) {
+    const s = setup(notDone([v1], { cause: { code } }));
+    assert.equal(s.h.moment().kind, kind, code);
+    assert.equal(s.q('.hands-last-piece').hidden, true, code);
+    assert.equal(s.q('.hands-last-piece .back-of-card'), null, code);
+  }
+  for (const code of ['declined', 'limit_cost', 'agent_failed']) {
+    const s = setup(notDone([v1], { cause: { code } }));
+    assert.equal(s.h.moment().kind, 'back_not_done', code);
+    assert.equal(s.q('.hands-last-piece').hidden, false, code);
+    assert.equal(s.q('.hands-last-piece .piece').textContent, v1.text, code);
+  }
+});
+
+test('the relative time is omitted when endedAt is absent, never taken from the failed attempt', () => {
+  const noEnd = { ...v2, endedAt: undefined };
+  const s = setup(notDone([noEnd]));
+  assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece');
+});
+
+test('the relative time ticks each minute while the card is open', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let clock = NOW;
+    const s = setup(notDone([v1, v2]), { now: () => clock });
+    assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · 2 hours ago');
+    clock += 60 * 60 * 1000;
+    mock.timers.tick(60_000);
+    assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · 3 hours ago');
+    s.h.destroy();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('stepping to an older version uses that version\'s endedAt and keeps the newest time off its line', () => {
+  const older = { ...v1, endedAt: ago(26 * HOUR) };
+  const newer = { ...v2, endedAt: ago(2 * HOUR) };
+  const s = setup(notDone([older, newer]));
+  assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · 2 hours ago');
+  assert.equal(s.q('.hands-last-piece .took'), null, 'Done in is handed out, not drawn inside the piece');
+  s.q('.hands-last-piece .version-step').click();
+  assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · yesterday');
+  s.q('.hands-last-piece .version-step').click();
+  assert.equal(s.q('.hands-last-piece-line').textContent, 'Your last finished piece · 2 hours ago');
+});
+
+test('draft carry-over: a version step stays on the same task when it becomes done', () => {
+  const s = setup(notDone([v1, v2]));
+  s.q('.hands-last-piece .version-step').click();
+  assert.equal(s.q('.hands-last-piece .piece').textContent, v1.text);
+  s.h.receive({ type: 'task', task: { ...notDone([v1, v2]), state: 'done', hand: 'friend', cause: null, question: null } });
+  assert.equal(s.q('.hands-last-piece').hidden, true);
+  assert.equal(s.q('.hands-table .back-of-card .piece').textContent, v1.text);
+});
+
+test('draft carry-over: an open change note stays on the same task when it becomes done', () => {
+  const s = setup(notDone([v1, v2]));
+  s.q('.hands-last-piece .ask-change').click();
+  const note = s.q('.hands-last-piece textarea');
+  note.value = 'Shorter, please.';
+  note.fire('input');
+  s.h.receive({ type: 'task', task: { ...notDone([v1, v2]), state: 'done', hand: 'friend', cause: null, question: null } });
+  assert.equal(s.q('.hands-last-piece').hidden, true);
+  const back = s.q('.hands-table .back-of-card');
+  assert.equal(back.querySelector('.piece').textContent, v2.text);
+  assert.equal(back.querySelector('textarea').value, 'Shorter, please.');
+});
+
+test('the last piece is a labelled region with a heading, and the label is announced after the slip', () => {
+  const s = setup(notDone([v1, v2]));
+  const section = s.q('.hands-last-piece');
+  const line = s.q('.hands-last-piece-line');
+  assert.equal(section.tag, 'section');
+  assert.equal(line.tag, 'h3');
+  assert.equal(section.getAttribute('aria-labelledby'), line.id);
+  assert.notEqual(line.id, '');
+  const m = moment(notDone([v1, v2]), { ownerName: 'Sam' });
+  assert.equal(spokenWords(m), "Back with you: not done. Sam's agent couldn't finish this card. Your last finished piece.");
+  // A change of moment speaks the same words in the live region.
+  const live = setup({ id: 'p1', cardId: 'trip-plan', hand: 'agent', state: 'working', versions: [v1] });
+  live.h.receive({ type: 'task', task: notDone([v1, v2]) });
+  assert.equal(live.q('.hands-said').textContent, "Back with you: not done. Sam's agent couldn't finish this card. Your last finished piece.");
 });

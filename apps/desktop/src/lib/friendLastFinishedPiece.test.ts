@@ -11,7 +11,7 @@ const HOUR = 3600 * 1000;
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
-function setup() {
+function setup({ now = () => NOW }: { now?: () => number } = {}) {
   let listener: (m: Record<string, unknown>) => void = () => {};
   const channel: PageChannel = {
     send: () => {},
@@ -29,7 +29,7 @@ function setup() {
     channel,
     store: { get: async () => undefined, put: async () => {} },
     newId: () => "page-1",
-    now: () => NOW,
+    now,
   });
   listener({ type: "presence", reachable: true, sharingOn: true, paused: false, ownerName: "Sam" });
   listener({ type: "cards", ownerName: "Sam", cards: [], somethingElse: true });
@@ -59,6 +59,7 @@ async function openNotDone(root: HTMLElement) {
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 describe("a not-done card in the desktop app shows its last finished piece", () => {
@@ -69,7 +70,8 @@ describe("a not-done card in the desktop app shows its last finished piece", () 
     await openNotDone(root);
     const hands = root.querySelector(".hands")!;
     const kids = Array.from(hands.children).map((e) => e.getAttribute("class"));
-    expect(kids.indexOf("hands-slip")).toBeLessThan(kids.indexOf("hands-last-piece"));
+    expect(kids.indexOf("hands-slip")).toBeLessThan(kids.indexOf("hands-actions"));
+    expect(kids.indexOf("hands-actions")).toBeLessThan(kids.indexOf("hands-last-piece"));
     expect(root.querySelector(".hands-slip-text")?.textContent).toBe("Sam's agent couldn't finish this card.");
     const last = root.querySelector(".hands-last-piece") as HTMLElement;
     expect(last.hidden).toBe(false);
@@ -91,6 +93,40 @@ describe("a not-done card in the desktop app shows its last finished piece", () 
     expect(last.hidden).toBe(true);
     expect(last.textContent).toBe("");
     expect(last.querySelector(".back-of-card")).toBeNull();
+    page.stop();
+  });
+
+  it("keeps the actions above the last piece, and scrolling to the slip and actions never reaches the old piece", async () => {
+    const scrolled: Element[] = [];
+    const realScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this);
+    };
+    const { root, page, emit } = setup();
+    try {
+      emit({ type: "tasks", tasks: [task([v1, v2])] });
+      await settle();
+      await openNotDone(root);
+      expect(scrolled).toEqual([root.querySelector(".hands-slip"), root.querySelector(".hands-actions")]);
+      expect(scrolled).not.toContain(root.querySelector(".hands-last-piece"));
+    } finally {
+      HTMLElement.prototype.scrollIntoView = realScroll;
+      page.stop();
+    }
+  });
+
+  it("ticks the relative time each minute while the card is open", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let clock = NOW;
+    const { root, page, emit } = setup({ now: () => clock });
+    emit({ type: "tasks", tasks: [task([v1, v2])] });
+    await vi.advanceTimersByTimeAsync(0);
+    (root.querySelector("button.mine-row-button") as HTMLElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector(".hands-last-piece-line")?.textContent).toBe("Your last finished piece · 2 hours ago");
+    clock += HOUR;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(root.querySelector(".hands-last-piece-line")?.textContent).toBe("Your last finished piece · 3 hours ago");
     page.stop();
   });
 });

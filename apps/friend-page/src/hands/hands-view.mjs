@@ -75,6 +75,8 @@ export function mountHands(container, {
   // `agreedBefore`, the terms date kept before that pass, which a refusal puts back.
   waiting = null,
   copy = (text) => (globalThis.navigator?.clipboard ? globalThis.navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))),
+  // The clock for the last finished piece's relative time ("2 hours ago"): default Date.now; both the page and the app
+  // pass their own (`shell.mjs`, `friendPage.ts`).
   now = Date.now,
 } = {}) {
   const doc = container.ownerDocument;
@@ -136,10 +138,12 @@ export function mountHands(container, {
   // The line under the card.
   const line = el('p', 'hands-line');
   const slipEl = el('div', 'hands-slip');
-  // A not-done card that has finished versions: under its slip, the last finished piece as it came back.
-  const lastPieceEl = el('div', 'hands-last-piece');
-  lastPieceEl.hidden = true;
   const actions = el('div', 'hands-actions');
+  // A not-done card that has finished versions: under its slip and way forward, the last finished piece as it came
+  // back. It comes after the actions row so bringing the slip and its buttons into view never scrolls past them to
+  // the bottom of the old piece.
+  const lastPieceEl = el('section', 'hands-last-piece');
+  lastPieceEl.hidden = true;
   // What a screen reader says when the moment changes: the words on screen, in one polite live region that is always
   // there (C41, announce.mjs).
   const said = createAnnouncer(doc);
@@ -153,7 +157,7 @@ export function mountHands(container, {
   root.addEventListener('pointerup', () => { byPointer = true; }, true);
   root.addEventListener('click', (e) => { byPointer = (e?.detail ?? 0) > 0; }, true);
   root.addEventListener('keydown', () => { byPointer = false; }, true);
-  root.append(back, heading, took, extra, passArea, tableEl, line, slipEl, lastPieceEl, actions, said.element);
+  root.append(back, heading, took, extra, passArea, tableEl, line, slipEl, actions, lastPieceEl, said.element);
   container.replaceChildren(root);
 
   let stage = null;
@@ -164,6 +168,7 @@ export function mountHands(container, {
   let pieceFor = null;
   let lastPieceView = null;
   let lastPieceFor = null;
+  let lastPieceTimer = null;
   let extraGlove = null;
 
   const termsKind = () => termsLineKind(agreedDate);
@@ -302,7 +307,9 @@ export function mountHands(container, {
     pieceFor = null;
     lastPieceView = null;
     lastPieceFor = null;
+    clearLastPieceTimer();
     lastPieceEl.replaceChildren();
+    lastPieceEl.removeAttribute('aria-labelledby');
     lastPieceEl.hidden = true;
   }
 
@@ -339,34 +346,82 @@ export function mountHands(container, {
     }
   }
 
-  // On a not-done card with versions, the slip stays, and under it the last finished piece as it came back: the
-  // latest version, with the same version line, piece, file line, Save and "Ask for a change" as a done card. Its
-  // time is the row's kind of time, from when that version ended. With no finished version there is no section.
+  // The last finished piece is for the "Back with you: not done" moment only (never "Still with you", nor a front-side-up
+  // in-hand moment), and only when the task has a finished version.
+  function lastFinishedTask() {
+    return m?.kind === MOMENT.BACK_NOT_DONE && current && Array.isArray(current.versions) && current.versions.length > 0 ? current : null;
+  }
+
+  // The version the piece view is showing: the latest, unless the friend stepped back. Its own end time gives the line
+  // its row time, not the failed change's time.
+  function shownFinishedVersion(t) {
+    const versions = Array.isArray(t?.versions) ? t.versions : [];
+    if (versions.length === 0) return null;
+    const draft = pieceDrafts.get(t);
+    const i = draft.shown === null || draft.shown > versions.length - 1 ? versions.length - 1 : draft.shown;
+    return versions[i] ?? null;
+  }
+
+  function lastPieceLineText(t) {
+    const v = shownFinishedVersion(t);
+    const at = typeof v?.endedAt === 'string' && v.endedAt.trim() !== '' ? v.endedAt : null;
+    const clock = typeof now === 'function' ? now() : now;
+    const ago = at ? agoText(at, clock) : null;
+    const label = handsWords(name).lastFinishedPiece;
+    return ago ? `${label} · ${ago}` : label;
+  }
+
+  function updateLastPieceLine() {
+    const t = lastFinishedTask();
+    if (!t) return;
+    const line = lastPieceEl.querySelector('.hands-last-piece-line');
+    const text = lastPieceLineText(t);
+    if (line && line.textContent !== text) line.textContent = text;
+  }
+
+  function clearLastPieceTimer() {
+    if (lastPieceTimer === null) return;
+    clearTimeout(lastPieceTimer);
+    lastPieceTimer = null;
+  }
+
+  // The relative time on the last piece ("2 hours ago") is kept current while the card is open.
+  function scheduleLastPieceTimer() {
+    if (lastPieceTimer !== null) return;
+    lastPieceTimer = setTimeout(() => {
+      lastPieceTimer = null;
+      if (lastPieceEl.hidden || !lastFinishedTask()) return;
+      updateLastPieceLine();
+      scheduleLastPieceTimer();
+    }, 60_000);
+    lastPieceTimer?.unref?.();
+  }
+
   function drawLastPiece() {
-    const t = current?.state === 'not_done' && Array.isArray(current.versions) && current.versions.length > 0 ? current : null;
+    const t = lastFinishedTask();
     if (!t) {
       if (lastPieceView) {
         lastPieceEl.replaceChildren();
+        lastPieceEl.removeAttribute('aria-labelledby');
         lastPieceView = null;
         lastPieceFor = null;
       }
       lastPieceEl.hidden = true;
+      clearLastPieceTimer();
       return;
     }
-    const last = t.versions[t.versions.length - 1];
-    const at = typeof last?.endedAt === 'string' && last.endedAt !== '' ? last.endedAt : t.since;
-    const clock = typeof now === 'function' ? now() : now;
-    const ago = agoText(at, clock);
-    const label = handsWords(name).lastFinishedPiece;
-    const lineText = ago ? `${label} · ${ago}` : label;
+    const lineText = lastPieceLineText(t);
     lastPieceEl.hidden = false;
     if (lastPieceView && lastPieceFor === t.id) {
       const line = lastPieceEl.querySelector('.hands-last-piece-line');
       if (line && line.textContent !== lineText) line.textContent = lineText;
       lastPieceView.redraw(t);
+      scheduleLastPieceTimer();
       return;
     }
-    const line = el('p', 'hands-last-piece-line', lineText);
+    const line = el('h3', 'hands-last-piece-line', lineText);
+    line.id = `hands-last-piece-${++ids}`;
+    lastPieceEl.setAttribute('aria-labelledby', line.id);
     const body = el('div', 'hands-last-piece-body');
     lastPieceEl.replaceChildren(line, body);
     const first = tellForgets && forgetsFor === null;
@@ -377,6 +432,7 @@ export function mountHands(container, {
       onSave,
       onOpenFile: (n) => send({ type: 'open_file', id: t.id, version: n }),
       forgetsLine,
+      onTook: updateLastPieceLine, // the line carries the shown version's end time, and it is updated on stepping
       onPassBack: (msg) => send(msg),
     });
     lastPieceFor = t.id;
@@ -384,6 +440,7 @@ export function mountHands(container, {
       forgetsFor = t.id;
       onForgetsTold?.();
     }
+    scheduleLastPieceTimer();
   }
 
   // The slip is drawn again only when what it says changes, so the answer box keeps its words, caret and focus while
@@ -667,6 +724,7 @@ export function mountHands(container, {
     },
     destroy() {
       clearTimeout(noAnswerTimer);
+      clearLastPieceTimer();
       // A file chosen and not passed: the core forgets it (the card's draft goes with the table).
       const h = cardView ? removeFile(cardView.draft) : null;
       if (h) send({ type: 'drop_file', file: h });

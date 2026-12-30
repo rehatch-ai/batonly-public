@@ -70,9 +70,9 @@ export function createStandIn(opts = {}) {
     emitTask(t);
   }
 
-  function finish(t, state, fields) {
+  function finish(t, state, fields, at = o.now()) {
     clearTimer(t.id);
-    t.endedAt = o.now();
+    t.endedAt = at;
     setState(t, state, fields);
   }
 
@@ -105,9 +105,10 @@ export function createStandIn(opts = {}) {
   function deliver(t) {
     const card = cardById(t.cardId);
     const n = t.versions.length + 1;
-    t.versions.push(makePiece({ kind: s.pieceKind, card, version: n, note: t.lastNote }));
+    const at = o.now();
+    t.versions.push({ ...makePiece({ kind: s.pieceKind, card, version: n, note: t.lastNote }), endedAt: at });
     t.deliverNext = false;
-    finish(t, STATE.DONE);
+    finish(t, STATE.DONE, {}, at);
     return true;
   }
 
@@ -182,7 +183,9 @@ export function createStandIn(opts = {}) {
   }
 
   function askChange(t, msg) {
-    if (t.state !== STATE.DONE) return emit(M.error(msg.id, ERROR_CODE.BAD_STATE));
+    if (t.state !== STATE.DONE && !(t.state === STATE.NOT_DONE && t.versions.length > 0)) {
+      return emit(M.error(msg.id, ERROR_CODE.BAD_STATE));
+    }
     t.lastNote = msg.note;
     t.deliverNext = true; // the next step delivers the next version, with no question
     t.endedAt = null;

@@ -69,13 +69,16 @@ button too.
 
 ## The last finished piece under a not-done slip
 
-When a card comes back `not_done` and it has a finished version (`versions` non-empty), the table keeps the slip and
-shows, under it, the last finished piece as it came back: the same back of a card as a done piece, with its version
-line, piece, file line and its `Save` and `Ask for a change` controls. One grey line above the piece reads
-"Your last finished piece", followed by " · " and its time in the same form as the "Your cards" rows ("2 hours ago"),
-from that version's end time (`endedAt`). With no finished version, the slip stands alone and there is no such
-section. The piece is kept in the same draft by the task's ID, so stepping versions, a change note and an opened file
-carry over when the card becomes `done`.
+When a card is in the "Back with you: not done" moment (`MOMENT.BACK_NOT_DONE`) and it has a finished version
+(`versions` non-empty), the table keeps the slip and its way forward, then shows the last finished piece as it came
+back: the same back of a card as a done piece, with its version line, piece, file line and its `Save` and
+`Ask for a change` controls. The section is a labelled region with a heading above the piece: "Your last finished
+piece", followed by " · " and that version's time in the same form as the "Your cards" rows ("2 hours ago"), from its
+end time (`endedAt`). No time is shown when `endedAt` is absent; the label is also spoken after the slip
+(`announce.mjs`). The time is updated each minute while the table is open, and stepping versions updates it to the
+shown version's end time. With no finished version, the slip stands alone and there is no such section. The piece is
+kept in the same draft by the task's ID, so stepping versions, a change note and an opened file carry over when the
+card becomes `done`.
 
 ## The line at the Pass button (Sam, 15 Dec, item 606)
 
@@ -106,9 +109,10 @@ send Safari's own string). A new name while the piece shows keeps the line, with
 
 ## For C67
 
-- `mountHands(container, {card, task, ownerName, paused, agreed, store, send, newId, onBack, onSave})`
+- `mountHands(container, {card, task, ownerName, paused, agreed, store, send, newId, onBack, onSave, now})`
   (and `onStartAnother`, `canStartAnother()` and `composer`, for "Start another card": `shell.mjs` and the app's
-  `friendPage.ts` pass them; `refresh()` of the handle draws the buttons again when another card ends)
+  `friendPage.ts` pass them; `refresh()` of the handle draws the buttons again when another card ends; `now` is the
+  clock for the last piece's relative time, default `Date.now`)
   (and, in the owner's app only, `noAnswerAfterMs`: a pass with no answer in that long goes back into the friend's
   hand with the `notAnswered` slip and "Pass it again", which sends the same pass message again; and `waiting`: what
   `waiting()` of the card's last table gave as it closed, `{msg, noAnswer, agreedBefore}`, so the card opens waiting or

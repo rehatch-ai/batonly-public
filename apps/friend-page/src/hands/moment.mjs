@@ -121,7 +121,12 @@ function causeSlip(code, w) {
  *   friend's hand with the slip and "Pass it again".
  */
 export function moment(task, ctx = {}) {
-  const m = momentOf(task, ctx);
+  let m = momentOf(task, ctx);
+  // The "Back with you: not done" moment with a finished version shows the last finished piece under its slip; the
+  // label is also what the announcer adds after the slip (announce.mjs).
+  if (m.kind === MOMENT.BACK_NOT_DONE && Array.isArray(task?.versions) && task.versions.length > 0) {
+    m = { ...m, lastFinishedPiece: handsWords(ctx.ownerName).lastFinishedPiece };
+  }
   // "Start another card" (Dee, 21 Dec): on every card that has ended (done, declined, not finished), never while a card
   // waits (the engine's `waiting` and the "Still with you" of a limit that holds are not ended).
   // A declined pass the owner's computer refused is the same ended card, with no task ("<owner> declined.").
