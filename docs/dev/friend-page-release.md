@@ -1,5 +1,7 @@
 # The friend's page: releasing it at pair.example, rolling back, and the checks
 
+**Note:** the friend page workflows named below (`friend-...yml`) are not in this repository.
+
 C42 (#1443). The page itself, its build and its test address are in
 [friend-page.md](friend-page.md); the decision behind the two addresses is
 [N7](phase2d-note-part1.md#n7-trust-in-the-web-pages-code).

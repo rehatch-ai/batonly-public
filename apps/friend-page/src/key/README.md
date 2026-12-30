@@ -154,8 +154,7 @@ too, so a reload finishes the wipe.
 **If step 1 did not go through** (offline, or the relay slow), the owner's
 computer is not told. Its list keeps a device that will never come back, until
 the 90 days without a card or the relay's clean-up of N12 end it. C49 (the
-owner's list) and C11 (the relay's clean-up) account for that case. Bob's
-decision, 14 Dec: the friend asked to forget, and once the keys are gone the
+owner's list) and C11 (the relay's clean-up) account for that case. Decided 14 Dec: the friend asked to forget, and once the keys are gone the
 access cannot be used.
 
 ## The browser's own keeping
