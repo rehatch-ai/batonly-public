@@ -157,7 +157,7 @@ fn each_window_grants_exactly_its_commands() {
             .collect();
         let mut want: BTreeSet<String> = APP_COMMANDS
             .iter()
-            .filter(|c| only_window(c).unwrap_or(Window::Main) == w)
+            .filter(|c| allowed_in(c, w))
             .map(|c| permission(c))
             .collect();
         if w == Window::Main {
@@ -267,7 +267,7 @@ fn tauri_refuses_each_window_what_its_file_does_not_grant() {
             .build()
             .unwrap();
         for command in APP_COMMANDS {
-            let allowed = only_window(command).unwrap_or(Window::Main) == w;
+            let allowed = allowed_in(command, w);
             let got = call(&view, command);
             assert_eq!(
                 got.is_ok(),
@@ -321,6 +321,20 @@ fn the_label_check_passes_only_its_window() {
         .build()
         .unwrap();
     assert!(require(other.as_ref(), Window::Sharing).is_err());
+}
+
+/// `copy_text` is for `main` and `sharing` only (both have copy controls);
+/// `decide` is refused by the same label check even if a capability is wrong.
+#[test]
+fn copy_text_is_only_for_main_and_sharing() {
+    let app = tauri::test::mock_app();
+    for w in Window::ALL {
+        let view = WebviewWindowBuilder::new(&app, w.label(), WebviewUrl::default())
+            .build()
+            .unwrap();
+        let got = require_one_of(view.as_ref(), &[Window::Main, Window::Sharing]);
+        assert_eq!(got.is_ok(), w != Window::Decide, "{}", w.label());
+    }
 }
 
 /// `open` makes one window per label, on its own page, and focuses the
@@ -412,6 +426,7 @@ fn app_with_window_only_handlers() -> tauri::App<MockRuntime> {
             crate::offer::offer_card_sentence,
             crate::offer::invite::offer_invite_facts,
             crate::offer::invite::offer_invite_copy,
+            crate::offer::invite::offer_invite_stop,
             crate::offer::invite::sharing_see_why,
             crate::turn_on::sharing_show_check,
             crate::web_search::web_search_state,
@@ -435,7 +450,7 @@ fn args() -> Value {
     // `page` is a page of Tavily's (C63) and none of the AI key box's two,
     // so `sharing_open_page` in its own window gets `unknown_page` and no
     // browser opens.
-    serde_json::json!({"yes": true, "saved": false, "on": true, "args": {"key": "not-a-real-key"}, "page": "sign_up", "change": {"what": "something_else", "on": false}, "name": "Sam", "own": false, "skill": "recipes", "sentence": []})
+    serde_json::json!({"yes": true, "saved": false, "on": true, "args": {"key": "not-a-real-key"}, "page": "sign_up", "change": {"what": "something_else", "on": false}, "name": "Sam", "own": false, "skill": "recipes", "sentence": [], "link": "https://batonly.ai/pair#x"})
 }
 
 /// Got past both checks: neither Tauri's nor the label check refused it.
@@ -539,13 +554,17 @@ fn nothing_a_friend_wrote_reaches_the_sharing_window() {
     // params from the owner's own config). C44 part 2: "Copy invite link"'s
     // facts (the program, booleans, a state code, and a holder by the name
     // the owner typed and the kind from its closed list, never the device's
-    // own name), the link made here (`{link}`), and nothing for "See why".
+    // own name), the link made here (`{link}`), nothing for stopping it
+    // (it takes the link and answers success or failure), and nothing for
+    // "See why".
     // C44 part 2b: `{shares, other}`, two program names from a closed list,
     // or null. Item 895: nothing for "Show these settings". C106:
     // `{code}` or null from `start_error.rs`: a code from its closed list
     // (and, for two of them, setting names and the owner's own agent ID
     // checked to a closed alphabet), never a line of the connector's log.
+    // `copy_text` (macOS clipboard write): takes text and returns nothing.
     const READ_FOR_FRIEND_TEXT: &[&str] = &[
+        "copy_text",
         "share_key_save",
         "sharing_key_done",
         "sharing_view",
@@ -561,6 +580,7 @@ fn nothing_a_friend_wrote_reaches_the_sharing_window() {
         "offer_card_sentence",
         "offer_invite_facts",
         "offer_invite_copy",
+        "offer_invite_stop",
         "sharing_see_why",
         "sharing_show_check",
         "web_search_state",
@@ -568,10 +588,10 @@ fn nothing_a_friend_wrote_reaches_the_sharing_window() {
         "web_search_remove",
         "web_search_open_page",
     ];
-    let granted: BTreeSet<&str> = WINDOW_ONLY
+    let granted: BTreeSet<&str> = APP_COMMANDS
         .iter()
-        .filter(|(_, w)| *w == Window::Sharing)
-        .map(|(c, _)| *c)
+        .copied()
+        .filter(|c| allowed_in(c, Window::Sharing))
         .collect();
     assert_eq!(granted, READ_FOR_FRIEND_TEXT.iter().copied().collect());
     let cap = capability(Window::Sharing);

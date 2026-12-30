@@ -21,11 +21,13 @@
     "allow-offer-card-sentence",
     "allow-offer-invite-facts",
     "allow-offer-invite-copy",
+    "allow-offer-invite-stop",
     "allow-sharing-see-why",
     "allow-sharing-show-check",
     "allow-web-search-state",
     "allow-web-search-add",
     "allow-web-search-remove",
-    "allow-web-search-open-page"
+    "allow-web-search-open-page",
+    "allow-copy-text"
   ]
 }

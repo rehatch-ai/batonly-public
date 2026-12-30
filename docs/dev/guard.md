@@ -9,16 +9,17 @@ The guard moves from a question to the window that is allowed to make the call. 
 | Window | Shows | May call | Built |
 | --- | --- | --- | --- |
 | `main` | Friends' cards and text, notices | The app's commands, except those `WINDOW_ONLY` gives another window. It never widens what friends get once the widening operations are built | Yes (today's window) |
-| `sharing` | "What should your agent offer?", Settings, the key boxes. Never a friend's text | Only its `WINDOW_ONLY` commands: see [`sharing` in detail](#sharing-in-detail), below the table | Yes (C47 part C): see [`sharing` in detail](#sharing-in-detail), below the table |
+| `sharing` | "What should your agent offer?", Settings, the key boxes. Never a friend's text | Only its `WINDOW_ONLY` commands, plus the shared clipboard write `copy_text` (also `main`'s; not `decide`'s): see [`sharing` in detail](#sharing-in-detail), below the table | Yes (C47 part C): see [`sharing` in detail](#sharing-in-detail), below the table |
 | `decide` | One card, as plain text ([N10 § 2.7](phase2d-note-part2.md#27-the-decision-box-in-dees-words)) | Only `decide_card` (read the card), `decide_open_card` (decide it) and `decide_close`, none with a card argument | Yes (C47 part B): `src/card_box.rs`, `src/components/DecideBox.svelte`, page `decide.html` |
 
 ### `sharing` in detail
 
-May call: its `WINDOW_ONLY` commands, one per line in byte order, each with the card that added it. A test checks the list against `WINDOW_ONLY` and its order (`python3 -I scripts/docs/sort_rows.py` sorts it).
+May call: its `WINDOW_ONLY` commands, one per line in byte order, each with the card that added it. It also shares `copy_text` with `main` (`MAIN_AND_SHARING` in `src/windows.rs`): the macOS clipboard write takes text only from our own windows, returns success or failure, reads nothing and logs or keeps nothing; `decide` may not call it. A test checks the list against `WINDOW_ONLY` and its order (`python3 -I scripts/docs/sort_rows.py` sorts it).
 
 - `offer_card_sentence` (C45)
 - `offer_invite_copy` (C44 part 2)
 - `offer_invite_facts` (C44 part 2)
+- `offer_invite_stop` (C44 part 2)
 - `offer_name_set` (C44)
 - `offer_switch` (C44)
 - `offer_view` (C44)
