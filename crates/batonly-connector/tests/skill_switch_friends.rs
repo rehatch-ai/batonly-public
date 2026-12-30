@@ -255,8 +255,14 @@ fn old_grant_spec() -> GrantSpec {
 }
 
 fn new_grant_spec() -> GrantSpec {
+    // Real admission names every switched-on card auto; both OLD and NEW
+    // are switched on and loaded on a shared agent, so both are named.
     GrantSpec {
-        skills: [(NEW.to_owned(), SkillPolicy::Auto)].into(),
+        skills: [
+            (OLD.to_owned(), SkillPolicy::Auto),
+            (NEW.to_owned(), SkillPolicy::Auto),
+        ]
+        .into(),
         default_skill_policy: SkillPolicy::Never,
         plain_chat: Some(SkillPolicy::Auto),
         unnamed_skills: UnnamedSkills::Unlisted,
@@ -1293,7 +1299,9 @@ async fn start_hermes_run(
         })
     }));
     let mut o = DaemonOptions::new(b_dir.to_path_buf(), agents(), front);
-    o.tick = NO_WATCH_TICK;
+    // Small enough to retry a task that raced the copy gateway's first
+    // start; the 30 s owner-skills watch guard keeps the watch quiet.
+    o.tick = Duration::from_millis(100);
     o.orchestrator.ready_poll = Duration::from_millis(10);
     o.relay_url = Some(relay.url());
     o.mode1_proxy = Some((
