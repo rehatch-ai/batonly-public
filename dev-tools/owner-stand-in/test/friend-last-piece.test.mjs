@@ -18,7 +18,7 @@ test('versions carry endedAt, and ask_change after a failed change starts the ne
   standIn.send({ type: 'pass_card', id: 't1', cardId: 'trip-plan', gaps: { length: 'weekend', place: 'the coast', people: 'two people' } });
   standIn.control.advance('t1');
   assert.equal(tasks.get('t1').state, 'done');
-  assert.equal(tasks.get('t1').versions[0].endedAt, 1_000);
+  assert.equal(tasks.get('t1').versions[0].endedAt, new Date(1_000).toISOString());
 
   standIn.send({ type: 'ask_change', id: 't1', note: 'shorter' });
   clock = 2_000;
@@ -33,5 +33,5 @@ test('versions carry endedAt, and ask_change after a failed change starts the ne
   standIn.control.advance('t1');
   assert.equal(tasks.get('t1').state, 'done');
   assert.equal(tasks.get('t1').versions.length, 2);
-  assert.equal(tasks.get('t1').versions[1].endedAt, 3_000);
+  assert.equal(tasks.get('t1').versions[1].endedAt, new Date(3_000).toISOString());
 });

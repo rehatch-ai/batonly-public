@@ -34,7 +34,7 @@ function setup(task, opts = {}) {
   return { container, h, sent, saved, q };
 }
 
-test('not done with a finished piece: the slip is at the top, then "Your last finished piece" with its row time, then the latest piece and controls', () => {
+test('not done with a finished piece: the slip and actions come before "Your last finished piece" with its row time, then the latest piece and controls', () => {
   const s = setup(notDone([v1, v2]));
   const hands = s.q('.hands');
   const kids = hands.kids.map((k) => k.getAttribute('class'));
@@ -227,4 +227,29 @@ test('the last piece is a labelled region with a heading, and the label is annou
   const live = setup({ id: 'p1', cardId: 'trip-plan', hand: 'agent', state: 'working', versions: [v1] });
   live.h.receive({ type: 'task', task: notDone([v1, v2]) });
   assert.equal(live.q('.hands-said').textContent, "Back with you: not done. Sam's agent couldn't finish this card. Your last finished piece.");
+});
+
+test('the minute timer is cleared when the table is destroyed and when the last piece hides', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const realClear = globalThis.clearTimeout;
+  const cleared = [];
+  globalThis.clearTimeout = (id) => {
+    if (id !== null && id !== undefined) cleared.push(id);
+    return realClear(id);
+  };
+  try {
+    const destroyed = setup(notDone([v1, v2]));
+    destroyed.h.destroy();
+    assert.equal(cleared.length, 1, 'destroy clears the last-piece timer');
+
+    const hidden = setup(notDone([v1, v2]));
+    hidden.h.update({ ...notDone([v1, v2]), state: 'working', hand: 'agent', cause: null, question: null });
+    assert.equal(hidden.q('.hands-last-piece').hidden, true);
+    assert.equal(cleared.length, 2, 'hiding the last piece clears its timer');
+    mock.timers.tick(120_000);
+    assert.equal(cleared.length, 2, 'no timer kept ticking after it was cleared');
+  } finally {
+    globalThis.clearTimeout = realClear;
+    mock.timers.reset();
+  }
 });

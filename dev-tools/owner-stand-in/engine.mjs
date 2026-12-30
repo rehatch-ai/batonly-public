@@ -106,7 +106,10 @@ export function createStandIn(opts = {}) {
     const card = cardById(t.cardId);
     const n = t.versions.length + 1;
     const at = o.now();
-    t.versions.push({ ...makePiece({ kind: s.pieceKind, card, version: n, note: t.lastNote }), endedAt: at });
+    t.versions.push({
+      ...makePiece({ kind: s.pieceKind, card, version: n, note: t.lastNote }),
+      endedAt: new Date(at).toISOString(),
+    });
     t.deliverNext = false;
     finish(t, STATE.DONE, {}, at);
     return true;
