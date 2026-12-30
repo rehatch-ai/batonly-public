@@ -12,7 +12,8 @@ prints only the one-line token on standard output.  It reads no environment
 override, no key path, permission map, App id or installation id from argv or
 other config, and it never prints, writes or logs the key, JWT or token.
 
-Fixed key paths (root:root folder 0700, root:root files 0600; no symlinks):
+Fixed key paths (root:root folder 0700; app-id root:root 0600 or 0644;
+private-key.pem root:root 0600; no symlinks):
 
     /etc/batonly/github-apps/batonly-builder/app-id
     /etc/batonly/github-apps/batonly-builder/private-key.pem
@@ -74,6 +75,7 @@ EXPECTED_APP_ID = None  # fill with the App's numeric id as text; None refuses
 GITHUB_API = "https://api.github.com"
 API_URL = GITHUB_API
 LOOPBACK_API = re.compile(r"^http://(?:127\.0\.0\.1|localhost)(?::[0-9]{2,5})?$")
+ALLOW_LOOPBACK = False  # tests switch this on for the loopback stand-in only
 TOKEN_LIFETIME = 3600
 EXPIRY_SKEW = 30
 HTTP_TIMEOUT = 30
@@ -100,9 +102,11 @@ def check_api_url(url):
     if not isinstance(url, str):
         raise TokenError("api url is not text")
     clean = url.rstrip("/")
-    if clean != GITHUB_API and not LOOPBACK_API.match(clean):
-        raise TokenError("api url must be https://api.github.com (or a loopback stand-in for tests)")
-    return clean
+    if clean == GITHUB_API:
+        return clean
+    if ALLOW_LOOPBACK and LOOPBACK_API.match(clean):
+        return clean
+    raise TokenError("api url must be https://api.github.com")
 
 
 def permissions_for(repo):
@@ -242,7 +246,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _TLS = ssl.create_default_context()
-_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_TLS))
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                      urllib.request.HTTPSHandler(context=_TLS))
 
 
 def _api(api_url, method, path, bearer, body=None):

@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
@@ -81,7 +82,8 @@ class Api(BaseHTTPRequestHandler):
         claims = json.loads(b64d(body))
         assert claims["iss"] == APP_ID, claims
         assert 0 < claims["exp"] - claims["iat"] <= 600, claims
-        assert claims["exp"] <= int(time.time()) + 541, claims
+        assert claims["iat"] <= int(time.time()) - 59, claims
+        assert claims["exp"] <= int(time.time()) + 540, claims
         with tempfile.TemporaryDirectory() as folder:
             signature = Path(folder) / "sig"
             message = Path(folder) / "msg"
@@ -189,10 +191,12 @@ class AppToken(unittest.TestCase):
         self.orig_expected = app_token.EXPECTED_APP_ID
         self.orig_api = app_token.API_URL
         self.orig_root = app_token._require_root
+        self.orig_loopback = app_token.ALLOW_LOOPBACK
         self.addCleanup(setattr, app_token, "KEY_DIR", self.orig_key_dir)
         self.addCleanup(setattr, app_token, "EXPECTED_APP_ID", self.orig_expected)
         self.addCleanup(setattr, app_token, "API_URL", self.orig_api)
         self.addCleanup(setattr, app_token, "_require_root", self.orig_root)
+        self.addCleanup(setattr, app_token, "ALLOW_LOOPBACK", self.orig_loopback)
         self.keys = tempfile.TemporaryDirectory()
         self.addCleanup(self.keys.cleanup)
         self.key_dir = Path(self.keys.name) / "batonly-builder"
@@ -203,6 +207,7 @@ class AppToken(unittest.TestCase):
         app_token.EXPECTED_APP_ID = APP_ID
         app_token.API_URL = self.url
         app_token._require_root = lambda: None
+        app_token.ALLOW_LOOPBACK = True
 
     def write_key(self, text, mode=0o600):
         path = self.key_dir / "private-key.pem"
@@ -452,6 +457,16 @@ class AppToken(unittest.TestCase):
         self.assertNotIn("PRIVATE KEY", str(caught.exception))
         Api.fail = None
 
+    def test_proxy_environment_is_ignored_and_loopback_needs_the_test_hook(self):
+        proxy_handlers = [h for h in app_token._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertFalse([h for h in proxy_handlers if getattr(h, "proxies", {})])
+        app_token.ALLOW_LOOPBACK = False
+        with self.assertRaises(app_token.TokenError):
+            app_token.check_api_url(self.url)
+        self.assertEqual(app_token.check_api_url(app_token.GITHUB_API), app_token.GITHUB_API)
+        app_token.ALLOW_LOOPBACK = True
+        self.assertEqual(app_token.check_api_url(self.url), self.url)
+
     def test_the_plan_constants_paths_and_way_back_are_fixed(self):
         self.assertEqual(app_token.APP["name"], "Batonly Builder")
         self.assertEqual(app_token.APP["slug"], "batonly-builder")
@@ -466,6 +481,8 @@ class AppToken(unittest.TestCase):
             self.assertNotIn(absent, src, absent)
         self.assertIn("/installation/token", src)
         self.assertIn("/etc/batonly/github-apps/batonly-builder/private-key.pem", src)
+        self.assertIn("ProxyHandler({})", src)
+        self.assertIn("app-id root:root 0600 or 0644", src)
         self.assertEqual(app_token.REVOKE_TOKEN_PATH, "/installation/token")
         self.assertEqual(app_token.key_delete_paths(),
                          (str(self.key_dir / "app-id"), str(self.key_dir / "private-key.pem")))

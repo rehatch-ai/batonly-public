@@ -29,8 +29,8 @@ MAX_COMMENTS_PER_HOUR = 20
 FIXED_REPOSITORY = "rehatch-ai/batonly-public"
 FIXED_API_HOST = "github.com"
 ALLOWED_LABELS = frozenset({"bug", "needs info", "windows", "macos", "linux"})
-OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai", "sammyhuang"})
-OWN_LOGINS |= frozenset({"batonly-builder"})  # one GitHub App plan: Batonly Builder opens our pull requests
+OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai", "sammyhuang",
+                        "batonly-builder[bot]"})  # exact GitHub App bot login, suffix required
 SENTENCES = Path(__file__).with_name("intake-sentences.json")
 
 ISSUE_FIELDS = {
@@ -138,11 +138,25 @@ def normalize_login(value: str) -> str:
     return value[:-5] if value.endswith("[bot]") else value
 
 
-def login(comment: dict[str, Any]) -> str:
+def raw_login(comment: dict[str, Any]) -> str:
     user = comment.get("user") or comment.get("author")
     if not isinstance(user, dict) or not isinstance(user.get("login"), str):
         return ""
-    return normalize_login(user["login"])
+    return user["login"]
+
+
+def login(comment: dict[str, Any]) -> str:
+    return normalize_login(raw_login(comment))
+
+
+def is_own_login(value: str) -> bool:
+    """Exact GitHub App bot logins match only with their exact suffix and case; older
+    own accounts keep the normalised match they had before."""
+    if not isinstance(value, str) or not value:
+        return False
+    if value in OWN_LOGINS:
+        return True
+    return normalize_login(value) in OWN_LOGINS
 
 
 def comment_time(comment: dict[str, Any]) -> datetime | None:
@@ -178,7 +192,7 @@ def cap_state(comments: list[dict[str, Any]], now: datetime, item_number: int | 
     trustworthy = True
     for comment in comments:
         body = comment_body(comment)
-        if MARKER not in body or login(comment) not in OWN_LOGINS:
+        if MARKER not in body or not is_own_login(raw_login(comment)):
             continue
         associated = comment_item_number(comment)
         if item_number is None or associated is None or associated == item_number:
@@ -273,7 +287,7 @@ def plan_issue(event: dict[str, Any], comments: list[dict[str, Any]], now: datet
     author_login = ""
     if isinstance(author, dict) and isinstance(author.get("login"), str):
         author_login = author["login"]
-    if normalize_login(author_login) in OWN_LOGINS:
+    if is_own_login(author_login):
         return empty_result("issue", number, "own-account")
     if "pull_request" in issue:
         return empty_result("issue", number, "not-an-issue")
@@ -325,7 +339,7 @@ def plan_idea(event: dict[str, Any], comments: list[dict[str, Any]], now: dateti
     author_login = ""
     if isinstance(author, dict) and isinstance(author.get("login"), str):
         author_login = author["login"]
-    if normalize_login(author_login) in OWN_LOGINS:
+    if is_own_login(author_login):
         return empty_result("discussion", number, "own-account")
     category = discussion.get("category")
     if not isinstance(category, dict) or category.get("slug") != "ideas":
