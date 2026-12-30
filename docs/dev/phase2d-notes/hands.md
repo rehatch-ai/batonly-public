@@ -22,7 +22,7 @@ Builder's notes for #1437. The folder's own README is `apps/friend-page/src/hand
   to the agent with no words.
 - **Paused.** The list reads `presence.paused` and keeps it in `list-kept`, so a reload shows the line from the last
   result seen. A browser friend is paused only by the owner (C40 stays out of the beta).
-- **The terms date** is read only from `apps/friend-page/terms/release.json` (`date`), imported as JSON by
+- **The terms date** is read only from `apps/friend-page/terms/release.json` (`dates.terms`), imported as JSON by
   `src/hands/terms-agree.mjs`. The build bundles the whole small file once C67 imports the table.
   `release.json`'s open point "C36 and C53" is left: C53 (the same line in the app) is not built.
 - **Glove change.** `pass-view.mjs`'s `setHolder` now turns the card in place when the hand stays and the face

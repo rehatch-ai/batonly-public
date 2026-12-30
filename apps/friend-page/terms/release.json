@@ -1,8 +1,12 @@
 {
-  "about": "The release of the three pages built from this folder (C75, #1645): the friend's terms (friend-terms.md, /terms), the Beta Terms (beta-terms.md, /beta-terms) and the Privacy notice (privacy-notice.md, /privacy). The words are Dee's; only Sam approves them, and only his yes sets approved to true, with his name in approved_by. date is the one date of all three pages ('Last changed'): the day Sam approves. open_points lists what the texts promise and is not built yet; each point comes out only when it is built. While approved is not true, an open point is left here, or a sentence is open in a page, the release check fails: node apps/friend-page/scripts/check-terms.mjs --release.",
+  "about": "The release of the three pages built from this folder (C75, #1645): the friend's terms (friend-terms.md, /terms), the Beta Terms (beta-terms.md, /beta-terms) and the Privacy notice (privacy-notice.md, /privacy). The words are the approved text; only Sam approves them, and only his yes sets approved to true, with his name in approved_by. dates holds each page's 'Last changed' date: the day Sam approves that page's words. The Beta Terms date is the app's terms version; the friend's terms date is the one the friend's page keeps beside the cards; the Privacy notice has its own date and does not ask for terms acceptance. open_points lists what the texts promise and is not built yet; each point comes out only when it is built. While approved is not true, an open point is left here, or a sentence is open in a page, the release check fails: node apps/friend-page/scripts/check-terms.mjs --release.",
   "approved": true,
-  "approved_by": "Sam, 15 Dec, item 606; corrections: Sam, 15 Dec, item 670; OpenClaw stored copy and personal subscriptions: Sam, 15 Dec, item 741",
-  "date": "2026-12-15",
+  "approved_by": "Sam, 15 Dec, item 606; corrections: Sam, 15 Dec, item 670; OpenClaw stored copy and personal subscriptions: Sam, 15 Dec, item 741; privacy notice corrections: Sam, 30 Dec 2026",
+  "dates": {
+    "terms": "2026-12-15",
+    "beta-terms": "2026-12-15",
+    "privacy": "2026-12-30"
+  },
   "open_points": [
     "C36 (#1437) and C53 (#1454): the line at the Pass button and the notice when the terms change are on the friend's page.",
     "C76 (#1663): its facts are confirmed."

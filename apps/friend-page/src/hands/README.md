@@ -9,7 +9,7 @@ Built against the owner stand-in (C66); C67 (#1468) joins it to the real engine 
 | `strings.mjs` | Dee's words for the moments, the slips, the line at the Pass button and the slide's hint. None open |
 | `moment.mjs` | `moment(task, {ownerName, paused, pieceTitle})`: the moment as plain data. The holder is the engine's own `hand` |
 | `forgets.mjs` | `isSafari(navigator)` and the record `forgets-told`: the Safari line, once (C39) |
-| `terms-agree.mjs` | The terms' date (`TERMS_DATE`, from `apps/friend-page/terms/release.json`), the record `terms-agreed`, `termsLineKind` |
+| `terms-agree.mjs` | The terms' date (`TERMS_DATE`, from `dates.terms` of `apps/friend-page/terms/release.json`), the record `terms-agreed`, `termsLineKind` |
 | `hands-view.mjs` | `mountHands(container, {...})`: draws the table and the moment, sends what the friend does |
 | `announce.mjs` | What a screen reader is told when the moment changes: the words on screen, in one polite live region (C41) |
 
@@ -79,7 +79,7 @@ computer refuses (`error` with its `replyTo`) puts the date kept before it back 
 
 The date kept is the record `terms-agreed` (`{date}`) in the page's one store (`key/store.mjs`), next to `list-kept`;
 "Forget this browser" deletes the whole database, so it goes with the cards. The date compared with is read only from
-`terms/release.json` (the `date` the three terms pages show, C75).
+`terms/release.json` (`dates.terms`, the date the friend's terms page shows, C75).
 
 ## The Safari line (C39, #1440)
 

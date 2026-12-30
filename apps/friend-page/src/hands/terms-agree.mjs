@@ -6,10 +6,11 @@
 // A slide up counts the same as the button. Never on "Pass it back" after "Ask for a change", on the list of cards,
 // or on the owner's side: only the card's own Pass button (card-view.mjs) carries it.
 //
-// The terms' date is read from ONE place: the `date` of apps/friend-page/terms/release.json (C75), the date the three
-// terms pages show as "Last changed" (scripts/terms.mjs fills them from the same field). The page keeps the date of
-// the terms last agreed to in its store, next to the cards it keeps (`list-kept`); "Forget this browser" deletes the
-// whole store, so it goes with them (key/wipe.mjs).
+// The terms' date is read from ONE place: `dates.terms` of apps/friend-page/terms/release.json (C75), the date the
+// friend's terms page shows as "Last changed" (scripts/terms.mjs fills it from the same field). The Beta Terms and
+// the Privacy notice have their own dates; the Privacy notice date alone never asks for terms acceptance again. The
+// page keeps the date of the terms last agreed to in its store, next to the cards it keeps (`list-kept`); "Forget
+// this browser" deletes the whole store, so it goes with them (key/wipe.mjs).
 
 import release from '../../terms/release.json' with { type: 'json' };
 
@@ -17,8 +18,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The terms' date the page compares with, `YYYY-MM-DD`. */
 export const TERMS_DATE = (() => {
-  const d = release?.date;
-  if (typeof d !== 'string' || !DAY.test(d)) throw new Error('terms/release.json has no date');
+  const d = release?.dates?.terms;
+  if (typeof d !== 'string' || !DAY.test(d)) throw new Error('terms/release.json has no terms date');
   return d;
 })();
 
