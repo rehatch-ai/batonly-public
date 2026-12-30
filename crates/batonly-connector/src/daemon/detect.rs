@@ -331,9 +331,7 @@ async fn detect_part(probe: &Probe<'_>, look_openclaw: bool, look_hermes: bool) 
     // The lookup is not `Sync`: everything from it is read before a wait.
     let config = openclaw_config(probe.lookup);
     let allowed = opt_ins(probe.connector_config);
-    let openclaw = if !look_openclaw {
-        None
-    } else {
+    let openclaw = if look_openclaw {
         #[cfg(target_os = "macos")]
         {
             openclaw_searched(probe, config, allowed.openclaw).await
@@ -347,6 +345,8 @@ async fn detect_part(probe: &Probe<'_>, look_openclaw: bool, look_hermes: bool) 
                     ..found
                 })
         }
+    } else {
+        None
     };
     let mut hermes_found = Vec::new();
     if look_hermes {
