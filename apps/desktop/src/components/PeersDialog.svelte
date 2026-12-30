@@ -304,6 +304,18 @@
           <div class="row-end">
             <button onclick={() => run(p, api.dismissPeerNotice)} disabled={busy !== null || paused}>Dismiss</button>
           </div>
+        {:else if p.joined_by_link === true && p.safety_code_verified !== true}
+          <p class="muted" data-testid="joined-by-link">
+            Let in on an invite link. No safety words were compared.
+          </p>
+          {#if failed[p.device_id]}<p class="warn" role="alert">{failed[p.device_id]}</p>{/if}
+          {#if confirming === p.device_id}
+            {@render unpairing(p, paused)}
+          {:else}
+            <div class="row-end">
+              <button onclick={() => (confirming = p.device_id)} disabled={busy !== null || paused}>Remove…</button>
+            </div>
+          {/if}
         {:else}
           <p class="muted">
             Safety words <span class="words">{p.safety_code}</span>

@@ -204,6 +204,28 @@ describe("A. Devices dialog (PeersDialog)", () => {
     );
   });
 
+  it("a device joined by invite link whose words were never compared shows no words, no matched date and no re-check button", async () => {
+    const placeholder = "abandon abandon abandon abandon abandon abandon";
+    openPeers([
+      peer({
+        joined_by_link: true,
+        safety_code_verified: false,
+        safety_code: placeholder,
+        verified_at: "2026-10-01T10:00:00Z",
+      }),
+    ]);
+    await wait();
+    const row = clean(device().textContent);
+    expect(clean(testid("joined-by-link", device())?.textContent)).toBe(
+      "Let in on an invite link. No safety words were compared.",
+    );
+    expect(row).not.toContain("abandon");
+    expect(row).not.toContain("matched");
+    expect(row).not.toContain("Safety words ");
+    expect(testid("recheck", device())).toBeNull();
+    expect(exact("Remove…", device())).not.toBeNull();
+  });
+
   it("11: pins the shared-name warning", async () => {
     openPeers([peer({ device_id: "dev-a", name: "Sam" }), peer({ device_id: "dev-b", name: "Sam" })]);
     await wait();
