@@ -4864,6 +4864,43 @@ impl Shared {
                     a.id, grant.requester
                 ))
             })?;
+            // #44: a per-requester card lists only the skills that
+            // requester's copy carries (the `chat` ones); a skill switched
+            // on after the grant was issued is not on an old friend's card.
+            let carried = match self
+                .copies
+                .as_ref()
+                .map(|c| c.carried_names_for(grant, &a.id))
+            {
+                Some(Ok(v)) => v,
+                Some(Err(e)) => {
+                    batonly_core::elog!(
+                        "batonly-connector: the carried skills of {} for {} could not be read ({e}); its card lists no skill from the loaded set",
+                        a.id,
+                        grant.requester
+                    );
+                    Some(BTreeSet::new())
+                }
+                None => None,
+            };
+            let runs: Option<BTreeMap<String, Vec<String>>> =
+                self.skill_runs_in.as_ref().map(|m| {
+                    let base = m.get(&a.id).unwrap_or(&no_skills);
+                    match &carried {
+                        None => base.clone(),
+                        Some(names) => base
+                            .iter()
+                            .filter_map(|(k, w)| {
+                                let w: Vec<String> = w
+                                    .iter()
+                                    .filter(|x| x.as_str() != "chat" || names.contains(k))
+                                    .cloned()
+                                    .collect();
+                                (!w.is_empty()).then(|| (k.clone(), w))
+                            })
+                            .collect(),
+                    }
+                });
             let input = card::CardInput {
                 agent: a,
                 grant,
@@ -4873,10 +4910,7 @@ impl Shared {
                 runtime_kind: &self.runtime_kind,
                 capabilities: &self.capabilities,
                 files: self.files.as_ref(),
-                skill_runs_in: self
-                    .skill_runs_in
-                    .as_ref()
-                    .map(|m| m.get(&a.id).unwrap_or(&no_skills)),
+                skill_runs_in: runs.as_ref(),
                 own_device,
                 copy: copy.as_ref(),
                 mode3: self.mode3_sandboxes.get(&a.id),
@@ -9605,7 +9639,12 @@ async fn run_from_config_in(
     // anything loads, and each one switched on is listed for the cards.
     let owner_setup = owner_skills_at_start(&mut cfg, &cdir);
     // #427: the shared skills, read once for the runtime and the cards.
-    let shared_skills = config::load_all_shared_skills(&cfg, &cdir).map_err(|e| e.to_string())?;
+    // #44: on a shared agent a skill a live Mode 1/2 grant holds back
+    // (`never` or `ask`) is not loaded at all, so that friend's cards and
+    // plain chat keep working. The live grants passed are the active ones
+    // read above.
+    let shared_skills = config::load_all_shared_skills_for_start(&cfg, &cdir, &live, now)
+        .map_err(|e| e.to_string())?;
     let skill_runs_in = config::skill_runs_in(&cfg, &cdir, &shared_skills);
     for w in chat_skill_policy_warnings(&live, skill_runs_in.as_ref()) {
         batonly_core::elog!("batonly-connector: warning: {w}");
@@ -9655,6 +9694,8 @@ async fn run_from_config_in(
                 )
             })
             .collect();
+        setup.per_requester = cfg.per_requester_agents().into_iter().collect();
+        setup.multiple_requesters = cfg.sharing.multiple_requesters;
         setup
     });
     // Starter tasks are available only when the proxy holds B's starter
@@ -9734,6 +9775,8 @@ fn owner_skills_at_start(cfg: &mut ConnectorConfig, cdir: &Path) -> Option<Owner
         loaded: BTreeMap::new(),
         listed,
         lookups,
+        per_requester: BTreeSet::new(),
+        multiple_requesters: false,
     })
 }
 

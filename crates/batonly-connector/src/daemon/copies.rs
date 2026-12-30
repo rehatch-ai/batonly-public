@@ -1066,6 +1066,44 @@ impl Copies {
         self.agents.contains(agent)
     }
 
+    /// The skills the copy of `grant`'s requester for `agent` carries
+    /// today (#44): `None` when `agent` is not served with copies or no
+    /// live copy exists yet (a Mode 3 only grant makes none); `Some` with
+    /// the copy's recorded set otherwise. The card and admission read this
+    /// per requester, so a skill switched on after a grant was issued
+    /// never refuses or appears for an old friend.
+    ///
+    /// # Errors
+    ///
+    /// The requester mapping or the copy record can't be read.
+    pub(super) fn carried_names_for(
+        &self,
+        grant: &Grant,
+        agent: &str,
+    ) -> Result<Option<BTreeSet<String>>, String> {
+        if !self.serves_agent(agent) {
+            return Ok(None);
+        }
+        let Some(rq) = self
+            .manager
+            .requester_for(&grant.requester)
+            .map_err(|e| format!("the requester of {}: {e}", grant.requester))?
+        else {
+            return Ok(None);
+        };
+        let rec = self
+            .store
+            .live_instance(&rq, agent)
+            .map_err(|e| format!("the copy of {} for {agent}: {e}", grant.requester))?;
+        Ok(rec.map(|r| {
+            r.skills
+                .skills
+                .into_iter()
+                .map(|s| s.name)
+                .collect::<BTreeSet<_>>()
+        }))
+    }
+
     /// The payer of `grant`'s copy of `agent` (Q-b, before 6b): `None` for
     /// a grant that makes no copy (Mode 3 only).
     ///
@@ -2842,6 +2880,19 @@ fn requester_or_refuse(
 impl CopyGate for CopiesGate {
     fn serves(&self, agent_id: &str, mode: Mode) -> bool {
         self.0.serves_agent(agent_id) && matches!(mode, Mode::BHosts | Mode::APaysTokens)
+    }
+
+    fn carried_skills(&self, grant: &Grant, agent_id: &str) -> Option<BTreeSet<String>> {
+        match self.0.carried_names_for(grant, agent_id) {
+            Ok(v) => v,
+            Err(e) => {
+                batonly_core::elog!(
+                    "batonly-connector: the carried skills of {agent_id} for {} could not be read ({e}); using the loaded set",
+                    grant.requester
+                );
+                None
+            }
+        }
     }
 
     fn check_task(

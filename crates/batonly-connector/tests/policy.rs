@@ -314,6 +314,55 @@ fn step3_loaded_skills_apply_to_plain_chat() {
     }
 }
 
+/// #44: an old grant that omits a skill switched on later (its default is
+/// `never`) does not inherit that skill from the connector's loaded set.
+/// When admission is given the requester's carried loaded set (the old
+/// skills only), the old card and "Something else" are admitted while a
+/// carried loaded `never` still refuses every Mode 1/2 task.
+#[test]
+fn step3_old_grant_uses_the_requesters_carried_loaded_set() {
+    let mut g = grant();
+    // `summarise` is an old card (`auto`); `tone` is not named (default
+    // `never`); "Something else" is on.
+    g.agents[0].plain_chat = Some(SkillPolicy::Auto);
+    assert!(!g.agents[0].skills.contains_key("tone"));
+    let mut o = offer();
+    // The requester's copy carries the old skill only; `tone` is absent.
+    o.loaded = ["summarise".to_owned()].into_iter().collect();
+    for mode in [Mode::BHosts, Mode::APaysTokens] {
+        // The old card works.
+        assert!(matches!(
+            decide_with(&g, &o, Some("summarise"), mode),
+            Decision::Admit { .. }
+        ));
+        // "Something else" (plain chat) works too.
+        assert!(matches!(
+            decide_with(&g, &o, None, mode),
+            Decision::Admit { .. }
+        ));
+        // The new skill cannot be reached by name: the old grant does not
+        // list it, so its default `never` refuses it.
+        assert_eq!(
+            rejected_with(&decide_with(&g, &o, Some("tone"), mode)),
+            Some(TaskReason::SkillDenied),
+            "{mode:?}"
+        );
+    }
+    // The safety rule stays: a skill the copy genuinely loads, and the
+    // grant marks `never` (`shell` in the example grant), still refuses
+    // every Mode 1/2 task, plain chat included.
+    o.loaded.insert("shell".to_owned());
+    for mode in [Mode::BHosts, Mode::APaysTokens] {
+        for skill in [None, Some("summarise")] {
+            assert_eq!(
+                rejected_with(&decide_with(&g, &o, skill, mode)),
+                Some(TaskReason::SkillDenied),
+                "{mode:?} {skill:?}"
+            );
+        }
+    }
+}
+
 /// #444, task-lifecycle.md rule 3: the task's own policy first
 /// (`plain_chat_denied`, or `skill_denied` for a named skill), then the
 /// loaded skills (`skill_denied`), then `skill_unknown`.

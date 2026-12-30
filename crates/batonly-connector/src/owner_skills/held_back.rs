@@ -89,6 +89,32 @@ pub fn held_back(data_dir: &Path, agent: &str, skill: &str) -> Result<Vec<Friend
     ))
 }
 
+/// Whether any active, unexpired grant for `agent` that allows Mode 1 or 2
+/// marks `skill` `never` or `ask` (its own policy, else its default). Used
+/// where one copy serves every requester ([`load_all_shared_skills_for_start`]).
+#[must_use]
+pub fn holds_back(grants: &[(DeviceId, Grant)], agent: &str, skill: &str, now: Timestamp) -> bool {
+    grants.iter().any(|(_, g)| {
+        if g.status != GrantStatus::Active || g.is_expired_at(now) {
+            return false;
+        }
+        let Some(a) = g.agent(agent) else {
+            return false;
+        };
+        if !a
+            .modes
+            .iter()
+            .any(|m| matches!(m, Mode::BHosts | Mode::APaysTokens))
+        {
+            return false;
+        }
+        matches!(
+            a.skill_policy(Some(skill)),
+            SkillPolicy::Never | SkillPolicy::Ask
+        )
+    })
+}
+
 /// [`held_back`] from what was read: named friends first (by name), then
 /// those without a name (by device ID).
 #[must_use]
