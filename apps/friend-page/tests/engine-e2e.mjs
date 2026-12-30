@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { after, afterEach, before, test } from 'node:test';
 
 import { cleanly, joined } from './engine-harness.mjs';
+import { sealedProblems } from './relay-sealed.mjs';
 
 let world;
 let owner;
@@ -146,16 +147,7 @@ test('a card passed from the page reaches the relay sealed', async () => {
     'two days in Porto', 'We like walking', 'Bring rain jackets', 'notes.md', 'See my notes', 'summary.md', 'Porto in two days', 'Shorter, please', 'In May, please', 'Which month', 'Day one', 'Version two',
     'trip-planner', 'Trip planner', 'pass_card', 'a2a.request', 'SendMessage', 'invite.request', ...tasks,
   ];
-  const BUCKETS = [256, 1024, 4096, 16384, 65536, 262128];
-  const HEADER = ['alg', 'epk', 'from', 'id', 'nonce', 'rkid', 'to', 'ts', 'ttl', 'v'];
-  for (const e of seen) {
-    const env = JSON.parse(e.raw);
-    assert.deepEqual(Object.keys(env).sort(), ['ct', 'h', 'sig'], e.raw.slice(0, 80));
-    assert.deepEqual(Object.keys(env.h).sort(), HEADER);
-    const ct = Buffer.from(env.ct, 'base64url');
-    assert.ok(BUCKETS.includes(ct.length - 16), `padded to a bucket: ${ct.length - 16}`);
-    for (const n of needles) assert.equal(e.raw.includes(n), false, `the relay saw ${JSON.stringify(n)}`);
-  }
+  assert.deepEqual(sealedProblems(seen, needles), []);
 });
 
 // ---------------------------------------------------------------- the harness on the owner's clock (merge-train/128)
