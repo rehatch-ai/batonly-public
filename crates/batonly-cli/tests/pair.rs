@@ -799,6 +799,31 @@ fn stored_peer(
     }
 }
 
+/// A pair an invite link let in carries no compared words in
+/// `pair list --json`: the placeholder code and unmatched date are left out.
+#[test]
+fn pair_list_json_leaves_out_a_link_joined_pairs_placeholder_words() {
+    use batonly_core::crypto::EncryptionSecret;
+    let d = tempfile::tempdir().unwrap();
+    let dd = batonly_relay_client::device_dir::DataDir::new(d.path());
+    let mut peer = stored_peer(
+        8,
+        "Link friend",
+        &EncryptionSecret::from_bytes([6; 32]).public_key(),
+    );
+    peer.record.joined_by_link = true;
+    peer.record.safety_code_verified = false;
+    peer.record.safety_code_verified_at = None;
+    dd.save_peer(&peer).unwrap();
+    let v = list(d.path());
+    let row = &v[0];
+    assert_eq!(row["joined_by_link"], true, "{row}");
+    assert_eq!(row["safety_code_verified"], false, "{row}");
+    assert!(row.get("safety_code").is_none(), "{row}");
+    assert!(row.get("safety_code_verified_at").is_none(), "{row}");
+    assert!(!v.to_string().contains("abandon"), "{v}");
+}
+
 /// A pin whose encryption key can't be used (as an earlier build may have
 /// stored it) is listed with `key_invalid: true` and a NEEDS PAIRING AGAIN
 /// notice, worded for B's computer (one with a connector set up) or A's; a

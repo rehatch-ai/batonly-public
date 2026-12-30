@@ -9,7 +9,7 @@ Built against the owner stand-in (C66); C67 (#1468) joins it to the real engine 
 | `strings.mjs` | Dee's words for the moments, the slips, the line at the Pass button and the slide's hint. None open |
 | `moment.mjs` | `moment(task, {ownerName, paused, pieceTitle})`: the moment as plain data. The holder is the engine's own `hand` |
 | `forgets.mjs` | `isSafari(navigator)` and the record `forgets-told`: the Safari line, once (C39) |
-| `terms-agree.mjs` | The terms' date (`TERMS_DATE`, from `apps/friend-page/terms/release.json`), the record `terms-agreed`, `termsLineKind` |
+| `terms-agree.mjs` | The terms' date (`TERMS_DATE`, from `dates.terms` of `apps/friend-page/terms/release.json`), the record `terms-agreed`, `termsLineKind` |
 | `hands-view.mjs` | `mountHands(container, {...})`: draws the table and the moment, sends what the friend does |
 | `announce.mjs` | What a screen reader is told when the moment changes: the words on screen, in one polite live region (C41) |
 
@@ -61,11 +61,24 @@ has ended: done ("Back with you"), declined, or not finished (`moment().startAno
 never names the owner. Pressing it closes the table and opens the same empty composer as the first card: "Something
 else" when the owner offers it (else the same card, emptied), under the heading "What can it do for you?", with
 "Pass to <owner>'s agent" / "Pass to your friend's agent". A pass from it is a new task (new ID) of that card and says
-"<owner>'s agent has it" / "Your friend's agent has it". A finished piece of "Something else" keeps its row in the
-list when another is passed (`mineRows`), and a row opens its own task (`onOpen(card, taskId)`; a reload's auto-open too). The tasks are kept by `task-book.mjs`
+"<owner>'s agent has it" / "Your friend's agent has it". Every finished piece keeps its own row in the
+list for 30 days, for all cards, and an unfinished pass adds its own row on top (`mineRows`); a row opens its own task (`onOpen(card, taskId)`; a reload's auto-open too). The tasks are kept by `task-book.mjs`
 (shared with the app's `friendPage.ts`): `canStartAnother(isShown)` is false only while an in-flight task has a "Your cards" row, and the open table is
 drawn again (`refresh()`) once the list has taken a task, tasks or cards message. A pass the owner refused as declined has no task and shows the
 button too.
+
+## The last finished piece under a not-done slip
+
+When a card is in the "Back with you: not done" moment (`MOMENT.BACK_NOT_DONE`) and it has a finished version
+(`versions` non-empty), the table keeps the slip and its way forward, then shows the last finished piece as it came
+back: the same back of a card as a done piece, with its version line, piece, file line and its `Save` and
+`Ask for a change` controls. The section is a labelled region with a heading above the piece: "Your last finished
+piece", followed by " · " and that version's time in the same form as the "Your cards" rows ("2 hours ago"), from its
+end time (`endedAt`). No time is shown when `endedAt` is absent; the label is also spoken after the slip
+(`announce.mjs`). The time is updated each minute while the table is open, and stepping versions updates it to the
+shown version's end time. With no finished version, the slip stands alone and there is no such section. The piece is
+kept in the same draft by the task's ID, so stepping versions, a change note and an opened file carry over when the
+card becomes `done`.
 
 ## The line at the Pass button (Sam, 15 Dec, item 606)
 
@@ -79,7 +92,7 @@ computer refuses (`error` with its `replyTo`) puts the date kept before it back 
 
 The date kept is the record `terms-agreed` (`{date}`) in the page's one store (`key/store.mjs`), next to `list-kept`;
 "Forget this browser" deletes the whole database, so it goes with the cards. The date compared with is read only from
-`terms/release.json` (the `date` the three terms pages show, C75).
+`terms/release.json` (`dates.terms`, the date the friend's terms page shows, C75).
 
 ## The Safari line (C39, #1440)
 
@@ -96,9 +109,10 @@ send Safari's own string). A new name while the piece shows keeps the line, with
 
 ## For C67
 
-- `mountHands(container, {card, task, ownerName, paused, agreed, store, send, newId, onBack, onSave})`
+- `mountHands(container, {card, task, ownerName, paused, agreed, store, send, newId, onBack, onSave, now})`
   (and `onStartAnother`, `canStartAnother()` and `composer`, for "Start another card": `shell.mjs` and the app's
-  `friendPage.ts` pass them; `refresh()` of the handle draws the buttons again when another card ends)
+  `friendPage.ts` pass them; `refresh()` of the handle draws the buttons again when another card ends; `now` is the
+  clock for the last piece's relative time, default `Date.now`)
   (and, in the owner's app only, `noAnswerAfterMs`: a pass with no answer in that long goes back into the friend's
   hand with the `notAnswered` slip and "Pass it again", which sends the same pass message again; and `waiting`: what
   `waiting()` of the card's last table gave as it closed, `{msg, noAnswer, agreedBefore}`, so the card opens waiting or

@@ -36,6 +36,10 @@
 .hands .hands-slip { margin: .75rem 0; padding: .75rem 1rem; border: 1px solid #000; }
 .hands .hands-slip[data-tone="red"] { background: #fde8e8; }
 .hands .hands-slip p { margin: 0 0 .5rem; }
+/* The last finished piece under a not-done slip: its one line, then the piece as it came back. */
+.hands .hands-last-piece { margin: .75rem 0; }
+.hands .hands-last-piece[hidden] { display: none; }
+.hands .hands-last-piece-line { font-size: .875rem; font-weight: normal; line-height: 1.25; color: #595959; margin: 0 0 .75rem; }
 .hands .hands-answer { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid #000; font: inherit; }
 .hands .hands-answer[aria-invalid="true"] { border-style: dotted; }
 .hands .hands-pass-back, .hands .hands-take-back, .hands .hands-pass-again, .hands .hands-start-another { color: #000; background: #fff; border: 1px solid #000; font: inherit; }

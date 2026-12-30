@@ -115,6 +115,16 @@ pub struct AgentOffer {
     /// skills B approved and listed for it). Their grant policies apply to
     /// every such task: admission takes the strictest.
     pub loaded: BTreeSet<String>,
+    /// The skills the requester's copy carries, when this offer is for an
+    /// agent served with a copy per requester (#44); `None` for a shared
+    /// agent or a setup without copies. A named skill outside this set is
+    /// `skill_unknown` even when the grant's default would be `ask` or
+    /// `auto`: the copy has no text for it, so it cannot run there.
+    pub carried_skills: Option<BTreeSet<String>>,
+    /// The copy record could not be read (`carried_skills` is then empty
+    /// as well): every named Mode 1/2 skill is `skill_unknown`, never a
+    /// fallback to the connector-wide loaded set.
+    pub carried_unreadable: bool,
     /// The caps beyond the wall clock the connector enforces in Mode 1
     /// (#284). None by default (O21: no proxy in the model path).
     pub mode1_caps: Mode1Caps,
@@ -804,19 +814,28 @@ fn evaluate(
         Err(d) => return done(d),
     };
     // A skill runs where the card says (`runs_in`): a Mode 3 task names
-    // one of the template's, any other task one the shared agent loads.
-    let known = if req.mode == Mode::AHostsExecution {
-        &ctx.offer.mode3_skills
-    } else {
-        &ctx.offer.skills
-    };
-    if let Some(s) = skill
-        && !known.contains(s)
-    {
-        return done(reject(
-            TaskReason::SkillUnknown,
-            "the agent has no such skill",
-        ));
+    // one of the template's, any other task one the shared agent loads or
+    // the requester's copy carries (#44). On a per-requester agent the
+    // carried set is authoritative: a skill switched on after the grant was
+    // issued is not carried and gets `skill_unknown`, never an approval
+    // that cannot be honoured or an admission with no skill text.
+    if let Some(s) = skill {
+        let known = if req.mode == Mode::AHostsExecution {
+            ctx.offer.mode3_skills.contains(s)
+        } else if ctx.offer.carried_unreadable {
+            false
+        } else if let Some(carried) = &ctx.offer.carried_skills {
+            carried.contains(s)
+                || (carried.is_empty() && listed.is_some() && ctx.offer.skills.contains(s))
+        } else {
+            ctx.offer.skills.contains(s)
+        };
+        if !known {
+            return done(reject(
+                TaskReason::SkillUnknown,
+                "the agent has no such skill",
+            ));
+        }
     }
     let needs_approval = policy == SkillPolicy::Ask && !stage.approved();
 

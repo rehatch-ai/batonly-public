@@ -2,7 +2,7 @@
 
 Written on 5 Dec 2026 (UTC; batonly-m, for batonly1 and Sam) from GitHub and this repository, at the phase tip `8d3acd58` (#1102). **This is a proposal. No decision is taken here and nothing in it is scheduled.** It groups the open issues of Phase 3, First public release, Phase 4 and Post-launch into six workstreams, puts the ones that are hard to undo first, gives each a size, and names what only Sam can do. It has no dates: each item waits on a condition, not on a clock.
 
-It builds on [phase3-start.md](phase3-start.md) (what Phase 2 left on purpose, row by row; it is on the branch `docs/phase3-start-m` until its PR merges; the link does not resolve before then), [../production-readiness.md](../production-readiness.md) (the one-way doors, written at the Phase 1 handoff) and [../mvp-decisions.md](../mvp-decisions.md). Where those already say it, this page points to them.
+It builds on `phase3-start.md` (what Phase 2 left on purpose, row by row; it is not in this repository), [../production-readiness.md](../production-readiness.md) (the one-way doors, written at the Phase 1 handoff) and [../mvp-decisions.md](../mvp-decisions.md). Where those already say it, this page points to them.
 
 **How to read the sizes.** They come from reading the issue and searching the code at the tip. They are not measurements.
 
@@ -27,7 +27,7 @@ Workstream 6 can run next to any other. Workstreams 4 and 5 do not depend on 1 t
 
 ## 1. Decisions that cannot be undone
 
-The list of one-way doors is [production-readiness.md § 1](../production-readiness.md) and [phase3-start.md § 8](phase3-start.md). Four of them are open now and decide what the rest of Phase 3 may build.
+The list of one-way doors is [production-readiness.md § 1](../production-readiness.md) and `phase3-start.md` § 8 (not in this repository). Four of them are open now and decide what the rest of Phase 3 may build.
 
 | Item | What is open | Size | Needs Sam |
 | --- | --- | --- | --- |

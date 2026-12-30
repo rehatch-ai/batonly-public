@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{INVITE_CODES, access_of, sharing_of};
+use super::{INVITE_CODES, access_of, sharing_of, stop_params};
 use crate::connector_service::State as Service;
 
 fn grant(peer: &str, states: &[&str]) -> Value {
@@ -129,4 +129,35 @@ fn the_invite_codes_are_the_owners_and_have_words_on_the_page() {
             "{code} is not in errors.md"
         );
     }
+}
+
+#[test]
+fn stopping_a_link_sends_only_its_one_way_reference() {
+    let device_id = batonly_core::types::b64u_encode([7; 32])
+        .parse::<batonly_core::types::DeviceId>()
+        .unwrap();
+    let link = batonly_core::pairing::invite::InviteLink::create(
+        "wss://relay.batonly.ai/v1/ws",
+        device_id,
+        [9; 32],
+        None,
+        vec![],
+        batonly_core::types::Timestamp::from_unix_seconds(0),
+    )
+    .unwrap()
+    .to_link();
+    let link = &*link;
+    let params = stop_params(link).unwrap();
+    let reference = batonly_connector::invites::link_ref(link).unwrap();
+    assert_eq!(
+        params.get("link_ref").and_then(Value::as_str),
+        Some(reference.as_str())
+    );
+    assert!(!params.values().any(|v| v.as_str() == Some(link)));
+    assert_eq!(reference.len(), 43);
+    let err = stop_params("https://example.com/").unwrap_err();
+    assert_eq!(
+        serde_json::to_value(err).unwrap()["code"].as_str(),
+        Some("invite.unknown_link")
+    );
 }

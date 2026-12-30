@@ -12,8 +12,10 @@ permissions:
   discussions: write
 
 concurrency:
-  group: desk-intake-writes
-  cancel-in-progress: false
+  # One group per post (issue or discussion): two posts seconds apart never cancel
+  # each other. A newer event for the same post may replace its older run.
+  group: desk-intake-writes-${{ github.event_name }}-${{ github.event.issue.number || github.event.discussion.number }}
+  cancel-in-progress: true
 
 jobs:
   intake:

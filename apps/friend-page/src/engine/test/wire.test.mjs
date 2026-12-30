@@ -189,7 +189,7 @@ test('each engine state is one moment, in one hand', () => {
   assert.deepEqual([q.state, q.hand, q.question], ['question', 'friend', 'Which dates?']);
   const done = pageTask(rec([task('COMPLETED', { wall_clock_started_at: '2026-12-15T10:00:00Z', ended_at: '2026-12-15T10:03:00Z' }, { artifacts: [{ artifactId: 'a', name: 'Your trip', parts: [{ text: 'Day 1.' }] }] })]));
   assert.deepEqual([done.state, done.hand], ['done', 'friend']);
-  assert.deepEqual(done.versions, [{ n: 1, title: 'Your trip', text: 'Day 1.', tookSeconds: 180, webPages: null }]);
+  assert.deepEqual(done.versions, [{ n: 1, title: 'Your trip', text: 'Day 1.', tookSeconds: 180, webPages: null, endedAt: '2026-12-15T10:03:00Z' }]);
   // C73: the pages the owner's agent read, a whole number of at least 1; anything else is no line.
   const read = (n) => pageTask(rec([task('COMPLETED', { web_pages: n }, { artifacts: [{ parts: [{ text: 'Day 1.' }] }] })])).versions[0].webPages;
   assert.equal(read(2), 2);

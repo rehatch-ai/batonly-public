@@ -12,15 +12,15 @@ Note text for the phase notes (part two gathers these at the end of the phase).
   Inc of Alberta, Canada, with its postal address (Sam); hello@, abuse@, privacy@ (the Privacy Officer) and security@
   batonly.ai; the Pass-button line (Sam: yes, so Dee's sentences that rely on it stand). No sentence is open and no
   placeholder is left. Sam approved the three texts on 15 Dec 2026 (item 606), with Quebec kept out of the beta.
-- **One value, one place:** the date of all three pages is `date` in `terms/release.json` (the day Sam approves); the
+- **One value, one place:** each page's date is in `terms/release.json` under `dates` (one per page: `terms`, `beta-terms`, `privacy`; the day Sam approves that page's words); the
   relay's figures are in `scripts/deploy/production-relay/retention.json` (#280's numbers), checked against the relay's
   code, the production `relay.toml` and the backup script; the two bucket rules behind the file and safety copy figures
   are set by hand (#1646). The 12 months after which the relay removes the record of a computer with the app are true:
   #1666 (C77) is built (`app_cleanup.rs`, 365 days).
 - **The release check:** `friend-terms-release.yml` fails a pull request into `main`, and a push to `main`, while
   `release.json` is not approved by a named person, an open point or open sentence is left, a text holds a marker or a
-  placeholder word, or the app's terms version (`VERSION` in `apps/desktop/src-tauri/src/terms.rs`) is not the pages'
-  date (so every owner is asked again when the Beta Terms go live). It runs from the ops repository on our own machines, with no hosted
+  placeholder word, or the app's terms version (`VERSION` in `apps/desktop/src-tauri/src/terms.rs`) is not the Beta
+  Terms date (so every owner is asked again when the Beta Terms go live). It runs from the ops repository on our own machines, with no hosted
   fallback, and never for a fork's or Dependabot's pull request. A production build refuses the same draft by itself;
   only the `friend page` job in `ci.yml` may build production from it, to check the build.
 - **C42's line:** the "Terms" link leads to the terms page of C75, and the page is not released while that page has no
@@ -40,7 +40,7 @@ Note text for the phase notes (part two gathers these at the end of the phase).
   refused, nothing is asked, in the app and in the terminal); from that day only `VERSION` stands and both ask, as before.
   An owner who accepted `VERSION` early stands on both days; anyone on an older version is asked at once. To change the
   Beta Terms: set `PREVIOUS_VERSION` to the old `VERSION`, `VERSION` to the new one, `EFFECTIVE_FROM` to the day (7 days
-  after Danny's mail), in both files, with `release.json` `date`. Now `EFFECTIVE_FROM` is the day of `VERSION` itself
+  after the announcement mail), in both files, with `release.json` `dates['beta-terms']`. Now `EFFECTIVE_FROM` is the day of `VERSION` itself
   (15 Dec), so nothing changes today. The terminal's changed-terms prompt keeps leaving out Dee's middle sentence: it is
   only shown from the day, when the change has taken effect. A computer whose clock is set back before the day counts the
   previous version again; that is the owner's own computer and a refusal there protects no one.
