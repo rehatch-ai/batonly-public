@@ -377,11 +377,36 @@ class AppToken(unittest.TestCase):
         self.assertEqual(app_token.mint_installation_token(PUBLIC), FAKE_TOKEN)
 
     def test_make_jwt_supports_pkcs1_and_pkcs8_keys(self):
+        def reader(data, pos):
+            tag = data[pos]
+            pos += 1
+            length = data[pos]
+            pos += 1
+            if length & 0x80:
+                count = length & 0x7f
+                length = int.from_bytes(data[pos:pos + count], "big")
+                pos += count
+            return tag, data[pos:pos + length], pos + length
+
+        def as_pkcs1(pem):
+            lines = [ln.strip() for ln in pem.splitlines() if ln.strip()]
+            if lines[0] == "-----BEGIN RSA " + "PRIVATE KEY-----":
+                return pem
+            der = base64.b64decode("".join(lines[1:-1]))
+            tag, seq, end = reader(der, 0)
+            self.assertEqual((tag, end), (0x30, len(der)))
+            tag, _version, pos = reader(seq, 0)
+            self.assertEqual(tag, 0x02)
+            tag, _algorithm, pos = reader(seq, pos)
+            self.assertEqual(tag, 0x30)
+            tag, inner, pos = reader(seq, pos)
+            self.assertEqual(tag, 0x04)
+            body = base64.encodebytes(inner).decode("ascii").strip()
+            return ("-----BEGIN RSA " + "PRIVATE KEY-----\n" + body
+                    + "\n-----END RSA " + "PRIVATE KEY-----\n")
+
         pkcs8 = self.pem
-        pkcs1_path = Path(self.keys.name) / "pkcs1.pem"
-        subprocess.run(["openssl", "rsa", "-in", str(Path(self.tmp.name) / "key.pem"),
-                        "-traditional", "-out", str(pkcs1_path)], check=True, capture_output=True)
-        pkcs1 = pkcs1_path.read_text(encoding="utf-8")
+        pkcs1 = as_pkcs1(pkcs8)
         for pem in (pkcs8, pkcs1):
             with self.subTest(header=pem.splitlines()[0]):
                 self.assertTrue(app_token.looks_like_pem(pem))
