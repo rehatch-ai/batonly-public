@@ -15,7 +15,10 @@
 //     Set-Cookie, and no script in its body (any other body is accepted:
 //     Cloudflare does not document one); the old site's /pair.js must not be
 //     served; and the main site's home page must set no cookie for
-//     Domain=batonly.ai, one that would reach the page's address (N7). C42.
+//     Domain=batonly.ai, one that would reach the page's address (N7). It also
+//     checks the production page's own origin (pair.batonly.ai): `/` and the
+//     terms pages carry the production headers and no cookie or CORS header,
+//     and an unknown path serves nothing outside the build. C42.
 //
 // Uses Node's fetch, no other code. It reads nothing secret and sends nothing
 // but plain GET requests.
@@ -129,9 +132,48 @@ export function domainCookies(headers, domain) {
 }
 
 /**
- * @param {string} [site] the main site's origin; another only in tests
+ * The live production page's own origin (N7): its pages must carry the
+ * production headers, send no cookie or CORS header, and an unknown path must
+ * not serve a file outside the build (Cloudflare Pages may answer with the
+ * build's index.html; the same bytes are allowed). Run after publishing.
+ * @param {string} [origin] pair.batonly.ai, another only in tests
  */
-export async function checkRedirect(site = "https://batonly.ai") {
+export async function checkPairOrigin(origin = target("production").origin) {
+  /** @type {string[]} */
+  const problems = [];
+  const base = origin.replace(/\/$/, "");
+  const want = pageHeaders("production");
+  const get = async (/** @type {string} */ path) => {
+    const url = `${base}${path}`;
+    const res = await fetch(url, { redirect: "manual", cache: "no-store" });
+    return { res, body: Buffer.from(await res.arrayBuffer()), url };
+  };
+  const root = await get("/");
+  if (root.res.status !== 200) problems.push(`${root.url}: answered ${root.res.status}`);
+  problems.push(...headerProblems(root.res.headers, want, root.url));
+  const indexHash = createHash("sha256").update(root.body).digest("hex");
+  for (const path of ["/terms", "/beta-terms", "/privacy"]) {
+    const page = await get(path);
+    if (page.res.status !== 200) problems.push(`${page.url}: answered ${page.res.status}`);
+    problems.push(...headerProblems(page.res.headers, want, page.url));
+  }
+  const stray = await get(`/no-such-file-${Date.now()}.js`);
+  if (stray.res.status === 200) {
+    if (createHash("sha256").update(stray.body).digest("hex") !== indexHash) {
+      problems.push(`${base}: an unknown path serves something outside the build`);
+    }
+    problems.push(...headerProblems(stray.res.headers, want, `${base} (unknown path)`));
+  } else if (stray.res.status !== 404) {
+    problems.push(`${stray.url}: answered ${stray.res.status}, expected 404 or 200`);
+  }
+  return problems;
+}
+
+/**
+ * @param {string} [site] the main site's origin; another only in tests
+ * @param {string} [pageOrigin] the production page's origin; another only in tests
+ */
+export async function checkRedirect(site = "https://batonly.ai", pageOrigin = target("production").origin) {
   /** @type {string[]} */
   const problems = [];
   for (const r of SITE_REDIRECTS) {
@@ -158,6 +200,7 @@ export async function checkRedirect(site = "https://batonly.ai") {
   for (const c of domainCookies(home.headers, new URL(site).hostname)) {
     problems.push(`${site}/: sets a cookie for the whole domain, which reaches the page's address: ${c.split("=")[0]}`);
   }
+  problems.push(...(await checkPairOrigin(pageOrigin)));
   return problems;
 }
 

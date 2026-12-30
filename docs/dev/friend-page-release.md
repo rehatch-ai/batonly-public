@@ -114,7 +114,9 @@ daily check's reference matches what is live.
   redirect (at `/pair`, `/pair/` and `/pair.html`) is a plain `302` to the
   page, with no script and no cookie; the main site's old `pair.js` is not
   served; the main site's home page sets no cookie for `Domain=batonly.ai`
-  (one that would reach the page's address, N7);
+  (one that would reach the page's address, N7); the page's own origin
+  answers `/terms`, `/beta-terms` and `/privacy` with the production headers
+  and no cookie, and an unknown path serves nothing outside the build;
 - once a day (and on a run by hand): every live file is the build of the
   latest successful release run, with the page's headers. The workflow reads
   that run's artifact with its own token (`actions: read`).

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { checkPage, checkRedirect, domainCookies, servedFiles } from "./check-live.mjs";
-import { cloudflareHeadersFile } from "./headers.mjs";
+import { checkPairOrigin, checkPage, checkRedirect, domainCookies, servedFiles } from "./check-live.mjs";
+import { cloudflareHeadersFile, pageHeaders } from "./headers.mjs";
 import { sha256sums } from "../scripts/build.mjs";
 import { serveDist } from "../tests/serve.mjs";
 import { SITE_REDIRECTS, redirectPaths } from "./targets.mjs";
@@ -69,27 +69,106 @@ describe("the live check of a deployed page", () => {
 
 type Answer = { status: number; headers?: Record<string, string | string[]>; body?: string };
 
-/** A stand-in main site: every redirect address answers as the zone rule does, unless `change` says otherwise. */
-async function site(change: (path: string, a: Answer) => Answer = (_p, a) => a) {
-  const server = createServer((req, res) => {
+const PAIR_HEADERS = Object.fromEntries(pageHeaders("production"));
+const PAIR_BODY = "<!doctype html><p>page</p>";
+
+/** A stand-in main site and production page origin: unless `change`/`pairChange` says otherwise. */
+async function site(
+  change: (path: string, a: Answer) => Answer = (_p, a) => a,
+  pairChange: (path: string, a: Answer) => Answer = (_p, a) => a,
+) {
+  const main = createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     const r = SITE_REDIRECTS.find((x: { from: string }) => redirectPaths(x).includes(path));
     const a = change(path, r ? { status: 302, headers: { location: r.to } } : { status: path === "/" ? 200 : 404, body: "site" });
     res.writeHead(a.status, a.headers ?? {});
     res.end(a.body ?? "");
   });
+  const pair = createServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    const base: Answer =
+      path === "/"
+        ? { status: 200, headers: { ...PAIR_HEADERS }, body: PAIR_BODY }
+        : ["/terms", "/beta-terms", "/privacy"].includes(path)
+          ? { status: 200, headers: { ...PAIR_HEADERS }, body: `<p>${path}</p>` }
+          : { status: 404, body: "not found" };
+    const a = pairChange(path, base);
+    res.writeHead(a.status, a.headers ?? {});
+    res.end(a.body ?? "");
+  });
+  await Promise.all([
+    new Promise<void>((done) => main.listen(0, "127.0.0.1", done)),
+    new Promise<void>((done) => pair.listen(0, "127.0.0.1", done)),
+  ]);
+  const origin = `http://127.0.0.1:${(main.address() as AddressInfo).port}`;
+  const pairOrigin = `http://127.0.0.1:${(pair.address() as AddressInfo).port}`;
+  try {
+    return ((await checkRedirect(origin, pairOrigin)) as string[]).join("\n");
+  } finally {
+    await Promise.all([
+      new Promise((done) => main.close(done)),
+      new Promise((done) => pair.close(done)),
+    ]);
+  }
+}
+
+async function pairOrigin(): Promise<{ origin: string; close: () => Promise<void> }> {
+  const server = createServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    const a: Answer =
+      path === "/"
+        ? { status: 200, headers: { ...PAIR_HEADERS }, body: PAIR_BODY }
+        : ["/terms", "/beta-terms", "/privacy"].includes(path)
+          ? { status: 200, headers: { ...PAIR_HEADERS }, body: `<p>${path}</p>` }
+          : { status: 404, body: "not found" };
+    res.writeHead(a.status, a.headers ?? {});
+    res.end(a.body ?? "");
+  });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  try {
-    return ((await checkRedirect(origin)) as string[]).join("\n");
-  } finally {
-    await new Promise((done) => server.close(done));
-  }
+  return { origin, close: () => new Promise((done) => server.close(done)) };
 }
 
 describe("the live check of the batonly.ai redirect (C42)", () => {
   it("passes a site that redirects /pair, in every form", async () => {
     expect(await site()).toBe("");
+  });
+
+  it("passes the page's own origin with production headers, no cookie and no outside file", async () => {
+    const p = await pairOrigin();
+    try {
+      expect(await checkPairOrigin(p.origin)).toEqual([]);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it("accepts the build's index on an unknown path, as Cloudflare Pages returns it, if the headers hold", async () => {
+    expect(
+      await site(undefined, (p, a) => (p.startsWith("/no-such-file-") ? { ...a, status: 200, headers: { ...PAIR_HEADERS }, body: PAIR_BODY } : a)),
+    ).toBe("");
+  });
+
+  it("fails when the page's own origin sends a cookie or lacks or changes a production header", async () => {
+    expect(await site(undefined, (p, a) => (p === "/" ? { ...a, headers: { ...a.headers, "set-cookie": "x=1" } } : a))).toMatch(/sends set-cookie/);
+    expect(
+      await site(undefined, (p, a) => (p === "/terms" ? { ...a, headers: { ...a.headers, "Content-Security-Policy": "default-src *" } } : a)),
+    ).toMatch(/Content-Security-Policy is/);
+    expect(
+      await site(undefined, (p, a) => (p === "/beta-terms" ? { ...a, headers: { ...a.headers, "access-control-allow-origin": "*" } } : a)),
+    ).toMatch(/sends access-control-allow-origin/);
+  });
+
+  it("fails when the page's own origin serves something outside the build on an unknown path", async () => {
+    expect(
+      await site(undefined, (p, a) => (p.startsWith("/no-such-file-") ? { ...a, status: 200, headers: { ...PAIR_HEADERS }, body: "outside file" } : a)),
+    ).toMatch(/an unknown path serves something outside the build/);
+  });
+
+  it("fails when a page of the page's own origin is missing", async () => {
+    expect(await site(undefined, (p, a) => (p === "/privacy" ? { status: 404, body: "missing" } : a))).toMatch(
+      /\/privacy: answered 404/,
+    );
   });
 
   it("fails when /pair is not redirected, or goes elsewhere", async () => {

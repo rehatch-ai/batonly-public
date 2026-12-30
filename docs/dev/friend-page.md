@@ -171,7 +171,9 @@ gh workflow run friend-page-deploy.yml --ref feature/phase2d-pass-a-card
 check by hand; `node deploy/check-live.mjs redirect` checks the `batonly.ai/pair`
 redirect (a 302 with `Location` exactly the page's address, no cookie, no
 script in its body; the old `pair.js` gone; no cookie for the whole domain on
-the main site's home page), C42.
+the main site's home page), and checks the production page's own origin:
+`/`, `/terms`, `/beta-terms` and `/privacy` carry the production headers and no
+cookie, and an unknown path serves nothing outside the build. C42.
 
 ### Setting up the test deploy (Sam's, not done)
 
