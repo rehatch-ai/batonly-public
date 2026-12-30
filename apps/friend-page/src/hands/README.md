@@ -61,8 +61,8 @@ has ended: done ("Back with you"), declined, or not finished (`moment().startAno
 never names the owner. Pressing it closes the table and opens the same empty composer as the first card: "Something
 else" when the owner offers it (else the same card, emptied), under the heading "What can it do for you?", with
 "Pass to <owner>'s agent" / "Pass to your friend's agent". A pass from it is a new task (new ID) of that card and says
-"<owner>'s agent has it" / "Your friend's agent has it". A finished piece of "Something else" keeps its row in the
-list when another is passed (`mineRows`), and a row opens its own task (`onOpen(card, taskId)`; a reload's auto-open too). The tasks are kept by `task-book.mjs`
+"<owner>'s agent has it" / "Your friend's agent has it". Every finished piece keeps its own row in the
+list for 30 days, for all cards, and an unfinished pass adds its own row on top (`mineRows`); a row opens its own task (`onOpen(card, taskId)`; a reload's auto-open too). The tasks are kept by `task-book.mjs`
 (shared with the app's `friendPage.ts`): `canStartAnother(isShown)` is false only while an in-flight task has a "Your cards" row, and the open table is
 drawn again (`refresh()`) once the list has taken a task, tasks or cards message. A pass the owner refused as declined has no task and shows the
 button too.

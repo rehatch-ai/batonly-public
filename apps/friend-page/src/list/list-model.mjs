@@ -156,10 +156,10 @@ export function agentOff(state) {
 }
 
 /**
- * The "Your cards" rows (C39; Dee, 15 Dec): one for each card with the agent, with the owner, or in the friend's hand
- * (not one taken back: that is the friend's own card again), newest first. A card back in the friend's hand stays for
- * BACK_KEPT_MS (30 days). A row's card is the list's own, so pressing it opens the card as a row of the list would; a
- * card the list no longer offers has no row.
+ * The "Your cards" rows (C39; Dee, 15 Dec): one for each pass with the agent, with the owner, or in the friend's hand
+ * (not one taken back: that is the friend's own card again), newest first. Every finished piece keeps its own row for
+ * BACK_KEPT_MS (30 days), for all cards, and an unfinished pass adds its own row on top. A row's card is the list's
+ * own, so pressing it opens the card as a row of the list would; a card the list no longer offers has no row.
  * @param {object} state
  * @param {{now?: number, h24?: boolean}} [clock]
  */
@@ -188,16 +188,10 @@ export function mineRows(state, { now = Date.now(), h24 } = {}) {
     rows.push({ id: t.id, cardId: t.cardId, title: card.title.trim(), where, side, state: t.state, at: Number.isFinite(at) ? at : Infinity, card });
   }
   rows.sort((a, b) => b.at - a.at);
-  // One row a card: its newest task that still has a row (a pass taken back leaves the one before it showing). "Something
-  // else" is the card "Start another card" opens, and each one the friend started is a card of its own: every one keeps
-  // its row whatever its last step was, until it was taken back or its 30 days are over; a newer one does not hide it.
-  const seen = new Set();
-  return rows.filter((r) => {
-    if (r.cardId === SOMETHING_ELSE_ID) return true;
-    const again = seen.has(r.cardId);
-    seen.add(r.cardId);
-    return !again;
-  }).map(({ at, ...r }) => r);
+  // Every pass that still has a row keeps its own row, newest first: a finished piece for 30 days (above), an unfinished
+  // pass on top, and nothing hides another pass of the same card. "Something else" is the card "Start another card"
+  // opens; each of those is a card of its own too.
+  return rows.map(({ at, ...r }) => r);
 }
 
 /**

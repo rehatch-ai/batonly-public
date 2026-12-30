@@ -75,10 +75,10 @@ test('a card taken back, an unknown state, or a card the list no longer offers h
   assert.equal(mineRows(s, clock)[0].title, 'Something else');
 });
 
-test('a card passed again: one row, its newest pass; a pass taken back leaves the earlier piece showing', () => {
+test('a card passed again keeps its finished piece beside the newer unfinished pass; a pass taken back leaves the earlier piece showing', () => {
   let s = listed();
   s = step(s, { type: 'tasks', tasks: [T('trip-plan', 'done', NOW - 3 * HOUR, { id: 'p1' }), T('trip-plan', 'working', NOW - HOUR, { id: 'p2' })] });
-  assert.deepEqual(mineRows(s, clock).map((r) => [r.id, r.state]), [['p2', 'working']]);
+  assert.deepEqual(mineRows(s, clock).map((r) => [r.id, r.state]), [['p2', 'working'], ['p1', 'done']]);
   s = step(s, { type: 'task', task: T('trip-plan', 'taken_back', NOW - 30 * MIN, { id: 'p2', hand: 'friend' }) });
   assert.deepEqual(mineRows(s, clock).map((r) => [r.id, r.state]), [['p1', 'done']]);
   assert.equal(screen(s, clock).piecesLine, 'Pieces stay here for 30 days. Save one to keep it longer.');
