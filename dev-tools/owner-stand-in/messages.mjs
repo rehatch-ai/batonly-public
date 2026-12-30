@@ -110,7 +110,7 @@ export const cards = ({ ownerName, cards: list, somethingElse }) => ({
   somethingElse,
 });
 
-// `versions[n-1]` is Version n: {n, title, text, file?, tookSeconds, webPages}.
+// `versions[n-1]` is Version n: {n, title, text, file?, tookSeconds, webPages, endedAt}.
 export const task = (t) => ({
   type: OWNER.TASK,
   task: {
