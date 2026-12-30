@@ -6,10 +6,18 @@ import { TERMS_DATE, TERMS_RECORD, agreedDate, readAgreed, recordAgreed, termsLi
 import { LIST_RECORD } from '../../list/settings.mjs';
 import { RECORD } from '../../key/settings.mjs';
 
-test('the terms\' date is the date of terms/release.json, the one place it is written', () => {
+test('the terms\' date is dates.terms of terms/release.json, the one place it is written', () => {
   const release = JSON.parse(readFileSync(new URL('../../../terms/release.json', import.meta.url), 'utf8'));
-  assert.equal(TERMS_DATE, release.date);
+  assert.equal(TERMS_DATE, release.dates.terms);
   assert.match(TERMS_DATE, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('the privacy notice\'s date does not change the terms date kept for acceptance', () => {
+  const release = JSON.parse(readFileSync(new URL('../../../terms/release.json', import.meta.url), 'utf8'));
+  assert.equal(TERMS_DATE, '2026-12-15');
+  assert.equal(release.dates.terms, '2026-12-15');
+  assert.equal(release.dates['beta-terms'], '2026-12-15');
+  assert.equal(release.dates.privacy, '2026-12-30');
 });
 
 test('first card: the line; after a pass: gone; after the terms changed: the changed line until the next pass', () => {
