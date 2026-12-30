@@ -40,10 +40,9 @@ export const TARGETS = Object.freeze({
 // The link people share stays https://batonly.ai/pair#<payload>. That address
 // answers with a plain 302 to the page's own address: no script, and no query
 // or fragment in Location (the browser carries the fragment over by itself).
-// The texts and the app name batonly.ai/terms, /beta-terms and /privacy; the
-// same zone redirect, in the same step, sends each to the page's own copy
-// (Steerer, 15 Dec). Each also answers at its old forms on the main site
-// (`/pair/`, `/pair.html`), so batonly-site's old pages are never reached.
+// Only /pair is redirected (30 Dec decision: the website keeps its own terms
+// and privacy pages); it also answers at its old forms on the main site
+// (`/pair/`, `/pair.html`), so batonly-site's old page is never reached.
 // C42: deploy/redirect-rules.mjs writes the zone rule from this list, and
 // `deploy/check-live.mjs redirect` checks every address of it.
 
@@ -53,9 +52,6 @@ export const TARGETS = Object.freeze({
 export const SITE_REDIRECTS = Object.freeze(
   /** @type {const} */ ([
     ["pair", "/"],
-    ["terms", "/terms"],
-    ["beta-terms", "/beta-terms"],
-    ["privacy", "/privacy"],
   ]).map(([name, path]) =>
     Object.freeze({ name, from: `https://batonly.ai/${name}`, to: `${TARGETS.production.origin}${path}`, status: /** @type {302} */ (302) }),
   ),

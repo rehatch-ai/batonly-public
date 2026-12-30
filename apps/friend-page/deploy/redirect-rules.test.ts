@@ -5,17 +5,17 @@ import { SITE_REDIRECTS } from "./targets.mjs";
 describe("the zone redirect rules (C42)", () => {
   const { rules } = redirectRules();
 
-  it("has one rule per address, in the list's order", () => {
+  it("has one rule for /pair, in the list's order", () => {
+    expect(rules).toHaveLength(1);
     expect(rules.map((r) => r.action_parameters.from_value.target_url.value)).toEqual(SITE_REDIRECTS.map((r) => r.to));
   });
 
-  it("matches batonly.ai and www.batonly.ai only, at the address and its old forms", () => {
+  it("matches batonly.ai and www.batonly.ai only, at /pair and its old forms", () => {
+    expect(rules).toHaveLength(1);
     expect(rules[0]?.expression).toBe(
       '(http.host in {"batonly.ai" "www.batonly.ai"} and http.request.uri.path in {"/pair" "/pair/" "/pair.html"})',
     );
-    expect(rules[2]?.expression).toBe(
-      '(http.host in {"batonly.ai" "www.batonly.ai"} and http.request.uri.path in {"/beta-terms" "/beta-terms/" "/beta-terms.html"})',
-    );
+    expect(rules.some((r) => /terms|privacy/.test(r.expression))).toBe(false);
   });
 
   it("is a static 302 that keeps no query string", () => {

@@ -2028,7 +2028,7 @@ jobs:
   # whenever the desktop UI job does. C30 adds the core's wasm build and its
   # browser tests to this job. The three terms pages (C75: /terms,
   # /beta-terms, /privacy) are built from their draft here and checked in the
-  # three browsers. The batonly.ai redirects in the three browsers (C42).
+  # three browsers. The batonly.ai/pair redirect in the three browsers (C42).
   # Nothing here deploys: that is friend-page-deploy.yml (the test address)
   # and friend-page-release.yml (the real one), both started by hand.
   friend-page:
@@ -2134,8 +2134,8 @@ jobs:
       - run: pnpm test:terms
         env:
           TMPDIR: ${{ runner.temp }}
-      # The batonly.ai redirects (C42): an invite's fragment survives the 302 to the page's address, and the
-      # terms addresses land on their pages, in the three browsers; neither server sees the fragment. No build.
+      # The batonly.ai/pair redirect (C42): an invite's fragment survives the 302 to the page's address, and the
+      # main site serves its own terms pages, in the three browsers; neither server sees the fragment. No build.
       - run: pnpm test:redirect
         env:
           TMPDIR: ${{ runner.temp }}
