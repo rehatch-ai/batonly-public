@@ -90,6 +90,7 @@
     "allow-warnings",
     "allow-relay-status",
     "allow-pick-files",
+    "allow-save-piece",
     "allow-restore-files",
     "allow-forget-restore",
     "allow-forget-picks",

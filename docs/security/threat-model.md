@@ -458,6 +458,7 @@ AP-5's commands, as registered in `apps/desktop/src-tauri/src/lib.rs` (`generate
 - `rotation_resume`
 - `rotation_start`
 - `rotation_status`
+- `save_piece`
 - `send_task`
 - `set_keep_running`
 - `share_check`

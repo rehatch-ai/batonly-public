@@ -34,6 +34,8 @@ export function pieceWords(name) {
     versionStep: (n, of) => `Version ${n} of ${of}`,
     versionStepSpoken: (n, of) => `Version ${n} of ${of}, show version ${n === 1 ? of : n - 1}`,
     save: 'Save',
+    // In the app, when the system save dialog's chosen path could not be written (#46): a plain line under the buttons.
+    saveFailed: "The piece couldn't be saved.",
     askChange: 'Ask for a change',
     passBack: 'Pass it back',
     noteSlip: 'Your note', // the slip's label (C22, C37)

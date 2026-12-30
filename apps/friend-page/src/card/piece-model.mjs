@@ -303,6 +303,7 @@ export function pieceView(task, draft, { ownerName = null } = {}) {
     took: w.tookLine(v.tookSeconds), // '' when the time is not a known number
     webPages,
     saveLabel: w.save,
+    saveFailed: w.saveFailed,
     askLabel: draft.asking ? w.passBack : w.askChange,
     asking: draft.asking,
     note: draft.asking ? { label: w.noteSlip, text: draft.note, invalid: draft.shownEmpty } : null,
