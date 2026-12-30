@@ -9997,6 +9997,7 @@ fn agent_offer(
             .collect::<BTreeSet<_>>(),
         loaded: loaded_chat(a, runs_in),
         carried_skills: None,
+        carried_unreadable: false,
         mode1_caps,
         mode3: mode3.cloned(),
         mode3_skills: if mode3.is_some() {

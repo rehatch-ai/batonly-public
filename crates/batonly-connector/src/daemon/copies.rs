@@ -2887,12 +2887,16 @@ impl CopyGate for CopiesGate {
             Ok(v) => v,
             Err(e) => {
                 batonly_core::elog!(
-                    "batonly-connector: the carried skills of {agent_id} for {} could not be read ({e}); using the loaded set",
+                    "batonly-connector: the carried skills of {agent_id} for {} could not be read ({e}); refusing named skills until it can be read",
                     grant.requester
                 );
-                None
+                Some(BTreeSet::new())
             }
         }
+    }
+
+    fn carried_skills_unreadable(&self, grant: &Grant, agent_id: &str) -> bool {
+        self.0.carried_names_for(grant, agent_id).is_err()
     }
 
     fn check_task(
@@ -4240,6 +4244,34 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    /// #44: a copy record that cannot be read must fail closed for named
+    /// skills (`skill_unknown`), never fall back to the connector-wide
+    /// loaded set (which could admit or wait on a skill outside the copy).
+    #[tokio::test]
+    async fn unreadable_copy_record_refuses_named_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = rig_in(dir.path(), 0);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/protocol/examples/grant.valid.json"
+        );
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let grant = Grant::from_value(&v).unwrap();
+        let _copy = copy_of(&r, &grant.requester, Payer::Provider).await;
+        // Break the copy-record table under the running store, as a
+        // damaged store would when the record is read.
+        let db = rusqlite::Connection::open(dir.path().join("tasks.sqlite")).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE instances;")
+            .unwrap();
+        let carried = r.gate.carried_skills(&grant, "research");
+        assert!(
+            carried.is_some(),
+            "a broken copy record must not fall back to the loaded set"
+        );
+        assert!(carried.unwrap().is_empty());
+        assert!(r.gate.carried_skills_unreadable(&grant, "research"));
     }
 
     /// A submitted task of `dev` (stored), in `mode`.

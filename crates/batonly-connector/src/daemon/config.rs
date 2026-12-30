@@ -3311,12 +3311,14 @@ pub fn load_all_shared_skills(
 
 /// Every agent's shared skills that load at a start: [`load_all_shared_skills`],
 /// with one skill per shared agent left out while any live grant on that
-/// agent marks it `never` or `ask` ([`crate::owner_skills::held_back::holds_back`]).
-/// One workspace (OpenClaw) or `SOUL.md` (Hermes) serves every friend of a
-/// shared agent, so a skill an active friend's grant does not allow must
-/// not be loaded at all; a per-requester agent's copies choose their own
-/// sets ([`skills_for`]). With `[sharing] multiple_requesters` on a shared
-/// agent the filter is not applied (out of scope; see connector.md).
+/// agent leaves it out (explicit `never`, or an unlisted skill whose default
+/// is `never` or `ask`; [`crate::owner_skills::held_back::holds_back`]). An
+/// explicit `ask` keeps the skill loaded and waiting. One workspace
+/// (OpenClaw) or `SOUL.md` (Hermes) serves every friend of a shared agent,
+/// so a skill an active friend's grant does not allow must not be loaded at
+/// all; a per-requester agent's copies choose their own sets
+/// ([`skills_for`]). With `[sharing] multiple_requesters` on a shared agent
+/// the filter is not applied (out of scope; see connector.md).
 ///
 /// # Errors
 ///
@@ -6482,10 +6484,12 @@ skills = [{ id = "summarise" }, { id = "send-email", name = "Send email" }]
     }
 
     /// #44: on a shared agent (one workspace or SOUL.md for every friend)
-    /// a skill any active Mode 1/2 grant marks `never` or `ask` is not
-    /// loaded at all. With an auto grant (no holder) it loads; when the old
-    /// grant has ended it loads for the new grant; a per-requester agent
-    /// and `multiple_requesters` are left to their own rules.
+    /// a skill any active Mode 1/2 grant leaves out (explicit `never`, or an
+    /// unlisted skill whose default is `never` or `ask`) is not loaded at
+    /// all; an explicit `ask` stays loaded and waits. With an auto grant (no
+    /// holder) it loads; when the old grant has ended it loads for the new
+    /// grant; a per-requester agent and `multiple_requesters` are left to
+    /// their own rules.
     #[test]
     #[allow(clippy::too_many_lines)]
     fn a_shared_agent_does_not_load_a_skill_a_live_grant_holds_back() {

@@ -396,6 +396,37 @@ fn step3_per_requester_unknown_skill_uses_the_carried_set() {
             Decision::Admit { .. } | Decision::NeedsApproval { .. }
         ));
     }
+    // Empty carried set with the grant explicitly listing `summarise`: the
+    // legacy empty-copy shape knows that listed skill; an unlisted skill is
+    // still unknown, and an unreadable copy record fails closed for both.
+    let mut g = grant();
+    g.agents[0]
+        .skills
+        .insert("summarise".into(), SkillPolicy::Auto);
+    g.agents[0].default_skill_policy = SkillPolicy::Ask;
+    let mut r = request();
+    r.mode = Mode::BHosts;
+    r.caps = None;
+    r.credential = None;
+    let mut o = offer();
+    o.skills.insert("tone".into());
+    o.carried_skills = Some(std::collections::BTreeSet::new());
+    r.skill_id = Some("summarise".into());
+    assert!(matches!(
+        admit(Some(&g), &r, &ctx(&o)).decision,
+        Decision::Admit { .. }
+    ));
+    r.skill_id = Some("tone".into());
+    assert_eq!(
+        rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+        Some(TaskReason::SkillUnknown)
+    );
+    o.carried_unreadable = true;
+    r.skill_id = Some("summarise".into());
+    assert_eq!(
+        rejected_with(&admit(Some(&g), &r, &ctx(&o)).decision),
+        Some(TaskReason::SkillUnknown)
+    );
     // Shared offer (no carried set): the connector-wide offered set is used.
     let mut g = grant();
     g.agents[0].default_skill_policy = SkillPolicy::Auto;

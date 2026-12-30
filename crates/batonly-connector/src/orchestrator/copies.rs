@@ -136,6 +136,15 @@ pub trait CopyGate: Send + Sync {
         None
     }
 
+    /// Whether the copy record for `grant`'s requester could not be read:
+    /// when true, an empty [`Self::carried_skills`] set means failure, not
+    /// a copy that carries nothing, and admission refuses every named
+    /// skill as `skill_unknown` (fail closed, never the loaded superset).
+    fn carried_skills_unreadable(&self, grant: &Grant, agent_id: &str) -> bool {
+        let _ = (grant, agent_id);
+        false
+    }
+
     /// Whether task `t`'s runtime context was minted in its requester's
     /// live copy (an empty one: no).
     fn owns_context(&self, t: &TaskRecord) -> bool;

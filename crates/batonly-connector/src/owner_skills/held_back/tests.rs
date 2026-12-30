@@ -90,7 +90,7 @@ fn one_named_friend_switching_on() {
     let maya = dev(1);
     let p = [named(&maya, "Maya")];
     // Shared agent: the skill stays off until the friend's access ends or
-    // the owner lets them use it (Dee).
+    // the owner lets them use it.
     let f = held(&[friend_grant(&maya, Some(SkillPolicy::Never))], &p);
     assert_eq!(
         left_out_lines("trip-planner", &f),
@@ -108,7 +108,7 @@ fn one_named_friend_switching_on() {
             "To let Maya use it: batonly grant issue Maya --skill trip-planner=auto",
         ]
     );
-    // Per-requester copy: the friend keeps what they had (Dee).
+    // Per-requester copy: the friend keeps what they had.
     let mut f = held(&[friend_grant(&maya, Some(SkillPolicy::Never))], &p);
     f[0].own_copy = true;
     assert_eq!(
@@ -204,15 +204,48 @@ fn several_friends_switching_on() {
         ],
         &[named(&maya, "Maya")],
     );
+    // Shared agent with one friend leaving the skill out: the skill stays
+    // off for everyone, so no card waits while it is off.
     assert_eq!(
         left_out_lines("trip-planner", &f),
         [
-            "2 friends' access leaves out trip-planner. While it's on:".to_owned(),
-            "  Maya: every card is refused".to_owned(),
-            format!("  A friend with no name (device {s}\u{2026}): every card waits for you"),
-            "To let one use it: batonly grant issue <friend> --skill trip-planner=auto".to_owned(),
+            "trip-planner stays off for now, so your friends' cards work as before. It starts once none of them leaves it out: end their access or let each use it.",
+            "To let one use it: batonly grant issue <friend> --skill trip-planner=auto",
         ]
     );
+    // A copy per requester with mixed friends: each friend's own outcome.
+    let mut per = f.clone();
+    for x in &mut per {
+        x.own_copy = true;
+    }
+    let lines = left_out_lines("trip-planner", &per);
+    assert_eq!(lines.len(), 3);
+    assert!(lines.contains(
+        &"Maya keeps what they had and does not get trip-planner. Their cards work as before. People you invite from now on get it.".to_owned()
+    ));
+    assert!(lines.contains(&format!(
+        "A friend with no name (device {s}\u{2026}) has access that leaves out trip-planner. While it's on, every card from that friend waits for you."
+    )));
+    assert!(lines.contains(
+        &"To let one use it: batonly grant issue <friend> --skill trip-planner=auto".to_owned()
+    ));
+    // Shared friends all on explicit ask: the skill loads and their cards
+    // wait.
+    let all_ask = held(
+        &[
+            friend_grant(&maya, Some(SkillPolicy::Ask)),
+            friend_grant(&d, Some(SkillPolicy::Ask)),
+        ],
+        &[named(&maya, "Maya")],
+    );
+    let lines = left_out_lines("trip-planner", &all_ask);
+    assert!(lines[0].contains("2 friends' access leaves out trip-planner. While it's on:"));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Maya: every card waits for you"))
+    );
+    assert!(!lines.iter().any(|l| l.contains("refused")));
 }
 
 #[test]

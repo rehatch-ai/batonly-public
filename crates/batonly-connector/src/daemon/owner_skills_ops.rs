@@ -258,9 +258,10 @@ impl OwnerSkillsSetup {
     }
 
     /// [`Self::would_load`] with the live grants given: on a shared agent
-    /// (one copy for every friend) a skill a live Mode 1/2 grant holds back
-    /// (`never` or `ask`) does not load, so the watch sees a grant change
-    /// that lets it load and restarts at the next quiet moment.
+    /// (one copy for every friend) a skill a live Mode 1/2 grant leaves out
+    /// (explicit `never`, or an unlisted skill whose default is `never` or
+    /// `ask`) does not load; an explicit `ask` stays loaded and waiting.
+    /// The watch sees a grant change that lets it load and restarts then.
     fn would_load_with(
         &self,
         cdir: &std::path::Path,
@@ -1069,9 +1070,10 @@ mod tests {
     }
 
     /// #44: `would_load` on a shared agent leaves out a skill a live
-    /// Mode 1/2 grant marks `never` or `ask`, so the watch sees the grant
-    /// change that lets it load (the old friend removed) and restarts then.
-    /// A per-requester agent and `multiple_requesters` are not filtered.
+    /// Mode 1/2 grant leaves out (explicit `never`, or unlisted with default
+    /// `never`/`ask`), so the watch sees the grant change that lets it load
+    /// and restarts then; an explicit `ask` stays loaded and waits. A
+    /// per-requester agent and `multiple_requesters` are not filtered.
     #[test]
     fn a_shared_agents_would_load_follows_the_live_grants() {
         use batonly_core::grant::{Grant, GrantStatus, SkillPolicy};

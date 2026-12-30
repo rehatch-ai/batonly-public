@@ -121,6 +121,10 @@ pub struct AgentOffer {
     /// `skill_unknown` even when the grant's default would be `ask` or
     /// `auto`: the copy has no text for it, so it cannot run there.
     pub carried_skills: Option<BTreeSet<String>>,
+    /// The copy record could not be read (`carried_skills` is then empty
+    /// as well): every named Mode 1/2 skill is `skill_unknown`, never a
+    /// fallback to the connector-wide loaded set.
+    pub carried_unreadable: bool,
     /// The caps beyond the wall clock the connector enforces in Mode 1
     /// (#284). None by default (O21: no proxy in the model path).
     pub mode1_caps: Mode1Caps,
@@ -818,6 +822,8 @@ fn evaluate(
     if let Some(s) = skill {
         let known = if req.mode == Mode::AHostsExecution {
             ctx.offer.mode3_skills.contains(s)
+        } else if ctx.offer.carried_unreadable {
+            false
         } else if let Some(carried) = &ctx.offer.carried_skills {
             carried.contains(s)
                 || (carried.is_empty() && listed.is_some() && ctx.offer.skills.contains(s))

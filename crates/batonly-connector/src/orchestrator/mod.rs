@@ -1565,12 +1565,17 @@ impl Orchestrator {
     ) -> AgentOffer {
         let mut o = self.offer_now(agent_id);
         if let Some(grant) = grant
-            && let Some(carried) = self
-                .copy_gate()
-                .and_then(|g| g.carried_skills(grant, agent_id))
+            && let Some(gate) = self.copy_gate()
+            && let Some(carried) = gate.carried_skills(grant, agent_id)
         {
-            o.loaded = carried.clone();
-            o.carried_skills = Some(carried);
+            if carried.is_empty() && gate.carried_skills_unreadable(grant, agent_id) {
+                o.loaded.clear();
+                o.carried_skills = Some(carried);
+                o.carried_unreadable = true;
+            } else {
+                o.loaded.clone_from(&carried);
+                o.carried_skills = Some(carried);
+            }
         }
         o
     }

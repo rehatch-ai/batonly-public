@@ -1,21 +1,19 @@
 //! The friends a switched-on skill holds back, and the terminal's and the
-//! log's words for them (C19 follow-up; Dee's words, 14 Dec).
+//! log's words for them (C19 follow-up).
 //!
-//! A switched-on skill is loaded into every card's prompt, so in Modes 1
-//! and 2 a friend whose grant does not let them use it (its own policy for
-//! the skill, or the grant's default, is `never` or `ask`) has every card
-//! refused or waiting while it is on ([`crate::policy`]'s loaded skills).
-//! "Held back" covers both, and stays true with "Ask me before each task"
-//! on.
+//! The list names friends whose active grant leaves a switched-on skill
+//! out: on a per-requester agent the friend's old copy keeps working and
+//! does not get the later skill; on a shared agent the skill stays off
+//! until no live grant holds it, or loads and waits for an explicit `ask`.
 //!
 //! Who counts: a peer with an active, unexpired grant for the agent that
 //! allows Mode 1 or 2. A pairing the owner marked as their own device is
 //! left out, of the list and of its count (one whose pairing file can't
 //! be read counts as a friend with no name). Names are the pairings'
 //! names, cleaned to text only ([`crate::notices::clean_text`]); a friend
-//! without one is named by
-//! [`nameless`] alone. Everything here is text only: names lose their
-//! control and invisible characters and their line breaks.
+//! without one is named by [`nameless`] alone. Everything here is text
+//! only: names lose their control and invisible characters and their
+//! line breaks.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,9 +30,10 @@ pub enum Held {
     /// The friend does not get the skill: the grant marks it `never`, or
     /// leaves it out with a silent default of `never` or `ask`.
     Refused,
-    /// The grant names the skill `ask`: every card waits for the owner as
-    /// before (on a per-requester copy the carried `ask` still applies to
-    /// every task; on a shared agent the skill stays loaded).
+    /// The grant names the skill `ask`: when the skill is loaded, every
+    /// card waits for the owner as before (on a per-requester copy the
+    /// carried `ask` applies to every task; on a shared agent the skill
+    /// stays loaded unless another friend leaves it out).
     Waits,
 }
 
@@ -251,10 +250,10 @@ fn label(f: &Friend) -> String {
 }
 
 /// What the terminal prints before "Switch it on?": the friends whose
-/// access leaves `skill` out. Empty when there are none. The words are
-/// Dee's: a per-requester friend keeps what they had (the later skill
-/// never reaches that copy); a shared agent holds the skill off until no
-/// live grant leaves it out; an explicit `ask` keeps its existing wait line.
+/// access leaves `skill` out. Empty when there are none. A per-requester
+/// friend keeps what they had (the later skill never reaches that copy);
+/// a shared agent holds the skill off until no live grant leaves it out;
+/// an explicit `ask` keeps its existing wait line.
 #[must_use]
 pub fn left_out_lines(skill: &str, friends: &[Friend]) -> Vec<String> {
     let let_line = |f: &Friend| match who(f) {
@@ -308,7 +307,8 @@ pub fn left_out_lines(skill: &str, friends: &[Friend]) -> Vec<String> {
         many => {
             let all_refused = many.iter().all(|f| f.held == Held::Refused);
             let all_own = many.iter().all(|f| f.own_copy);
-            let all_shared = many.iter().all(|f| !f.own_copy);
+            let on_shared = many.iter().any(|f| !f.own_copy);
+            let any_refused = many.iter().any(|f| f.held == Held::Refused);
             if all_refused && all_own {
                 return vec![
                     format!(
@@ -318,7 +318,10 @@ pub fn left_out_lines(skill: &str, friends: &[Friend]) -> Vec<String> {
                     format!("To let one use it: batonly grant issue <friend> --skill {skill}=auto"),
                 ];
             }
-            if all_refused && all_shared {
+            if on_shared && any_refused {
+                // A shared agent holds the skill off for everyone while any
+                // friend leaves it out, so cards work as before; an explicit
+                // ask does not make them wait while the skill is off.
                 return vec![
                     format!(
                         "{skill} stays off for now, so your friends' cards work as before. It starts once none of them leaves it out: end their access or let each use it."
@@ -326,16 +329,33 @@ pub fn left_out_lines(skill: &str, friends: &[Friend]) -> Vec<String> {
                     format!("To let one use it: batonly grant issue <friend> --skill {skill}=auto"),
                 ];
             }
+            if all_own && any_refused {
+                // A copy per requester: each friend keeps exactly what
+                // their own grant had; mixed friends get their own line.
+                let mut out = Vec::new();
+                for f in many.iter().take(LISTED) {
+                    out.push(match f.held {
+                        Held::Refused => refused_line(f),
+                        Held::Waits => wait_line(f),
+                    });
+                }
+                if many.len() > LISTED {
+                    out.push(format!(
+                        "and {} more (batonly grant list)",
+                        many.len() - LISTED
+                    ));
+                }
+                out.push(format!(
+                    "To let one use it: batonly grant issue <friend> --skill {skill}=auto"
+                ));
+                return out;
+            }
             let mut out = vec![format!(
                 "{} friends' access leaves out {skill}. While it's on:",
                 many.len()
             )];
             for f in many.iter().take(LISTED) {
-                let does = match f.held {
-                    Held::Refused => "every card is refused",
-                    Held::Waits => "every card waits for you",
-                };
-                out.push(format!("  {}: {does}", label(f)));
+                out.push(format!("  {}: every card waits for you", label(f)));
             }
             if many.len() > LISTED {
                 out.push(format!(
