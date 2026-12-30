@@ -1,7 +1,8 @@
-/* The list of cards (C33). Black and white like the card (C34); the bottom line and its links are one small grey
-   (#595959, the grey card.css uses for its plain lines). The dot is green while the owner's agent can take cards,
-   grey while it is off, and absent while the page does not know yet. */
-.card-list { color: #000; background: #fff; overflow-wrap: anywhere; } /* a long name or title wraps, never past the screen */
+/* The list of cards (C33), in the page's light grey with white rows and the site's wordmark at the head. The bottom
+   line and its links are one small grey (#595959, the grey card.css uses for its plain lines). The dot is green while
+   the owner's agent can take cards, grey while it is off, and absent while the page does not know yet. */
+.batonly-mark { display: block; width: 68px; height: 31px; margin: 0 auto 1.25rem; }
+.card-list { color: #000; background: var(--page, #f7f7fb); overflow-wrap: anywhere; } /* a long name or title wraps, never past the screen */
 .card-list .bad-link-line { margin: 0 0 .75rem; } /* #1791 */
 .card-list .bad-link-line:empty { margin: 0; }
 .card-list .paused-line { margin: 0 0 .75rem; }
@@ -14,13 +15,15 @@
 .card-list .agent-dot[hidden] { display: none; }
 .card-list .agent-dot[data-state="on"] { background: #1a7f37; }
 .card-list .agent-dot[data-state="off"] { background: #8c8c8c; }
-.card-list .list-question { margin: 0 0 1rem; }
+.card-list .list-question { margin: 0 0 .5rem; }
+.card-list .task-line { margin: 0 0 1rem; }
+.card-list .task-line[hidden] { display: none; }
 /* "Your cards" (C39): above the cards to pick. A row: the holder's small glove, the card's name, where it is (grey). */
 .card-list .your-cards[hidden] { display: none; }
 .card-list .your-cards-heading { font-size: 1.125rem; margin: 1rem 0 .5rem; }
 .card-list .mine-rows { list-style: none; margin: 0 0 .5rem; padding: 0; }
 .card-list .mine-row { margin: 0 0 .5rem; }
-.card-list .mine-row-button { width: 100%; text-align: left; color: #000; background: #fff; border: 1px solid #000; font: inherit; padding: .5rem 1rem; cursor: pointer; display: grid; grid-template-columns: auto 1fr; column-gap: .75rem; align-items: center; min-height: 2.75rem; }
+.card-list .mine-row-button { width: 100%; text-align: left; color: #000; background: #fff; border: 1px solid var(--line, #e4e4ec); border-radius: 14px; box-shadow: 0 1px 3px rgba(0, 0, 0, .06); font: inherit; padding: .75rem 1.125rem 1.5rem; cursor: pointer; display: grid; grid-template-columns: auto 1fr; column-gap: .75rem; align-items: center; min-height: 2.75rem; }
 .card-list .mine-glove { grid-row: span 2; width: 2rem; height: 2rem; }
 .card-list .mine-title { min-width: 0; }
 .card-list .mine-where { min-width: 0; font-size: .875rem; color: #595959; }
@@ -28,18 +31,21 @@
 .card-list .pieces-line:empty { margin: 0; }
 .card-list .card-rows { list-style: none; margin: 0 0 1.5rem; padding: 0; }
 .card-list .card-row { margin: 0 0 .5rem; }
-.card-list .card-row-button { width: 100%; text-align: left; color: #000; background: #fff; border: 1px solid #000; font: inherit; padding: .75rem 1rem; cursor: pointer; }
+.card-list .card-row-button { width: 100%; text-align: left; color: #000; background: #fff; border: 1px solid var(--line, #e4e4ec); border-radius: 14px; box-shadow: 0 1px 3px rgba(0, 0, 0, .06); font: inherit; padding: 1rem 1.125rem; cursor: pointer; }
 /* The owner lends nothing on this link (#861): Dee's two sentences in the rows' place. */
 .card-list .nothing-yet[hidden], .card-list .list-question[hidden] { display: none; }
 .card-list .nothing-line { margin: 0 0 1.5rem; overflow-wrap: anywhere; }
 .card-list .bottom-line { font-size: .875rem; color: #595959; margin: 0; }
-.card-list .terms-link { color: inherit; text-decoration: underline; }
+.card-list .bottom-line-text { display: block; }
+.card-list .terms-link, .card-list .forget-link { color: #595959; }
+.card-list .terms-link { text-decoration: underline; }
+.card-list .forget-link { background: none; border: 0; font: inherit; text-decoration: underline; }
 .page-sentence { margin: 3rem 1.5rem; overflow-wrap: anywhere; }
 /* An ending's title (C39): the page's heading, with its sentence close under it. */
 .page-title { margin: 3rem 1.5rem 0; font-size: 1.5rem; overflow-wrap: anywhere; }
 .page-title + .page-sentence { margin-top: .75rem; }
 /* A sentence screen's one button and, under it, a small grey line (C39: "Finish removing" and the other way out). */
-.page-button { margin: 0 1.5rem; font: inherit; }
+.page-button { margin: 0 1.5rem; font: inherit; border: 1px solid var(--purple, #5546e8); background: var(--purple, #5546e8); color: #fff; border-radius: 999px; padding: .75rem 1.5rem; min-height: 2.75rem; min-width: 2.75rem; }
 .page-note { margin: .75rem 1.5rem; font-size: .875rem; color: #595959; overflow-wrap: anywhere; }
 
 /* Real fingers (C41; Steerer and Dee, 15 Dec): "Terms" and "Forget this browser" keep their small grey type; only the

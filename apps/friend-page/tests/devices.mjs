@@ -175,7 +175,7 @@ try {
         expect(ask.length > 0 && ask.every(([, w, h]) => w >= 43.5 && h >= 43.5), `${what}, the Forget question: its buttons at least 44 by 44 px (${ask.map(([t, w, h]) => `${t} ${w.toFixed(1)}x${h.toFixed(1)}`).join("; ")})`);
 
         // A front taller than its face: no slide, no hint, the Pass button stays; a front that fits has both.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         const tall = await page.evaluate(() => {
           const box = document.querySelector(".hands-card");
           return { taller: box.scrollHeight > box.clientHeight, hint: !!document.querySelector(".slide-hint"), off: document.querySelector(".pass-stage").hasAttribute("data-no-slide"), pass: !!document.querySelector(".hands-pass .pass") };
@@ -283,7 +283,7 @@ try {
         expect(short.sent === "" && short.hold === "friend", `${what}: a short slide goes back and passes nothing (${short.sent}; ${short.hold})`);
 
         // A front taller than its face: a mouse slide passes nothing.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         {
           const box = await page.locator(".crd").boundingBox();
           await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -309,7 +309,7 @@ try {
           const touched = await page.evaluate(() => window.sent.map((m) => m.type).join());
           expect(touched === "pass_card", `${what}: a slide up by touch passes the card (${touched})`);
           // A front taller than its face: one finger scrolls the card, and nothing is passed.
-          await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+          await page.evaluate(() => { window.draw("tall"); });
           const tb = await page.locator(".hands-card").boundingBox();
           const tx = tb.x + tb.width / 2;
           const ty = tb.y + tb.height * 0.8;
@@ -332,7 +332,7 @@ try {
           const s = (q) => getComputedStyle(document.querySelector(q));
           return { scheme: matchMedia("(prefers-color-scheme: dark)").matches, page: [s("html").backgroundColor, s("body").color], box: [s(".note-slip textarea").backgroundColor, s(".note-slip textarea").color] };
         });
-        expect(c.scheme && c.page.join() === "rgb(255, 255, 255),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on white, its boxes too (${JSON.stringify(c)})`);
+        expect(c.scheme && c.page.join() === "rgb(247, 247, 251),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on the light grey page, its boxes white too (${JSON.stringify(c)})`);
         await context.close();
       }
     } finally {
@@ -402,7 +402,7 @@ try {
               const want = mode === "too old" ? { marked: "ed25519", text: TOO_OLD } : { marked: "webassembly", text: SAFETY_SETTING };
               expect(r.marked === want.marked && r.shown, `${what}: the sentence is shown (${r.marked})`);
               expect(r.text === want.text, `${what}: Dee's sentence alone, nothing else on the page ("${r.text}")`);
-              expect(r.colours === "rgb(0, 0, 0),rgb(255, 255, 255)" && r.size >= 16, `${what}: black on white, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
+              expect(r.colours === "rgb(0, 0, 0),rgb(247, 247, 251)" && r.size >= 16, `${what}: black on the light grey page, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
               expect(r.app === 0, `${what}: nothing of the page is drawn`);
               const other = requests.filter((u) => { const p = new URL(u); return p.origin !== site.origin || !(p.pathname === "/" || /\.(js|css)$/.test(p.pathname)); });
               expect(other.length === 0 && sockets.length === 0, `${what}: only the page's own files are fetched, no WebSocket, no .wasm${other.length || sockets.length ? ` (${[...other, ...sockets].join(", ")})` : ""}`);

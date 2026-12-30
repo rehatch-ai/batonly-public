@@ -28,11 +28,15 @@ test('the list: name, question, one button per card, "Something else", the botto
   go(ON);
   go(CARDS_MSG);
   assert.equal(one(root, 'agent-name').textContent, "Sam's agent");
+  assert.equal(root.children[0].getAttribute('class'), 'batonly-mark', 'the Batonly wordmark heads the list');
+  assert.equal(root.children[0].getAttribute('aria-label'), 'Batonly');
   assert.equal(one(root, 'list-question').textContent, 'What can it do for you?');
+  assert.equal(one(root, 'list-question').nextSibling, one(root, 'task-line'), 'the new line is directly under the question');
+  assert.equal(one(root, 'task-line').textContent, "Pick one. Sam's agent does it on Sam's computer, and the result comes back here. Sam and the AI company the agent uses can see what you send.");
   const rows = byClass(root, 'card-row-button');
   assert.deepEqual(rows.map((b) => b.textContent), ['Plan a trip', 'Summarise a document', 'Something else']);
   assert.ok(rows.every((b) => b.tagName === 'BUTTON' && b.getAttribute('type') === 'button'));
-  assert.equal(one(root, 'bottom-line-text').textContent, 'Nothing to install. Sam can see what you send.');
+  assert.equal(one(root, 'bottom-line-text').textContent, '', 'the who-can-see line is in the line under the question');
 });
 
 test('nothing lent on this link (#861): the line in the rows\' place, no button; the cards replace it when they come', () => {
@@ -44,7 +48,8 @@ test('nothing lent on this link (#861): the line in the rows\' place, no button;
   assert.equal(one(root, 'nothing-yet').hidden, false);
   assert.equal(one(root, 'nothing-line').textContent, "Sam's agent offers nothing on this link. Ask Sam to switch something on and send you a new link.");
   assert.equal(one(root, 'nothing-yet').all().some((n) => n.tagName === 'BUTTON'), false, 'no button');
-  assert.equal(one(root, 'bottom-line-text').textContent, 'Nothing to install. Sam can see what you send.');
+  assert.equal(one(root, 'task-line').hidden, true, 'the new line is not shown when nothing is switched on');
+  assert.equal(one(root, 'bottom-line-text').textContent, '', 'the who-can-see line is in the line under the question');
   go(CARDS_MSG);
   assert.equal(one(root, 'nothing-yet').hidden, true);
   assert.equal(one(root, 'list-question').hidden, false);
@@ -160,7 +165,8 @@ test('the owner\'s name changes: every line follows, and "Forget this browser" a
   go(CARDS_MSG);
   go({ ...CARDS_MSG, ownerName: null });
   assert.equal(one(root, 'agent-name').textContent, "Your friend's agent");
-  assert.equal(one(root, 'bottom-line-text').textContent, 'Nothing to install. Your friend can see what you send.');
+  assert.equal(one(root, 'task-line').textContent, "Pick one. Your friend's agent does it on your friend's computer, and the result comes back here. Your friend and the AI company the agent uses can see what you send.");
+  assert.equal(one(root, 'bottom-line-text').textContent, '');
   assert.equal(root.all().filter((n) => n.textContent === 'Forget this browser').length, 1, 'one link, not two');
   one(root, 'forget-link').click();
   assert.equal(one(root, 'forget-ask-text').textContent, 'This removes your cards from this browser. To come back you need a new link from your friend.');
