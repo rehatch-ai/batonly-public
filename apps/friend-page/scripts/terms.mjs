@@ -1,7 +1,7 @@
 // The three pages of terms/ (C75, #1645): the friend's terms at /terms, the
 // Beta Terms at /beta-terms and the Privacy notice at /privacy. Each is read
 // from its ONE text file, the relay's figures are filled in from the one place
-// they are kept (apps/friend-page/terms/retention.json), the one date
+// they are kept (apps/friend-page/terms/retention.json), the page's date
 // from terms/release.json, and the text becomes HTML for
 // its page at build time. Node's own modules only, so the release check
 // (scripts/check-terms.mjs) runs without installing anything.
@@ -16,7 +16,7 @@
 //     `  - ` items inside an item, an item's own paragraph indented by two
 //     spaces after a blank line, and **bold** inside a line;
 //   - `{{relay.<name>}}` for a figure of retention.json,
-//     `{{release.last_changed}}` for the date of release.json, and
+//     `{{release.last_changed}}` for the page's date in release.json, and
 //     `{{open.<name>}}` for a sentence still open, kept in the one block of
 //     open sentences at the top of its file (between two `---` lines, one
 //     `name: sentence` line each, and `#` comment lines);
@@ -70,23 +70,32 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /**
- * @typedef {{ approved: boolean, approved_by: string, date: string, open_points: string[] }} Release
+ * @typedef {{ approved: boolean, approved_by: string, dates: Record<PageName, string>, open_points: string[] }} Release
  */
 
 /**
- * release.json: the approval and the one date of all three pages. Anything unexpected in it is an error.
+ * release.json: the approval and each page's date. Anything unexpected in it is an error.
  * @param {string} text
  * @returns {Release}
  */
 export function parseRelease(text) {
   const raw = JSON.parse(text);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("release.json is not an object");
-  const keys = ["about", "approved", "approved_by", "date", "open_points"];
+  const keys = ["about", "approved", "approved_by", "dates", "open_points"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) throw new Error(`release.json: unknown key ${k}`);
   for (const k of keys) if (!Object.hasOwn(raw, k)) throw new Error(`release.json has no ${k}`);
   if (typeof raw.approved !== "boolean") throw new Error("release.json: approved must be true or false");
   if (typeof raw.approved_by !== "string") throw new Error("release.json: approved_by must be a string");
-  if (!isDate(raw.date)) throw new Error("release.json: date must be a real day, YYYY-MM-DD");
+  const dates = raw.dates;
+  if (dates === null || typeof dates !== "object" || Array.isArray(dates)) {
+    throw new Error("release.json: dates must be an object of page dates");
+  }
+  const pages = Object.keys(PAGES);
+  for (const k of Object.keys(dates)) if (!pages.includes(k)) throw new Error(`release.json: dates has an unknown page ${k}`);
+  for (const p of pages) {
+    if (!Object.hasOwn(dates, p)) throw new Error(`release.json: dates has no ${p}`);
+    if (!isDate(dates[p])) throw new Error(`release.json: dates.${p} must be a real day, YYYY-MM-DD`);
+  }
   if (!Array.isArray(raw.open_points) || raw.open_points.some((/** @type {unknown} */ p) => typeof p !== "string")) {
     throw new Error("release.json: open_points must be a list of sentences");
   }
@@ -153,22 +162,28 @@ export function splitOpen(file) {
 
 /**
  * The text with every slot filled in: {{relay.<name>}} from retention.json,
- * {{release.last_changed}} from release.json, {{open.<name>}} from the
- * file's block of open sentences. An unknown name is an error, and so is a
- * brace left over, or an open sentence the text does not use.
+ * {{release.last_changed}} from this page's date in release.json,
+ * {{open.<name>}} from the file's block of open sentences. An unknown name
+ * is an error, and so is a brace left over, or an open sentence the text
+ * does not use.
  * @param {string} body
  * @param {Record<string, number>} retention
  * @param {Release} release
  * @param {Record<string, string>} [open]
+ * @param {PageName} [page]
  */
-export function fillSlots(body, retention, release, open = {}) {
+export function fillSlots(body, retention, release, open = {}, page = "terms") {
   /** @type {Set<string>} */
   const used = new Set();
   const filled = body.replace(SLOT, (_, /** @type {string} */ name) => {
     const m = /^(relay|release|open)\.([a-z_]+)$/.exec(name);
     const [kind, key] = [m?.[1], m?.[2] ?? ""];
     if (kind === "relay" && Object.hasOwn(retention, key)) return String(retention[key]);
-    if (kind === "release" && key === "last_changed") return longDate(release.date);
+    if (kind === "release" && key === "last_changed") {
+      const day = release.dates[page];
+      if (!day) throw new Error(`release.json has no date for page ${page}`);
+      return longDate(day);
+    }
     if (kind === "open" && Object.hasOwn(open, key)) {
       used.add(key);
       return /** @type {string} */ (open[key]);
@@ -189,12 +204,12 @@ export function fillSlots(body, retention, release, open = {}) {
  * @param {string} [appVersion] the app's terms version (terms.rs); unchecked when not given
  * @returns {string[]}
  */
-export function releaseProblems(release, bodies, open = {}, appVersion = release.date) {
+export function releaseProblems(release, bodies, open = {}, appVersion = release.dates["beta-terms"]) {
   /** @type {string[]} */
   const problems = [];
-  if (appVersion !== release.date) {
+  if (appVersion !== release.dates["beta-terms"]) {
     problems.push(
-      `the app's terms version (apps/desktop/src-tauri/src/terms.rs, VERSION) is ${appVersion}, not the pages' date ${release.date}: when the Beta Terms go live it changes with them, so every owner is asked again`,
+      `the app's terms version (apps/desktop/src-tauri/src/terms.rs, VERSION) is ${appVersion}, not the Beta Terms date ${release.dates["beta-terms"]}: when the Beta Terms go live it changes with them, so every owner is asked again`,
     );
   }
   if (release.approved !== true) problems.push("the pages are not marked approved (release.json: approved is false)");
@@ -377,7 +392,7 @@ export function loadPages(over = {}) {
   for (const name of /** @type {PageName[]} */ (Object.keys(PAGES))) {
     try {
       const { open, text } = splitOpen(over.texts?.[name] ?? readFileSync(pageFile(name), "utf8"));
-      const body = fillSlots(text, retention, release, open);
+      const body = fillSlots(text, retention, release, open, name);
       pages[name] = { ...renderTerms(body), body, open };
     } catch (e) {
       throw new Error(`${PAGES[name]}: ${e instanceof Error ? e.message : String(e)}`);
