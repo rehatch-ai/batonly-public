@@ -18463,18 +18463,29 @@ async fn a_revoked_link_friend_is_never_granted_again() {
         h.wire().meta(&noted).unwrap().is_some()
     })
     .await;
-    // As if the process stopped between the grant and the accept: neither
-    // the record's mark nor the pin-side note was written (the record
-    // first, so no pass in between writes the note again).
+    // As if the process had stopped between the grant and the accept:
+    // neither the record's mark nor the pin-side note was written. Stop it
+    // first, so no cleanup pass can read the old mark while the files are
+    // being made to look like that crash state, then start it again.
+    drop(s);
+    drop(h);
+    daemon.shutdown().await;
     invite_store(&b_dir)
         .update(&id2, |r| {
             r.holder_admitted = false;
             Ok(())
         })
         .unwrap();
-    h.wire()
-        .delete_meta(&format!("invite_admitted/{}", tablet.device()))
+    let wire = batonly_connector::daemon::wire::WireStore::open(
+        &batonly_connector::daemon::connector_dir(&b_dir).join("wire.sqlite"),
+    )
+    .unwrap();
+    wire.delete_meta(&format!("invite_admitted/{}", tablet.device()))
         .unwrap();
+    drop(wire);
+    let daemon = start_sharer(&b_dir, &relay, None).await;
+    let h = daemon.handle();
+    let mut s = Socket::open(&b_dir).await;
     let rf = batonly_connector::invites::link_ref(&link2.to_link()).unwrap();
     s.ok("invite.stop", json!({"link_ref": rf})).await;
     until_b("the unfinished admission undone", || {

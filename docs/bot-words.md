@@ -146,3 +146,19 @@ The first sentence the bot posts on an idea is E1. Later sentences on the same i
 
 ### E6. Needs more information
 > To weigh this idea we still need: {the missing ones, from: the problem you have; who has it; what you tried}. Please add them to this post. I've labeled it `needs info`, and it stays open.
+
+## F. Feedback replies (sent by hand)
+
+The maintainer sends these by hand; nothing is automatic.
+
+### F1. Question back
+
+> Thank you for telling us. Which computer do you use, which Batonly version, and which screen were you on?
+
+### F2. Fixed (only after that version is released and checked)
+
+> Version {version} fixes this. Thank you for helping us find it.
+
+### F3. Idea
+
+> Thank you for the idea. We read every one.

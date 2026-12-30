@@ -34,6 +34,7 @@
     SHARE_START_TEXT,
     SHARE_START_TITLE,
     turnOnFailureCode,
+    unsupportedTurnOnFailure,
     type Program,
     type Programs,
     type TurnedOn,
@@ -81,6 +82,8 @@
   let failure = $state<Failure | null>(null);
   // Item 895: the failure is the doctor refusing OpenClaw's own leftover settings: "Show these settings" comes first.
   let refused = $state(false);
+  // A0b (#68): the failure names a runtime version Batonly does not support; the "Turn sharing on first..." line is hidden.
+  let versionNotice = $state(false);
   // What the failure's button does: press "Turn sharing on" again, or watch again.
   let again = $state<"turn_on" | "watch">("turn_on");
   // G21: the subscription warning's providers while it shows.
@@ -107,6 +110,7 @@
     stop = null;
     starting = false;
     again = "turn_on";
+    versionNotice = false;
     failure = failureFor(DENIED);
     waitedOut = null;
     if (later) clearTimeout(later);
@@ -155,6 +159,7 @@
     if (!yes || gone || busy || starting || own !== null || failure === null || failure.code === DENIED) return;
     failure = null;
     refused = false;
+    versionNotice = false;
     again = "turn_on";
   };
   onMount(() => {
@@ -169,6 +174,7 @@
     line = { shares: line.other, other: line.shares };
     failure = null;
     refused = false;
+    versionNotice = false;
     // The failure's branch gives way to the button's: keep the keyboard on the link.
     await tick();
     document.querySelector<HTMLElement>('[data-testid="share-start-other"]')?.focus();
@@ -249,6 +255,7 @@
     busy = true;
     failure = null;
     refused = false;
+    versionNotice = false;
     keyBack = false;
     let r: TurnedOn;
     try {
@@ -263,10 +270,16 @@
       if (!LEFT_AS_IT_WAS.includes(code)) {
         own = null;
         again = "turn_on";
-        const said = turnOnFailureCode(e, code);
-        // Its own fix ("Check again") where it has words; else "Try again". Either presses "Turn sharing on" again.
-        const words = failureFor(said);
-        failure = words.unknown && words.title === failureFor(null).title ? failureFor(said, { fix: "try_again" }) : words;
+        const unsupported = unsupportedTurnOnFailure(e, code);
+        versionNotice = unsupported !== null;
+        if (unsupported) {
+          failure = unsupported;
+        } else {
+          const said = turnOnFailureCode(e, code);
+          // Its own fix ("Check again") where it has words; else "Try again". Either presses "Turn sharing on" again.
+          const words = failureFor(said);
+          failure = words.unknown && words.title === failureFor(null).title ? failureFor(said, { fix: "try_again" }) : words;
+        }
       } else if (confirmOwn) {
         // Cancel on the second question: back to the first screen, unchanged (Dee).
         own = null;
@@ -323,7 +336,7 @@
 {:else}
   <section class="start" aria-labelledby="share-start-title" data-testid="share-start">
     <h2 id="share-start-title">{SHARE_START_TITLE}</h2>
-    <p data-testid="share-start-text">{SHARE_START_TEXT}</p>
+    {#if !versionNotice}<p data-testid="share-start-text">{SHARE_START_TEXT}</p>{/if}
     <p class="muted" data-testid="share-start-background">{BACKGROUND_LINE}</p>
     {#if starting}
       <p class="muted" role="status" data-testid="share-start-starting">{STARTING_WATCH_LINE}</p>
@@ -346,7 +359,7 @@
         busy={busy}
         onFix={() => (again === "watch" ? watch() : void press())}
         testid="share-start-failed" />
-      {@render programLine()}
+      {#if !versionNotice}{@render programLine()}{/if}
     {:else}
       <button class="primary" disabled={busy} onclick={() => void press()} data-testid="share-start-turn-on">{TURN_ON}</button>
       {@render programLine()}

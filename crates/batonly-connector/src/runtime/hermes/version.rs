@@ -835,23 +835,42 @@ pub fn grey_warning(f: &crate::runtime::program_trust::Finding) -> String {
     )
 }
 
-/// The refusal for a [`Verdict`] reason, with what B can do.
-fn refusal(why: &str, can_opt_in: bool) -> String {
+/// The code-and-parameters part of a refusal reason, before its `): `.
+fn reason_prefix(why: &str) -> String {
+    why.split_once("): ")
+        .map_or_else(|| why.to_owned(), |(p, _)| format!("{p})"))
+}
+
+/// A0b (#68): a refusal with its code (and parameters) in front, the
+/// terminal words for the Hermes version found, then what B can do.
+fn refusal(why: &str, line: &str, can_opt_in: bool) -> String {
+    let version = crate::version_words::shown_version(Some(line));
+    let words = crate::version_words::terminal_hermes(version.as_deref());
+    let mut answer = crate::version_words::with_prefix(&reason_prefix(why), &words);
+    if let Some((_, detail)) = why.split_once("): ")
+        && !detail.is_empty()
+    {
+        answer.push(' ');
+        answer.push_str(detail);
+    }
     if can_opt_in {
         format!(
-            "{why}. Install Hermes at commit {REVIEWED_COMMIT}, or set {} = true under [runtime] in connector.toml to serve it anyway",
+            "{answer} Install Hermes at commit {REVIEWED_COMMIT}, or set {} = true under [runtime] in connector.toml to serve it anyway",
             crate::runtime::UNREVIEWED_VERSION_OPT_IN
         )
     } else {
-        format!("{why}. Install Hermes at commit {REVIEWED_COMMIT} from a git checkout")
+        format!("{answer} Install Hermes at commit {REVIEWED_COMMIT} from a git checkout")
     }
 }
 
 /// The refusal of a Hermes that needs its own home (#1312), opt-in or
-/// not: what to install, and how to point the connector at it.
+/// not: the terminal words, then what to install and how to point the
+/// connector at it.
 fn unsupported_refusal(why: &str) -> String {
+    let words = crate::version_words::terminal_hermes(None);
     format!(
-        "{why}. Install Hermes at commit {REVIEWED_COMMIT} from a git checkout beside it, in a folder that only you can change (for example `scripts/contract/install-hermes.sh pinned ~/hermes-pinned`), then {} (or put it first on the PATH the connector runs with)",
+        "{} Install Hermes at commit {REVIEWED_COMMIT} from a git checkout beside it, in a folder that only you can change (for example `scripts/contract/install-hermes.sh pinned ~/hermes-pinned`), then {} (or put it first on the PATH the connector runs with)",
+        crate::version_words::with_prefix(&reason_prefix(why), &words),
         hermes_bin_advice()
     )
 }
@@ -922,11 +941,14 @@ pub(crate) fn check_installed_against(
             Ok((line, dir))
         }
         ((Verdict::Unreviewed(why), _, _), Serving::Mode3) => Err(mode3_refusal(&why)),
-        ((Verdict::Unreviewed(why), _, _), Serving::Shared { .. }) => Err(refusal(&why, true)),
-        ((Verdict::Unknown(why), _, _), _) => Err(refusal(&why, false)),
+        ((Verdict::Unreviewed(why), line, _), Serving::Shared { .. }) => {
+            Err(refusal(&why, &line, true))
+        }
+        ((Verdict::Unknown(why), line, _), _) => Err(refusal(&why, &line, false)),
         ((Verdict::Unsupported(why), _, _), _) => Err(unsupported_refusal(&why)),
         ((Verdict::Reviewed, _, None), _) => Err(refusal(
             &format!("{HERMES_VERSION_UNKNOWN}: `hermes --version` names no install directory"),
+            "unknown",
             false,
         )),
     }
@@ -1047,7 +1069,11 @@ mod tests {
         );
         let err = check(&bin, scratch, false).unwrap_err();
         assert!(
-            err.contains("set allow_unreviewed_runtime_version = true"),
+            err.contains("Can't share Hermes")
+                && err.contains("Batonly works with Hermes at commit")
+                && err.contains("Nothing was changed")
+                && err.contains(REVIEWED_COMMIT)
+                && err.contains("set allow_unreviewed_runtime_version = true"),
             "{err}"
         );
         // The opt-in serves it.
@@ -1135,6 +1161,11 @@ mod tests {
             let err = check(&bin, dir.path(), allow).unwrap_err();
             assert!(err.starts_with("hermes_version_unsupported"), "{err}");
             assert!(err.contains(REVIEWED_COMMIT), "{err}");
+            assert!(
+                err.contains("Can't tell which version of Hermes this is.")
+                    && err.contains("Batonly works with Hermes at commit"),
+                "{err}"
+            );
             assert!(
                 err.contains("install-hermes.sh pinned ~/hermes-pinned"),
                 "{err}"
@@ -1474,7 +1505,14 @@ mod advice_tests {
         if cfg!(windows) {
             assert!(advice.contains(EXAMPLES[3].0), "{advice}");
         }
-        assert!(unsupported_refusal("x").contains(&advice));
+        let refusal = unsupported_refusal("hermes_version_unsupported (reviewed=b5f15a6d3188): x");
+        assert!(refusal.contains(&advice), "{refusal}");
+        assert!(
+            refusal.contains("Can't tell which version of Hermes this is.")
+                && refusal.contains("Batonly works with Hermes at commit")
+                && refusal.contains(REVIEWED_COMMIT),
+            "{refusal}"
+        );
     }
 }
 

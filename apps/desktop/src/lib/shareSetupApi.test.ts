@@ -58,6 +58,20 @@ describe("what this computer has", () => {
       { folder: "/opt/homebrew/bin", version: null, verdict: "not_allowed_anyone" },
     ]);
   });
+  it("carries each version problem from share_detect (A0b, #68)", () => {
+    const v = detectView({
+      openclaw: { config: "found", program: true, version: "2026.12.24", verdict: "not_supported", version_problem: "openclaw_too_new" },
+      hermes: { version: null, verdict: "not_supported", version_problem: "hermes_unreadable" },
+      hermes_found: [{ folder: "/Users/alex/bin", version: null, verdict: "unknown", version_problem: "hermes_unreadable" }],
+    });
+    expect(v.found).toEqual([
+      { runtime: "openclaw", version: "2026.12.24", verdict: "not_supported", versionProblem: "openclaw_too_new" },
+      { runtime: "hermes", version: null, verdict: "not_supported", versionProblem: "hermes_unreadable" },
+    ]);
+    expect(v.hermesFound).toEqual([
+      { folder: "/Users/alex/bin", version: null, verdict: "unknown", versionProblem: "hermes_unreadable" },
+    ]);
+  });
   it("asks share_detect", async () => {
     mocked.shareDetect.mockResolvedValue({ openclaw: null, hermes: null });
     await expect(shareSetupApi.detect()).resolves.toEqual({ found: [], existing: null, hermesFound: [], setUp: false });
