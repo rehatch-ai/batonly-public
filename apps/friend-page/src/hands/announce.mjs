@@ -15,6 +15,7 @@ export function spokenWords(m, { headingRead = false } = {}) {
   if (!headingRead && m?.heading) parts.push(m.heading);
   if (m?.line) parts.push(m.line);
   if (m?.slip?.text) parts.push(m.slip.text);
+  if (m?.lastFinishedPiece) parts.push(m.lastFinishedPiece);
   if (m?.question) parts.push(m.question);
   return parts.map(asSentence).filter(Boolean).join(' ');
 }

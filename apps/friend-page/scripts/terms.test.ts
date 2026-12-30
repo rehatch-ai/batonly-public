@@ -32,7 +32,7 @@ const releaseText = readFileSync(RELEASE_FILE, "utf8");
 const releaseJson = JSON.parse(releaseText);
 const APPROVED = JSON.stringify({ ...releaseJson, approved: true, approved_by: "Sam", open_points: [] });
 const withRelease = (over: Record<string, unknown>) => JSON.stringify({ ...JSON.parse(APPROVED), ...over });
-const appTermsText = `pub const VERSION: &str = "${releaseJson.date}";\n`;
+const appTermsText = `pub const VERSION: &str = "${releaseJson.dates["beta-terms"]}";\n`;
 const pagesWith = (texts: Record<string, string>, release = APPROVED, app = appTermsText) =>
   loadPages({ texts: { privacy: "# P\n\nWords.\n", ...texts }, releaseText: release, retentionText, appTermsText: app });
 const NAMES = Object.keys(PAGES) as (keyof typeof PAGES)[];
@@ -54,13 +54,16 @@ describe("the repository's three pages", () => {
 
   it("are Dee's texts word for word: only slots differ, each standing for exactly her words", () => {
     // Each slot in a file stands where Dee's text has a figure or the date; filled in with the
-    // values of today's release.json and retention.json, the texts read exactly as her files did on 15 Dec 2026.
+    // values of today's release.json and retention.json, the texts read as approved (terms and Beta Terms 15 Dec 2026, privacy corrections 30 Dec 2026).
     const want = {
       terms: ["Last changed: 15 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
       "beta-terms": ["Last changed: 15 December 2026", "the record of your computer itself 12 months after it last connected."],
-      privacy: ["Last changed: 15 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
-        "until 12 months after that computer last connected.", "They are deleted after 3 days, so those can last 3 days longer."],
+      privacy: ["Last changed: 30 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
+        "until 12 months after that computer last connected.",
+        "roughly what kind of message it is, for example a task, an answer or an invite link.",
+        "They are marked for deletion after 3 days and are usually gone within 5, so those can last that much longer.",
+        "Both see your internet address. When you download an update, its file name also shows the version and the kind of computer."],
     };
     for (const n of NAMES) for (const s of want[n]) expect(t.pages[n]?.body, `${n}: ${s}`).toContain(s);
   });
@@ -98,7 +101,7 @@ describe("the repository's three pages", () => {
       // version, which changes in an app release.
       const left = t.problems.filter((p) => !/^an open point is left: |^the app's terms version /.test(p));
       expect(left).toEqual([]);
-      expect(t.problems.length > 0).toBe(t.release.open_points.length > 0 || t.appVersion !== t.release.date);
+      expect(t.problems.length > 0).toBe(t.release.open_points.length > 0 || t.appVersion !== t.release.dates["beta-terms"]);
     } else {
       expect(t.problems.join("\n")).toMatch(/not marked approved/);
     }
@@ -157,24 +160,37 @@ describe("a block of sentences still open, at the top of a text", () => {
 
 describe("release.json", () => {
   it("refuses an unknown key, a missing key, or a value of the wrong kind", () => {
+    const dates = releaseJson.dates;
     for (const [over, want] of [
       [{ signed: "Sam" }, /unknown key signed/],
       [{ approved: "yes" }, /true or false/],
       [{ approved_by: 1 }, /approved_by must be a string/],
-      [{ date: "2027-02-30" }, /real day/],
-      [{ date: "15 December 2026" }, /real day/],
+      [{ dates: [] }, /dates must be an object/],
+      [{ dates: { ...dates, privacy: "2027-02-30" } }, /dates\.privacy must be a real day/],
+      [{ dates: { ...dates, privacy: "15 December 2026" } }, /dates\.privacy must be a real day/],
       [{ open_points: "none" }, /list of sentences/],
     ] as const) {
       expect(() => parseRelease(withRelease(over)), JSON.stringify(over)).toThrow(want);
     }
     const { about: _about, ...noAbout } = JSON.parse(APPROVED);
     expect(() => parseRelease(JSON.stringify(noAbout))).toThrow(/has no about/);
+    const { privacy: _privacy, ...noPrivacy } = dates;
+    expect(() => parseRelease(withRelease({ dates: noPrivacy }))).toThrow(/has no privacy/);
+    expect(() => parseRelease(withRelease({ dates: { ...dates, extra: "2026-12-15" } }))).toThrow(/unknown page extra/);
   });
 
-  it("the date is written as the pages write it", () => {
+  it("each page's date is written as the pages write it, and changing one does not change another", () => {
     expect(longDate("2026-12-15")).toBe("15 December 2026");
     expect(longDate("2027-01-04")).toBe("4 January 2027");
-    expect(pagesWith({}, withRelease({ date: "2027-01-04" })).pages["beta-terms"]?.body).toContain("Last changed: 4 January 2027");
+    const privacyText = "# P\n\nLast changed: {{release.last_changed}}\n";
+    const beta = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, "beta-terms": "2027-01-04" } }));
+    expect(beta.pages["beta-terms"]?.body).toContain("Last changed: 4 January 2027");
+    expect(beta.pages.terms?.body).toContain("Last changed: 15 December 2026");
+    expect(beta.pages.privacy?.body).toContain("Last changed: 30 December 2026");
+    const privacy = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, privacy: "2027-01-04" } }));
+    expect(privacy.pages.privacy?.body).toContain("Last changed: 4 January 2027");
+    expect(privacy.pages.terms?.body).toContain("Last changed: 15 December 2026");
+    expect(privacy.pages["beta-terms"]?.body).toContain("Last changed: 15 December 2026");
   });
 });
 
@@ -221,9 +237,9 @@ describe("the release check", () => {
     expect(one("# Terms\n\nA todo list, and a box of xx.\n")).toBe("");
   });
 
-  it("fails until the app's terms version is the pages' date, so every owner is asked again with the new Beta Terms", () => {
+  it("fails until the app's terms version is the Beta Terms date, so every owner is asked again with the new Beta Terms", () => {
     expect(one(body, APPROVED, 'pub const VERSION: &str = "2026-12-08";\n')).toMatch(
-      /app's terms version \(apps\/desktop\/src-tauri\/src\/terms\.rs, VERSION\) is 2026-12-08, not the pages' date/,
+      /app's terms version \(apps\/desktop\/src-tauri\/src\/terms\.rs, VERSION\) is 2026-12-08, not the Beta Terms date/,
     );
     expect(() => one(body, APPROVED, "const V: &str = \"x\";\n")).toThrow(/no single/);
     // Today's app: the repository's terms.rs is read when no other text is given.
@@ -337,6 +353,9 @@ describe("the relay's figures", () => {
     expect(() => fillSlots("{{open.nope}}", r, rel)).toThrow(/do not have/);
     expect(() => fillSlots("{{release.date}}", r, rel)).toThrow(/do not have/);
     expect(fillSlots("{{ relay.file_max_days }}", r, rel)).toBe(String(r.file_max_days));
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "terms")).toBe("15 December 2026");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("15 December 2026");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("30 December 2026");
     // A half-written slot is an error too, never shown as it is.
     expect(() => fillSlots("at most {{relay.file_max_days} days", r, rel)).toThrow(/not a whole slot/);
     expect(() => fillSlots("at most relay.file_max_days}} days", r, rel)).toThrow(/not a whole slot/);

@@ -105,12 +105,12 @@ describe("Start another card needs no card the friend sees waiting", () => {
     }
   });
 
-  it("an older in-flight conversation of an offered card, hidden behind its newer task, does not hide it", async () => {
+  it("an older in-flight conversation of an offered card keeps its own row behind its newer task and hides the button", async () => {
     const { root, page, emit } = setup();
     emit({ type: "tasks", tasks: [doneCard, task("older", "trip", "agent", "working", 5 * 86400000), task("newer", "trip", "friend", "not_done", 2000)] });
     await settle();
     await openDone(root);
-    expect(startAnother(root)?.textContent).toBe("Start another card");
+    expect(startAnother(root)).toBeNull();
     page.stop();
   });
 

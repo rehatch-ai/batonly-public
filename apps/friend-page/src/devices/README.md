@@ -49,7 +49,7 @@ C67 (wiring the real engine): keep `browserFits` the first thing `main.ts` does,
   the heading, the region says the rest. Nothing is announced when a card is first opened.
 - **The card turned over** (`glove/pass-view.mjs`): the face not up is `inert` and `aria-hidden`, so the back is read
   in place of the front.
-- **Real fingers** (Steerer, 15 Dec): every button that is not a gap inside the sentence takes a finger over at least
+- **Real fingers** (decided 15 Dec): every button that is not a gap inside the sentence takes a finger over at least
   44 by 44 CSS px, the usual phone size (`card.css`, `hands.css`, `forget.css`). On the list, "Terms" and "Forget this
   browser" keep their small grey type; only their areas grow to 44 px, and the two never overlap (Dee; `list.css`).
 - **A refused pass** (Dee, 15 Dec): the card comes back to the friend's hand with the cause on the pale red slip, the
@@ -78,6 +78,6 @@ C67 (wiring the real engine): keep `browserFits` the first thing `main.ts` does,
   and by touch in Chromium; dark mode; and the built page in a browser made too old and in one with WebAssembly off.
 
 Not tried here: a real finger on a real phone, and the iPhone Simulator and the Android emulator. Sam passes his one
-card by sliding it on a phone with a home bar before the merge into `develop` (Sam, via Steerer, 15 Dec).
+card by sliding it on a phone with a home bar before the merge into `develop` (the maintainer, 15 Dec).
 
 Windows: nothing here is specific to an operating system.

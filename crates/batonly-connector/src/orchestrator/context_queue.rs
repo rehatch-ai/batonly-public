@@ -313,7 +313,7 @@ impl Orchestrator {
                 has_tag_chars: false,
                 mode3: t.mode3.clone(),
             };
-            let offer = &self.offer_now(&t.agent_id);
+            let offer = &self.offer_for(&t.agent_id, grant.as_ref());
             let mode3_ctx = self.mode3_context(t.mode, &t.agent_id, &t.requester, Some(&t.task_id));
             let admission = policy::recheck_after_wait(
                 grant.as_ref(),

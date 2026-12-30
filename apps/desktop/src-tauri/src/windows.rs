@@ -127,6 +127,7 @@ pub const WINDOW_ONLY: &[(&str, Window)] = &[
     // N10 § 2.3), and "See why", which brings `main` to the front.
     ("offer_invite_facts", Window::Sharing),
     ("offer_invite_copy", Window::Sharing),
+    ("offer_invite_stop", Window::Sharing),
     ("sharing_see_why", Window::Sharing),
     // "Show these settings" (item 895): opens `main` on "Is everything
     // ready?", which offers the removal behind its own question.
@@ -147,6 +148,43 @@ pub fn only_window(command: &str) -> Option<Window> {
         .iter()
         .find(|(c, _)| *c == command)
         .map(|(_, w)| *w)
+}
+
+/// Commands both `main` and `sharing` may call (and `decide` may not). The
+/// clipboard write belongs here: both windows have copy controls, it takes
+/// text only from the app's own windows and changes nothing else, and the
+/// decision box has no copy control.
+pub const MAIN_AND_SHARING: &[&str] = &["copy_text"];
+
+/// Whether window `w` may call `command`: the one window of [`WINDOW_ONLY`],
+/// both `main` and `sharing` for [`MAIN_AND_SHARING`], else `main` only.
+#[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
+#[must_use]
+pub fn allowed_in(command: &str, w: Window) -> bool {
+    if let Some(only) = only_window(command) {
+        return only == w;
+    }
+    if MAIN_AND_SHARING.contains(&command) {
+        return matches!(w, Window::Main | Window::Sharing);
+    }
+    w == Window::Main
+}
+
+/// Refuses unless the calling web view and its window are one of `windows`
+/// (`copy_text` takes only `main` or `sharing`). The same label check as
+/// [`require`], for a command more than one window may call.
+pub fn require_one_of<R: Runtime>(
+    webview: &Webview<R>,
+    windows: &[Window],
+) -> Result<(), WrongWindow> {
+    if windows
+        .iter()
+        .any(|w| webview.label() == w.label() && webview.window().label() == w.label())
+    {
+        Ok(())
+    } else {
+        Err(WrongWindow)
+    }
 }
 
 /// The code a command answers when the wrong window calls it. Nobody sees
