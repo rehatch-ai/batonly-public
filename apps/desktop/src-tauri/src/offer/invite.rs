@@ -1,5 +1,5 @@
 //! "Copy invite link" on "What should your agent offer?" (C44 part 2,
-//! #1445). Three `sharing`-only commands, each with its label check first:
+//! #1445). Four `sharing`-only commands, each with its label check first:
 //!
 //! - [`offer_invite_facts`]: what the press needs to know before any link
 //!   is made: the program, whether this is Windows, whether an AI key for
@@ -14,6 +14,11 @@
 //!   press in this window is the yes, N10 § 2.3) and takes it once
 //!   (`invite.link`). The link goes to the page once, for the clipboard; it
 //!   is never logged, kept or sent in an event.
+//! - [`offer_invite_stop`]: ends the one link `offer_invite_copy` just made
+//!   when the clipboard refuses it, so no live link stays unknown to the
+//!   owner. Takes the link, sends the connector only its one-way reference
+//!   (`invite.stop`), and returns success or failure; it never logs or keeps
+//!   the link. `sharing` only; no terms gate (it only narrows).
 //! - [`sharing_see_why`]: "See why" when sharing is switched on but not
 //!   working: opens the main window on Settings, Sharing, as the sharing
 //!   icon's menu does (`Target::SharingSettings`). Changes nothing.
@@ -41,6 +46,9 @@ const MAKE_WITHIN: Duration = Duration::from_secs(60);
 /// `invite.link` is a read from memory. Neither call is sent again on a
 /// lost connection: a link is handed out once.
 const LINK_WITHIN: Duration = Duration::from_secs(10);
+/// `invite.stop` is a queued commit (store and relay close); the app waits
+/// at most as long as the read above.
+const STOP_WITHIN: Duration = Duration::from_secs(10);
 
 /// The owner's codes of making a link (errors.md § Invite), and the
 /// connector's own when it can't be reached; any other is `command_failed`.
@@ -54,6 +62,7 @@ pub(crate) const INVITE_CODES: &[&str] = &[
     "invite.six_words_on",
     "invite.stopped",
     "invite.too_many_links",
+    "invite.unknown_link",
     "no_connector",
     "connector_not_running",
     "connect_failed",
@@ -282,6 +291,43 @@ pub async fn offer_invite_copy<R: Runtime>(
         }
         _ => Err(IpcError::new("command_failed")),
     }
+}
+
+/// Ends the one link just made, when copying it failed: the clipboard
+/// refused it, so no unknown live link stays. `sharing` only; no terms gate
+/// (it only narrows). Takes the link, sends only its one-way reference
+/// (`invite.stop`), and returns success or failure; never logs or keeps it.
+///
+/// # Errors
+///
+/// `wrong_window`, the codes of [`INVITE_CODES`], or `command_failed`.
+#[tauri::command]
+pub async fn offer_invite_stop<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Arc<Approvals>>,
+    link: String,
+) -> Result<(), IpcError> {
+    windows::require(&webview, Window::Sharing)?;
+    let stop = stop_params(&link)?;
+    let client = state
+        .control()
+        .ok_or_else(|| IpcError::new("no_connector"))?;
+    let _ = client
+        .call("invite.stop", stop, Some("invites"), STOP_WITHIN, false)
+        .await
+        .map_err(|e| ipc_of(&e.error().code))?;
+    Ok(())
+}
+
+/// `invite.stop`'s arguments for `link`: only its one-way reference, never
+/// the link itself. A link that does not parse is refused as
+/// `invite.unknown_link`; nothing is logged or kept.
+fn stop_params(link: &str) -> Result<Map<String, Value>, IpcError> {
+    let link_ref = batonly_connector::invites::link_ref(link)
+        .map_err(|_| IpcError::new("invite.unknown_link"))?;
+    let mut stop = Map::new();
+    stop.insert("link_ref".to_owned(), Value::String(link_ref));
+    Ok(stop)
 }
 
 /// "See why": the main window comes to the front on Settings, with its
