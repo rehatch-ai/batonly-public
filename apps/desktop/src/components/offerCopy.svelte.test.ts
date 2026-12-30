@@ -71,6 +71,7 @@ function deps(over: Record<string, unknown> = {}) {
     facts: vi.fn(async () => facts()),
     make: vi.fn(async () => ({ link: LINK })),
     write: vi.fn(async (_t: string) => {}),
+    stop: vi.fn(async (_l: string) => {}),
     turnOn: vi.fn(async () => ({ on: true }) as const),
     seeWhy: vi.fn(async () => {}),
     onKeyBox: vi.fn(),
@@ -152,17 +153,39 @@ describe("a press that copies at once", () => {
     expect(text("offer-copy-line")).toBe(LINK_COPIED);
   });
 
-  it("says a clipboard that refused, keeps the button's words, and clears it at the next press", async () => {
+  it("a failed copy ends the live link again, keeps the button's words, and clears at the next press", async () => {
     const d = deps({ write: vi.fn(async () => Promise.reject(new Error("denied"))) });
     start(d);
     await press("offer-copy-invite");
+    expect(d.stop).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(text("offer-copy-line")).toBe(COPY_FAILED);
+    expect(q("offer-copy-link-open")).toBeNull();
     expect(text("offer-copy-invite")).toBe(COPY_INVITE);
     expect(q("offer-one-person")).toBeNull();
     d.write.mockResolvedValue(undefined);
     await press("offer-copy-invite");
     expect(q("offer-copy-line")).toBeNull();
     expect(d.make).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed copy whose link also fails to stop says a link is still open and offers End that link, never showing it", async () => {
+    const d = deps({
+      write: vi.fn(async () => Promise.reject(new Error("denied"))),
+      stop: vi.fn(async () => Promise.reject(new Error("stop_failed"))),
+    });
+    start(d);
+    await press("offer-copy-invite");
+    expect(d.stop).toHaveBeenCalledExactlyOnceWith(LINK);
+    expect(text("offer-copy-line")).toBe(COPY_FAILED);
+    expect(text("offer-copy-link-open")).toContain("is still open");
+    expect(text("offer-copy-end-link")).toBe("End that link");
+    expect(document.body.textContent).not.toContain("secret-part");
+    // It tries again from the button and lets go once the link ends.
+    d.stop.mockResolvedValue(undefined);
+    await press("offer-copy-end-link");
+    expect(d.stop).toHaveBeenCalledTimes(2);
+    expect(q("offer-copy-link-open")).toBeNull();
+    expect(q("offer-copy-end-link")).toBeNull();
   });
 
   it("says a link that couldn't be made in the owner's words for its code", async () => {
