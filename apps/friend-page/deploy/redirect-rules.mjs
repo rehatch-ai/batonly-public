@@ -1,10 +1,11 @@
 // The zone redirect on batonly.ai (C42, #1443), written from SITE_REDIRECTS in
-// deploy/targets.mjs: one Cloudflare Single Redirect rule per address, each a
-// static 302 to the page's own address that drops the query string. The
-// browser keeps the link's fragment over the redirect by itself, and it never
-// reaches Cloudflare. The rules sit in front of the main site's Pages project
-// (batonly-site), so its old /pair page and its own terms pages are no longer
-// reached at those addresses.
+// deploy/targets.mjs: one Cloudflare Single Redirect rule for /pair, a static
+// 302 to the page's own address that drops the query string. The browser keeps
+// the link's fragment over the redirect by itself, and it never reaches
+// Cloudflare. The rule sits in front of the main site's Pages project
+// (batonly-site), so its old /pair page is never reached at /pair; the main
+// site keeps serving its own /terms, /beta-terms and /privacy pages (30 Dec
+// decision).
 //
 //   node deploy/redirect-rules.mjs
 //     prints the rules as the body of a PUT to the zone's
@@ -12,7 +13,7 @@
 //     API). Put on Sam's account by whoever Steerer names
 //     (docs/dev/friend-page-release.md, "Go-live"); a PUT replaces every rule
 //     of that phase, so any other redirect rule of the zone is added to it
-//     first. Then `node deploy/check-live.mjs redirect` checks each address.
+//     first. Then `node deploy/check-live.mjs redirect` checks it.
 //
 // Reads nothing secret and sends nothing.
 

@@ -38,13 +38,11 @@ describe("the page's addresses", () => {
     expect(PAIR_REDIRECT.to.includes("?") || PAIR_REDIRECT.to.includes("#")).toBe(false);
   });
 
-  it("send batonly.ai/terms, /beta-terms and /privacy to the page's own copies in the same redirect (C42)", () => {
+  it("redirect only batonly.ai/pair to the page, leaving terms, beta-terms and privacy to the main site (C42)", () => {
     expect(SITE_REDIRECTS.map((r: { from: string; to: string; status: number }) => [r.from, r.to, r.status])).toEqual([
       ["https://batonly.ai/pair", "https://pair.batonly.ai/", 302],
-      ["https://batonly.ai/terms", "https://pair.batonly.ai/terms", 302],
-      ["https://batonly.ai/beta-terms", "https://pair.batonly.ai/beta-terms", 302],
-      ["https://batonly.ai/privacy", "https://pair.batonly.ai/privacy", 302],
     ]);
+    expect(SITE_REDIRECTS.map((r: { name: string }) => r.name)).toEqual(["pair"]);
     expect(PAIR_REDIRECT).toBe(SITE_REDIRECTS[0]);
   });
 
