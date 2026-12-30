@@ -1743,9 +1743,10 @@ jobs:
       # batonly-desktop lib test target is 3.3 GiB, not 5.5 GiB (16 Dec 2026).
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    # 45 minutes: this leg took 21 minutes on a cold hosted runner (trial run
-    # 51893877113). The Intel leg is two parts of its own, below.
-    timeout-minutes: 45
+    # 60 minutes: this leg took 21 minutes on a cold hosted runner (trial run
+    # 51893877113), and 32-34 minutes in the two recent green runs on main.
+    # The Intel leg is two parts of its own, below.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # The Intel leg is not in this matrix: it is check-macos-x64-1 and -2

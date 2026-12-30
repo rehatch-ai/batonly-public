@@ -487,7 +487,7 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         self.assertIn("\n    needs: [changes, check-macos-x64-1, check-macos-x64-2]\n", summary)
         mac = job_block(self.text, "check-macos")
         self.assertNotIn("macos-x64", mac.split("\n\n", 1)[0].split("    steps:")[0].replace("macos-x64-1 and -2", "").replace("`clippy + test (macos-x64)`", ""))
-        self.assertIn("\n    timeout-minutes: 45\n", mac)
+        self.assertIn("\n    timeout-minutes: 60\n", mac)
         needs_list = re.search(r"\n  merge-gate:\n    name: merge gate\n    needs:\n((?:      - .*\n)+)", self.text).group(1)
         for job in ("check-macos-x64-1", "check-macos-x64-2", "check-macos-x64"):
             self.assertIn(f"      - {job}\n", needs_list)
