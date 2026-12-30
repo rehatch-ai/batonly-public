@@ -221,6 +221,17 @@ class OutsideTests(unittest.TestCase):
         self.assertIn("Linux x86_64", last_two[1])
         self.assertIn("macOS arm64", last_two[2])
 
+    def test_the_builder_app_name_is_accepted_beside_the_bot(self):
+        data = json.loads(read(self.root, "docs/works-with-runs.json"))
+        data["runs"][0]["confirmed_by"] = "batonly-builder[bot]"
+        data["runs"][1]["confirmed_by"] = "batonly-bot"
+        write(self.root, "docs/works-with-runs.json", json.dumps(data, indent=2) + "\n")
+        self.assertEqual(run(self.root, "--write").returncode, 0)
+        self.assertEqual(run(self.root, "--check").returncode, 0)
+        rows = block_rows(self.root)
+        for name in ("batonly-builder[bot]", "batonly-bot"):
+            self.assertTrue(any(("| %s (run 1955) |" % name) in row for row in rows), name)
+
     def test_a_bad_link_or_date_is_refused(self):
         base = {"name": "Alex", "runtime": "hermes", "version": "x", "system": "Linux x86_64",
                 "date": "2026-12-24", "link": "https://example.org/report"}
@@ -324,6 +335,17 @@ class Refresh(unittest.TestCase):
         # --write then brings the doc in step.
         self.assertEqual(run(self.root, "--write").returncode, 0)
         self.assertEqual(run(self.root, "--check").returncode, 0)
+
+    def test_refresh_accepts_the_builder_app_actor_beside_the_old_name(self):
+        self.runs["workflow_runs"][1]["triggering_actor"]["login"] = "batonly-builder[bot]"
+        self.write_fake()
+        r = run(self.root, "--refresh", "--repo", "example/repo", env=self.env())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(read(self.root, "docs/works-with-runs.json"))
+        self.assertEqual({x["confirmed_by"] for x in data["runs"]}, {"batonly-builder[bot]"})
+        self.assertEqual(run(self.root, "--write").returncode, 0)
+        self.assertEqual(run(self.root, "--check").returncode, 0)
+        self.assertIn("| batonly-builder[bot] (run 11) |", read(self.root, "docs/works-with.md"))
 
     def test_refresh_fails_and_keeps_the_file_when_a_leg_did_not_pass(self):
         before = read(self.root, "docs/works-with-runs.json")
