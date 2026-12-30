@@ -45,8 +45,8 @@ use batonly_connector::instances::{InstanceId, InstanceSettings};
 use batonly_connector::mode2::{Mode2Settings, bind_mode1, mode1_prices};
 use batonly_connector::owner_skills::{self, Root, RootKind};
 use batonly_connector::runtime::fake::{Behaviour, FakeAdapter, openclaw_like};
-use batonly_connector::runtime::hermes::instances::copy_adapter::GatewayOpener;
 use batonly_connector::runtime::hermes::instances::InstanceGateway;
+use batonly_connector::runtime::hermes::instances::copy_adapter::GatewayOpener;
 use batonly_connector::runtime::openclaw::instances::{
     ArchiveCache, CopyProxies, InstancesConfig, OpenClawInstances, ProxyTarget,
 };
@@ -300,10 +300,7 @@ fn loaded_names(loaded: &BTreeMap<String, Vec<SharedSkill>>) -> Vec<String> {
         .collect()
 }
 
-fn owner_setup(
-    roots: &[Root],
-    loaded: &BTreeMap<String, Vec<SharedSkill>>,
-) -> OwnerSkillsSetup {
+fn owner_setup(roots: &[Root], loaded: &BTreeMap<String, Vec<SharedSkill>>) -> OwnerSkillsSetup {
     let loaded_pairs = loaded
         .get(AGENT)
         .into_iter()
@@ -556,15 +553,17 @@ impl SharedGateway {
 /// `skill.list`'s row for `skill` says a restart is waiting to apply it.
 async fn waiting_for_skill(b_dir: &Path, skill: &str) -> bool {
     let mut s = Socket::open(b_dir).await;
-    let v = s
-        .ok("skill.list", json!({"agent": AGENT}))
-        .await;
-    let rows = v["skills"].as_array().unwrap_or_else(|| panic!("no skills in {v}"));
+    let v = s.ok("skill.list", json!({"agent": AGENT})).await;
+    let rows = v["skills"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no skills in {v}"));
     let row = rows
         .iter()
         .find(|r| r["name"].as_str() == Some(skill))
         .unwrap_or_else(|| panic!("no row for {skill} in {v}"));
-    row["waiting"].as_bool().unwrap_or_else(|| panic!("no waiting flag in {row}"))
+    row["waiting"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("no waiting flag in {row}"))
 }
 
 /// As `connector run` does for the next start: build the shared runtime
@@ -577,13 +576,19 @@ async fn restart_shared(
     cdir: &Path,
     old_daemon: Daemon,
     old_adapter: Arc<OpenClawAdapter>,
-) -> (Daemon, Arc<OpenClawAdapter>, BTreeMap<String, Vec<SharedSkill>>) {
+) -> (
+    Daemon,
+    Arc<OpenClawAdapter>,
+    BTreeMap<String, Vec<SharedSkill>>,
+) {
     old_daemon.shutdown().await;
     old_adapter.stop().await;
     let loaded = loaded_map(cdir);
     let shared = loaded.get(AGENT).cloned().unwrap_or_default();
     let adapter = gw.adapter(&shared).await;
-    let daemon = gw.start_daemon(b_dir, relay, roots, &loaded, adapter.clone()).await;
+    let daemon = gw
+        .start_daemon(b_dir, relay, roots, &loaded, adapter.clone())
+        .await;
     (daemon, adapter, loaded)
 }
 
@@ -611,8 +616,12 @@ async fn shared_openclaw_old_friend_keeps_working_after_new_skill_switch() {
     owner_skills::set_something_else(&cdir, AGENT, true).unwrap();
 
     let loaded0 = loaded_map(&cdir);
-    let adapter0 = gw.adapter(loaded0.get(AGENT).cloned().unwrap_or_default().as_slice()).await;
-    let daemon0 = gw.start_daemon(&b_dir, &relay, &roots, &loaded0, adapter0.clone()).await;
+    let adapter0 = gw
+        .adapter(loaded0.get(AGENT).cloned().unwrap_or_default().as_slice())
+        .await;
+    let daemon0 = gw
+        .start_daemon(&b_dir, &relay, &roots, &loaded0, adapter0.clone())
+        .await;
     let h = daemon0.handle();
     let old_grant = h.issue_tied(&old_dev, &old_grant_spec()).await.unwrap();
     drop(h);
@@ -645,7 +654,11 @@ async fn shared_openclaw_old_friend_keeps_working_after_new_skill_switch() {
     // Old friend: old card and plain "Something else" still complete.
     let r = h
         .orchestrator()
-        .handle_request(&old_dev, None, card_pass(&old_grant, OLD, "the old task", 1))
+        .handle_request(
+            &old_dev,
+            None,
+            card_pass(&old_grant, OLD, "the old task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -738,10 +751,16 @@ async fn shared_openclaw_old_friend_keeps_working_after_new_skill_switch() {
     let loaded = loaded_map(&cdir);
     let shared = loaded.get(AGENT).cloned().unwrap_or_default();
     let adapter = gw.adapter(&shared).await;
-    daemon = gw.start_daemon(&b_dir, &relay, &roots, &loaded, adapter.clone()).await;
+    daemon = gw
+        .start_daemon(&b_dir, &relay, &roots, &loaded, adapter.clone())
+        .await;
     let h = daemon.handle();
     assert!(
-        gw.workspace().join("skills").join(NEW).join("SKILL.md").is_file(),
+        gw.workspace()
+            .join("skills")
+            .join(NEW)
+            .join("SKILL.md")
+            .is_file(),
         "the new skill did not load after the old friend was removed"
     );
 
@@ -751,7 +770,11 @@ async fn shared_openclaw_old_friend_keeps_working_after_new_skill_switch() {
     let new_grant = h.issue_tied(&new_dev, &new_grant_spec()).await.unwrap();
     let r = h
         .orchestrator()
-        .handle_request(&new_dev, None, card_pass(&new_grant, NEW, "the new task", 1))
+        .handle_request(
+            &new_dev,
+            None,
+            card_pass(&new_grant, NEW, "the new task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -1004,13 +1027,18 @@ async fn openclaw_copies_old_friend_keeps_old_skill_and_new_copy_gets_new() {
         old_ws.join("skills").join(OLD).join("SKILL.md").is_file(),
         "old friend's copy lost its old skill file"
     );
-    let old_text = std::fs::read_to_string(old_ws.join("skills").join(OLD).join("SKILL.md")).unwrap();
+    let old_text =
+        std::fs::read_to_string(old_ws.join("skills").join(OLD).join("SKILL.md")).unwrap();
     assert!(old_text.contains(OLD_BODY));
 
     // The old friend's old card and plain question still complete.
     let r = h
         .orchestrator()
-        .handle_request(&old_dev, None, card_pass(&old_grant, OLD, "the old task", 1))
+        .handle_request(
+            &old_dev,
+            None,
+            card_pass(&old_grant, OLD, "the old task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -1086,7 +1114,11 @@ async fn openclaw_copies_old_friend_keeps_old_skill_and_new_copy_gets_new() {
     assert!(new_text.contains(NEW_BODY));
     let r = h
         .orchestrator()
-        .handle_request(&new_dev, None, card_pass(&new_grant, NEW, "the new task", 1))
+        .handle_request(
+            &new_dev,
+            None,
+            card_pass(&new_grant, NEW, "the new task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -1179,14 +1211,8 @@ async fn start_hermes_run(
     .unwrap();
     let proxy = Arc::new(proxy);
     let cfg = hermes_cfg();
-    let mut inputs: CopiesInputs = copies_inputs(
-        &cfg,
-        None,
-        Some((&proxy, &endpoint)),
-        loaded,
-        None,
-    )
-    .unwrap();
+    let mut inputs: CopiesInputs =
+        copies_inputs(&cfg, None, Some((&proxy, &endpoint)), loaded, None).unwrap();
     let settings = InstanceSettings {
         hermes_min_free_memory_mb: 1,
         ..InstanceSettings::default()
@@ -1246,14 +1272,8 @@ async fn start_hermes_run(
             Ok(Arc::new(f) as Arc<dyn RuntimeAdapter>)
         })
     };
-    let copies = build_hermes_copies(
-        icfg,
-        facts,
-        Some(opener),
-        Arc::clone(&inputs.skills),
-        None,
-    )
-    .unwrap();
+    let copies =
+        build_hermes_copies(icfg, facts, Some(opener), Arc::clone(&inputs.skills), None).unwrap();
     let HermesCopies {
         instances,
         front,
@@ -1351,7 +1371,11 @@ async fn hermes_copies_old_friend_keeps_old_soul_and_new_copy_gets_new() {
     // Old friend's old card and plain question still complete.
     let r = h
         .orchestrator()
-        .handle_request(&old_dev, None, card_pass(&old_grant, OLD, "the old task", 1))
+        .handle_request(
+            &old_dev,
+            None,
+            card_pass(&old_grant, OLD, "the old task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -1423,7 +1447,11 @@ async fn hermes_copies_old_friend_keeps_old_soul_and_new_copy_gets_new() {
     );
     let r = h
         .orchestrator()
-        .handle_request(&new_dev, None, card_pass(&new_grant, NEW, "the new task", 1))
+        .handle_request(
+            &new_dev,
+            None,
+            card_pass(&new_grant, NEW, "the new task", 1),
+        )
         .await;
     let t = terminal(&h, &r, T).await;
     assert_eq!(
@@ -1436,9 +1464,17 @@ async fn hermes_copies_old_friend_keeps_old_soul_and_new_copy_gets_new() {
     // The copy's runtime was actually sent the card's words.
     let sent = format!(
         "{:?}",
-        run.fakes.lock().unwrap().get(new_copy.as_str()).unwrap().submissions()
+        run.fakes
+            .lock()
+            .unwrap()
+            .get(new_copy.as_str())
+            .unwrap()
+            .submissions()
     );
-    assert!(sent.contains("the new task"), "new copy was not sent the task: {sent}");
+    assert!(
+        sent.contains("the new task"),
+        "new copy was not sent the task: {sent}"
+    );
     run.daemon.shutdown().await;
 }
 
@@ -1507,7 +1543,11 @@ async fn explicit_ask_on_an_old_grant_still_waits_for_the_owner() {
         if t.state == TaskState::AuthRequired || t.state.is_terminal() {
             break t;
         }
-        assert!(tokio::time::Instant::now() < deadline, "task never waited: {:?}", t.state);
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never waited: {:?}",
+            t.state
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
     assert_eq!(
