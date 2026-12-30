@@ -2747,6 +2747,7 @@ mod tests {
                 verified_at: String::new(),
                 key_invalid: false,
                 joined_by_link: false,
+                safety_code_verified: false,
                 own_device: false,
                 own_device_held: false,
                 own_device_blocked: None,

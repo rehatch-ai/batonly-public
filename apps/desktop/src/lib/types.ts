@@ -237,6 +237,8 @@ export interface PeerView {
   key_invalid: boolean;
   /** Paired on an invite link (C53), not with the six words. */
   joined_by_link?: boolean;
+  /** Its words have been compared and matched. False for a device an invite link let in until a check matches. */
+  safety_code_verified?: boolean;
   /** This computer's user marked the device as their own (mode3.md § 14). Only they set and withdraw it. */
   own_device?: boolean;
   /** The mark is in effect: marked, and the pair is verified with today's safety words. Mode 3 also needs the other device's mark. */
@@ -252,7 +254,7 @@ export interface PeerView {
   own_device_since?: string;
   /** How the words were made: 2 is today's way, 1 "verified with the old code" (re-check offered, nothing blocked), 0 for a notice row. */
   code_version?: number;
-  /** RFC 3339: when this computer's user last said the words match; empty for a notice row. */
+  /** RFC 3339: when this computer's user last said the words match; empty when no words were compared or for a notice row. */
   verified_at?: string;
 }
 

@@ -1444,6 +1444,12 @@ fn json_rows(
         .map(|r| {
             let mut v = serde_json::to_value(r).unwrap_or_default();
             if let Some(m) = v.as_object_mut() {
+                // A device an invite link let in never compared words: leave
+                // its placeholder code and unmatched date out of the output.
+                if !r.safety_code_verified {
+                    m.remove("safety_code");
+                    m.remove("safety_code_verified_at");
+                }
                 m.insert("key_invalid".into(), r.enc_key_invalid().into());
                 // Always there, marked or not (the stored record leaves
                 // out a false one).
