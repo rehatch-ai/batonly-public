@@ -67,6 +67,16 @@ list when another is passed (`mineRows`), and a row opens its own task (`onOpen(
 drawn again (`refresh()`) once the list has taken a task, tasks or cards message. A pass the owner refused as declined has no task and shows the
 button too.
 
+## The last finished piece under a not-done slip
+
+When a card comes back `not_done` and it has a finished version (`versions` non-empty), the table keeps the slip and
+shows, under it, the last finished piece as it came back: the same back of a card as a done piece, with its version
+line, piece, file line and its `Save` and `Ask for a change` controls. One grey line above the piece reads
+"Your last finished piece", followed by " · " and its time in the same form as the "Your cards" rows ("2 hours ago"),
+from that version's end time (`endedAt`). With no finished version, the slip stands alone and there is no such
+section. The piece is kept in the same draft by the task's ID, so stepping versions, a change note and an opened file
+carry over when the card becomes `done`.
+
 ## The line at the Pass button (Sam, 15 Dec, item 606)
 
 From the top: the Pass button, "or slide the card up", the line, then the card, all outside the card's face (Dee,

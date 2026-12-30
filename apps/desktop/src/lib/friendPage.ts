@@ -242,6 +242,7 @@ export function mountFriendPage(
         channel.send(m);
       },
       newId: makeId,
+      now,
       drafts,
       pieceDrafts,
       onBack: close,

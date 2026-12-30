@@ -35,6 +35,7 @@ import { createAnnouncer } from './announce.mjs';
 import { COPIED, COPIED_MS, COPY_DETAILS, staysWithYou } from './card-causes.mjs';
 import { MOMENT, moment as momentOf } from './moment.mjs';
 import { listWords } from '../list/strings.mjs';
+import { agoText } from '../list/when.mjs';
 import { forgetsLine as forgetsWords, handsWords } from './strings.mjs';
 import { TERMS_DATE, recordAgreed, restoreAgreed, termsLineKind } from './terms-agree.mjs';
 
@@ -74,6 +75,7 @@ export function mountHands(container, {
   // `agreedBefore`, the terms date kept before that pass, which a refusal puts back.
   waiting = null,
   copy = (text) => (globalThis.navigator?.clipboard ? globalThis.navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))),
+  now = Date.now,
 } = {}) {
   const doc = container.ownerDocument;
   const el = (tag, cls, text) => {
@@ -134,6 +136,9 @@ export function mountHands(container, {
   // The line under the card.
   const line = el('p', 'hands-line');
   const slipEl = el('div', 'hands-slip');
+  // A not-done card that has finished versions: under its slip, the last finished piece as it came back.
+  const lastPieceEl = el('div', 'hands-last-piece');
+  lastPieceEl.hidden = true;
   const actions = el('div', 'hands-actions');
   // What a screen reader says when the moment changes: the words on screen, in one polite live region that is always
   // there (C41, announce.mjs).
@@ -148,7 +153,7 @@ export function mountHands(container, {
   root.addEventListener('pointerup', () => { byPointer = true; }, true);
   root.addEventListener('click', (e) => { byPointer = (e?.detail ?? 0) > 0; }, true);
   root.addEventListener('keydown', () => { byPointer = false; }, true);
-  root.append(back, heading, took, extra, passArea, tableEl, line, slipEl, actions, said.element);
+  root.append(back, heading, took, extra, passArea, tableEl, line, slipEl, lastPieceEl, actions, said.element);
   container.replaceChildren(root);
 
   let stage = null;
@@ -157,6 +162,8 @@ export function mountHands(container, {
   let cardView = null;
   let pieceView = null;
   let pieceFor = null;
+  let lastPieceView = null;
+  let lastPieceFor = null;
   let extraGlove = null;
 
   const termsKind = () => termsLineKind(agreedDate);
@@ -293,6 +300,10 @@ export function mountHands(container, {
     });
     pieceView = null;
     pieceFor = null;
+    lastPieceView = null;
+    lastPieceFor = null;
+    lastPieceEl.replaceChildren();
+    lastPieceEl.hidden = true;
   }
 
   function showTook(t) {
@@ -324,6 +335,53 @@ export function mountHands(container, {
     pieceFor = current.id;
     if (first) {
       forgetsFor = current.id; // a piece of another task on this table does not say it again
+      onForgetsTold?.();
+    }
+  }
+
+  // On a not-done card with versions, the slip stays, and under it the last finished piece as it came back: the
+  // latest version, with the same version line, piece, file line, Save and "Ask for a change" as a done card. Its
+  // time is the row's kind of time, from when that version ended. With no finished version there is no section.
+  function drawLastPiece() {
+    const t = current?.state === 'not_done' && Array.isArray(current.versions) && current.versions.length > 0 ? current : null;
+    if (!t) {
+      if (lastPieceView) {
+        lastPieceEl.replaceChildren();
+        lastPieceView = null;
+        lastPieceFor = null;
+      }
+      lastPieceEl.hidden = true;
+      return;
+    }
+    const last = t.versions[t.versions.length - 1];
+    const at = typeof last?.endedAt === 'string' && last.endedAt !== '' ? last.endedAt : t.since;
+    const clock = typeof now === 'function' ? now() : now;
+    const ago = agoText(at, clock);
+    const label = handsWords(name).lastFinishedPiece;
+    const lineText = ago ? `${label} · ${ago}` : label;
+    lastPieceEl.hidden = false;
+    if (lastPieceView && lastPieceFor === t.id) {
+      const line = lastPieceEl.querySelector('.hands-last-piece-line');
+      if (line && line.textContent !== lineText) line.textContent = lineText;
+      lastPieceView.redraw(t);
+      return;
+    }
+    const line = el('p', 'hands-last-piece-line', lineText);
+    const body = el('div', 'hands-last-piece-body');
+    lastPieceEl.replaceChildren(line, body);
+    const first = tellForgets && forgetsFor === null;
+    const forgetsLine = first || (forgetsFor !== null && forgetsFor === t.id) ? forgetsWords(name) : null;
+    lastPieceView = mountPiece(body, t, {
+      drafts: pieceDrafts,
+      ownerName: name,
+      onSave,
+      onOpenFile: (n) => send({ type: 'open_file', id: t.id, version: n }),
+      forgetsLine,
+      onPassBack: (msg) => send(msg),
+    });
+    lastPieceFor = t.id;
+    if (first) {
+      forgetsFor = t.id;
       onForgetsTold?.();
     }
   }
@@ -444,6 +502,7 @@ export function mountHands(container, {
     checkFit();
     passArea.hidden = !m.editable;
     drawPiece();
+    drawLastPiece();
 
     if (m.other === 'owner') {
       if (!extraGlove) extraGlove = mountGlove(extra, { side: 'agent', ownerName: name, flip: true, small: true });
@@ -550,6 +609,7 @@ export function mountHands(container, {
         // Kept in the piece's draft even while the back is not drawn, so it shows when it is.
         openedFile(pieceDrafts.get(current), msg.version, msg);
         pieceView?.redraw(current);
+        lastPieceView?.redraw(current);
       } else if (msg.type === 'error' && current?.state === SENT && msg.replyTo === current.id && passFile && isFileCode(msg.code)) {
         // The pass did not go because its file did not: the card is the friend's again, the file still on it, and the
         // line under "+ Add a file" says why (Dee, 15 Dec). No card was passed, so the terms line is as before.
@@ -573,6 +633,7 @@ export function mountHands(container, {
         const pd = pieceDrafts.get(current);
         for (const n of pendingFiles(pd)) openedFile(pd, n, { code: typeof msg.code === 'string' ? msg.code : 'file.failed' });
         pieceView?.redraw(current);
+        lastPieceView?.redraw(current);
         // An answer or a take-back the owner's computer refused: the buttons can be pressed again.
         answerSent = false;
         tookBack = false;
