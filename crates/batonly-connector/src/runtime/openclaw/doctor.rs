@@ -1087,6 +1087,10 @@ fn http_failure(e: &super::http::HttpFailure) -> String {
 mod c104_tests;
 
 #[cfg(test)]
+#[path = "doctor_fault4a_tests.rs"]
+mod fault4a_tests;
+
+#[cfg(test)]
 #[path = "doctor_c104_auth_tests.rs"]
 mod c104_auth_tests;
 
