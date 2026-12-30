@@ -1,7 +1,7 @@
 <script lang="ts">
   // Screen 3's list: each health-check line in plain words (checkWords.ts).
   import { untrack } from "svelte";
-  import { CHECK_FALLBACK, COPY_AT, PUT_BACK_BUTTON, checkWords, removableSettings, removeFailedText, writeCauseText } from "../lib/checkWords";
+  import { CHECK_FALLBACK, COPY_AT, PUT_BACK_BUTTON, checkWords, mixedSettingsParts, removableSettings, removeFailedText, writeCauseText } from "../lib/checkWords";
   import { KEY_ADD, KEY_CHECK_CODES, checkPassed, checkResultWords, failReasons, onlyGatewayStarting, checkShowsFailure, lineStatusWords, type CheckLine } from "../lib/shareSetup";
   import { failureFor, needsFixingFailure } from "../lib/failure";
   import FailureBox from "./FailureBox.svelte";
@@ -51,6 +51,8 @@
     | { kind: "restored" };
   let fix = $state<Fix | null>(null);
 
+  // A mixed line still offers its removable subset (the Remove button), while showing the command
+  // lines for the settings Batonly cannot remove.
   const removable = $derived(
     (lines ?? [])
       .filter((l) => l.status === "fail" && l.code === "openclaw_settings_refused" && l.params?.codex_installed !== "true")
@@ -125,9 +127,20 @@
 {:else}
   <ul>
     {#each lines as l, i (i)}
+      {@const mixed = l.code === "openclaw_settings_refused" ? mixedSettingsParts(l.params) : null}
       <li class={l.status} data-testid="share-check-line">
         <strong>{lineStatusWords(l)}</strong>
-        <span>{checkWords(l.code, l.params)}</span>
+        {#if mixed}
+          <div class="mixed" data-testid="share-check-mixed">
+            <p>{mixed.first}</p>
+            <p>{mixed.second}</p>
+            <pre data-testid="share-check-commands">{mixed.commands}</pre>
+            <p>{mixed.copy}</p>
+            <p>{mixed.then}</p>
+          </div>
+        {:else}
+          <span>{checkWords(l.code, l.params)}</span>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -193,5 +206,17 @@
   .muted {
     color: var(--muted);
     font-size: 13px;
+  }
+  .mixed {
+    display: grid;
+    gap: 4px;
+  }
+  .mixed pre {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow-x: auto;
+    user-select: text;
   }
 </style>

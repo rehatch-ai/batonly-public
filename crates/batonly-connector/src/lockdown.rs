@@ -856,21 +856,34 @@ pub fn openclaw_removable_names() -> impl Iterator<Item = &'static str> {
     OPENCLAW_REMOVABLE_SETTINGS.iter().map(|s| s.name)
 }
 
+/// The refused settings in `kept.settings` that are in
+/// [`OPENCLAW_REMOVABLE_SETTINGS`] with their setup value in `root`, in
+/// `kept.settings` order. Empty when none is; the subset the app may remove
+/// once any other refused settings are gone (message only: removal still
+/// requires [`openclaw_removable_settings`]).
+#[must_use]
+pub fn openclaw_removable_among(root: &Value, kept: &KeptSettings) -> Vec<String> {
+    kept.settings
+        .iter()
+        .filter(|s| {
+            OPENCLAW_REMOVABLE_SETTINGS.iter().any(|r| {
+                r.name == s.as_str()
+                    && s.split('.')
+                        .try_fold(root, |v, p| v.get(p))
+                        .is_some_and(|v| *v == (r.setup_value)())
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// The refused settings when every one is in [`OPENCLAW_REMOVABLE_SETTINGS`]
 /// with its setup value in `root`, so the app may offer to remove them;
 /// `None` when nothing is refused or anything else is.
 #[must_use]
 pub fn openclaw_removable_settings(root: &Value, kept: &KeptSettings) -> Option<Vec<String>> {
-    let only = !kept.settings.is_empty()
-        && kept.settings.iter().all(|s| {
-            OPENCLAW_REMOVABLE_SETTINGS.iter().any(|r| {
-                r.name == s
-                    && s.split('.')
-                        .try_fold(root, |v, p| v.get(p))
-                        .is_some_and(|v| *v == (r.setup_value)())
-            })
-        });
-    only.then(|| kept.settings.clone())
+    let removable = openclaw_removable_among(root, kept);
+    (!kept.settings.is_empty() && removable.len() == kept.settings.len()).then_some(removable)
 }
 
 /// [`openclaw_kept_settings_problems`]: the settings refused, by dotted

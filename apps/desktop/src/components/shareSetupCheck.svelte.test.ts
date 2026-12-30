@@ -80,6 +80,31 @@ describe("the Remove button (#1516)", () => {
     expect(q("share-fix-remove")).toBeNull();
   });
 
+  it("mixed set: screen words, a copyable box of commands, and the Remove button for the subset", () => {
+    const { props } = show([
+      refused({
+        removable: "skills.install",
+        unset: "plugins.entries.codex,agents.defaults.models.openrouter/anthropic/claude-haiku-5.5",
+        plugins: "codex",
+        others: "1",
+      }),
+    ]);
+    expect(text("share-fix-remove")).toBe("Remove it…");
+    expect(q("share-check-mixed")).not.toBeNull();
+    expect(text("share-check-commands")).toBe(
+      "openclaw config unset plugins.entries.codex openclaw config unset agents.defaults.models.openrouter/anthropic/claude-haiku-5.5",
+    );
+    expect(document.body.textContent).toContain("Batonly hasn't changed anything.");
+    expect(document.body.textContent).toContain("First remove these yourself, by typing each line in a terminal:");
+    expect(document.body.textContent).toContain("This changes OpenClaw for all your agents, and Batonly keeps no copy of these");
+    expect(document.body.textContent).toContain(
+      'Then press "Check again", and Batonly can remove the rest for you: skills.install. Or share from a separate OpenClaw.',
+    );
+    expect(q("share-check-again")?.textContent).toBe("Check again");
+    expect(q("share-fix-remove")).not.toBeNull();
+    expect(props.lines).toHaveLength(1);
+  });
+
   it("removed: says so while it checks again", async () => {
     const { props, onRecheck } = show([refused({ removable: "tools.profile" })]);
     let finish!: () => void;

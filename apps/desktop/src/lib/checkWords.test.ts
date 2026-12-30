@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHECK_AGAIN, CHECK_CODES, CODEX_INSTALLED_LINE, checkWords, removableSettings, removeFailedText } from "./checkWords";
+import { CHECK_AGAIN, CHECK_CODES, CODEX_INSTALLED_LINE, checkWords, mixedSettings, mixedSettingsText, removableSettings, removeFailedText, unsetSettings } from "./checkWords";
 
 function section(md: string, heading: string): string {
   const start = md.indexOf(heading);
@@ -131,6 +131,47 @@ describe("check words", () => {
     expect(w({ removable: "", plugins: "codex" })).toContain("the settings of its Codex plugin");
     expect(removableSettings({ removable: "tools.profile,wizard,<b>" })).toEqual(["tools.profile"]);
     expect(removableSettings(undefined)).toEqual([]);
+  });
+
+  it("names a mixed set in the agreed words: removable rest and one exact command per other setting", () => {
+    const p = {
+      removable: "skills.install",
+      unset:
+        "plugins.entries.codex,agents.defaults.models.openrouter/anthropic/claude-haiku-5.5",
+      plugins: "codex",
+      others: "1",
+      codex_installed: "false",
+    };
+    const expected = [
+      "OpenClaw has settings that apply to every agent on it, and Batonly won't share an agent next to them. Batonly hasn't changed anything.",
+      "First remove these yourself, by typing each line in a terminal:",
+      "openclaw config unset plugins.entries.codex",
+      "openclaw config unset agents.defaults.models.openrouter/anthropic/claude-haiku-5.5",
+      "This changes OpenClaw for all your agents, and Batonly keeps no copy of these, so note their values first.",
+      'Then press "Check again", and Batonly can remove the rest for you: skills.install. Or share from a separate OpenClaw.',
+    ].join("\n");
+    expect(checkWords("openclaw_settings_refused", p)).toBe(expected);
+    expect(mixedSettingsText(p)).toBe(expected);
+    expect(mixedSettings(p)).toEqual({
+      ours: ["skills.install"],
+      theirs: ["plugins.entries.codex", "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5"],
+    });
+    // Unknown or malformed names are never echoed; a name that looks like markup is left out.
+    expect(unsetSettings({ unset: "wizard,<b>,agents.defaults.models.a/b,plugins.entries.codex" })).toEqual([
+      "wizard",
+      "agents.defaults.models.a/b",
+      "plugins.entries.codex",
+    ]);
+    expect(unsetSettings(undefined)).toEqual([]);
+    // Codex installed keeps its own message, even with a mixed-looking line.
+    expect(checkWords("openclaw_settings_refused", { ...p, codex_installed: "true" })).toBe(CODEX_INSTALLED_LINE);
+    // Without both parts it is not mixed: the old lines stay.
+    expect(checkWords("openclaw_settings_refused", { removable: "skills.install", plugins: "codex", others: "1" })).toBe(
+      "A new OpenClaw setup turns on a setting that Batonly won't share an agent next to. This is normal after setting up OpenClaw, and Batonly hasn't changed anything.",
+    );
+    expect(checkWords("openclaw_settings_refused", { unset: "tools.allow", plugins: "", others: "1" })).toContain(
+      "Remove them in OpenClaw, or share from a separate OpenClaw, then check again.",
+    );
   });
 
   it("a failed removal names what stays, as #1495's line does (#1516)", () => {

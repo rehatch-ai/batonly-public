@@ -103,6 +103,17 @@ fn the_terminal_words_are_dees() {
         before_question(&both()),
         "  plugins.entries.codex\n  tools.profile\nWhile you share, your own OpenClaw agents lose the optional tools that plugins add. Batonly puts them back when you stop. Batonly keeps a copy of your OpenClaw settings first."
     );
+    // The mixed words, exactly: every remaining setting on its own
+    // `openclaw config unset` line, and the removable rest named.
+    let ours = vec!["skills.install".to_owned()];
+    let theirs = vec![
+        "plugins.entries.codex".to_owned(),
+        "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5".to_owned(),
+    ];
+    assert_eq!(
+        onboard_defaults::terminal_words::mixed(&ours, &theirs),
+        "Batonly can't share your agent yet. It can't remove these OpenClaw settings for you: plugins.entries.codex, agents.defaults.models.openrouter/anthropic/claude-haiku-5.5. Remove each one yourself:\n  openclaw config unset plugins.entries.codex\n  openclaw config unset agents.defaults.models.openrouter/anthropic/claude-haiku-5.5\nThis changes OpenClaw for all your agents, and Batonly keeps no copy of these, so note their values first. Then run this again, and Batonly can remove the rest: skills.install. Or share from a separate OpenClaw. Batonly hasn't changed anything."
+    );
 }
 
 /// The Codex line is the app's, word for word.
@@ -541,26 +552,68 @@ mod whole_step {
     }
 }
 
-/// Item 937 (Dee's words): the three cases, told apart. OpenClaw answered
-/// and nothing is removable: the old line. OpenClaw answered and settings
-/// are offered: they are asked about. OpenClaw did not answer: that it
-/// isn't answering, never "No OpenClaw settings here need removing".
+/// Item 937 (the agreed words): the cases, told apart. OpenClaw answered and
+/// nothing is removable: the old line. OpenClaw answered and settings are
+/// offered (all removable, or the removable subset of a mixed set): they
+/// are asked about. OpenClaw did not answer: that it isn't answering.
 #[test]
 fn the_three_cases_are_told_apart() {
     assert_eq!(
         not_offered(&Offer::Nothing),
-        Some(("nothing_to_remove", NOTHING))
+        Some(("nothing_to_remove", NOTHING.to_owned()))
     );
     assert_eq!(not_offered(&Offer::Remove(both())), None);
     assert_eq!(
         not_offered(&Offer::Unchecked),
-        Some(("not_checked", NOT_ANSWERING))
+        Some(("not_checked", NOT_ANSWERING.to_owned()))
     );
     assert!(!NOT_ANSWERING.contains("need removing"));
     assert!(!NOT_ANSWERING.contains("gateway"));
     assert!(!onboard_defaults::terminal_words::DOCTOR_NOT_ANSWERING.contains("gateway"));
     assert_eq!(
         not_offered(&Offer::CodexInstalled),
-        Some(("codex_installed", CODEX_INSTALLED))
+        Some(("codex_installed", CODEX_INSTALLED.to_owned()))
     );
+    assert_eq!(
+        not_offered(&Offer::Mixed {
+            removable: vec!["skills.install".into()],
+            others: vec![
+                "plugins.entries.codex".into(),
+                "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5".into(),
+            ],
+        }),
+        None
+    );
+}
+
+/// A mixed offer asks about and removes only the removable
+/// subset; the others are left untouched and named in the question's
+/// before-text. Nothing is asked when the removable subset is empty.
+#[test]
+fn a_mixed_offer_removes_only_the_removable_subset() {
+    let removable = vec!["skills.install".to_owned()];
+    let others = vec![
+        "plugins.entries.codex".to_owned(),
+        "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5".to_owned(),
+    ];
+    let (seen, remove) = remover(Ok(removal()));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let a = Arc::clone(&asked);
+    let code = run(step(
+        std::future::ready(Ok(Offer::Mixed {
+            removable: removable.clone(),
+            others,
+        })),
+        remove,
+        true,
+        move |q: &str| {
+            a.lock().unwrap().push(q.to_owned());
+            true
+        },
+        false,
+    ));
+    assert_eq!(code, exit::DONE);
+    assert_eq!(*seen.lock().unwrap(), [removable]);
+    assert_eq!(asked.lock().unwrap().len(), 1, "asked once");
+    assert!(asked.lock().unwrap()[0].contains("Remove this OpenClaw setting?"));
 }

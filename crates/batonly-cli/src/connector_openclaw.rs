@@ -4,13 +4,15 @@
 //!
 //! It is the app's "Remove them…" (#1516) without the window: the same
 //! code ([`batonly_connector::daemon::openclaw_defaults::Shared`]), the
-//! same offer (only the Codex entry with Codex not installed, and
-//! `tools.profile` exactly "full", with nothing else refused), the same
-//! question ([`onboard_defaults::question`]), asked once, and the same
-//! owner-only backup (`batonly connector config list`) and record of what
-//! was removed, which C61 reads to put the settings back. Nothing is
-//! changed before the yes, and the removal judges the file again: unless
-//! it would still remove exactly the settings shown, nothing is written.
+//! same offer (the removable subset: the Codex entry with Codex not
+//! installed, `skills.install` exactly `{"nodeManager":"npm"}`, and
+//! `tools.profile` exactly "full", even when other settings are left
+//! untouched), the same question
+//! ([`onboard_defaults::question`]), asked once, and the same owner-only
+//! backup (`batonly connector config list`) and record of what was removed,
+//! which C61 reads to put the settings back. Nothing is changed before the
+//! yes, and the removal judges the file again: unless it would still remove
+//! exactly the settings shown, nothing is written.
 
 use std::future::Future;
 use std::io::{self, BufRead as _, Write as _};
@@ -66,16 +68,26 @@ where
     R: FnOnce(Vec<String>) -> RFut,
     RFut: Future<Output = Result<Removal, RemoveDefaultsError>>,
 {
-    let settings = match offer.await {
+    let (settings, others) = match offer.await {
         Ok(o) => match not_offered(&o) {
-            Some((code, text)) => return refused(code, text, json),
+            Some((code, text)) => return refused(code, &text, json),
             None => match o {
-                Offer::Remove(s) => s,
+                Offer::Remove(s) => (s, None),
+                Offer::Mixed { removable, others } => (removable, Some(others)),
                 _ => unreachable!("not_offered covers every other offer"),
             },
         },
         Err(e) => return failed(&e, json),
     };
+    // A mixed set is asked about and its removable subset may be
+    // removed; the mixed words name what stays and give each remaining
+    // setting's exact `openclaw config unset <name>`.
+    if let Some(others) = &others {
+        eprintln!(
+            "{}\n",
+            onboard_defaults::terminal_words::mixed(&settings, others)
+        );
+    }
     eprintln!("{}", before_question(&settings));
     if !terminal {
         return refused("not_confirmed", NO_TERMINAL, json);
@@ -97,14 +109,18 @@ where
 }
 
 /// What the step says, and its code, when `offer` gives nothing to remove;
-/// `None` when it offers settings to ask about.
-pub(crate) fn not_offered(offer: &Offer) -> Option<(&'static str, &'static str)> {
+/// `None` when it offers settings to ask about. A mixed set
+/// says what Batonly can remove and each other setting's exact
+/// `openclaw config unset <name>`, changing and asking nothing.
+pub(crate) fn not_offered(offer: &Offer) -> Option<(&'static str, String)> {
     match offer {
-        Offer::Remove(s) if !s.is_empty() => None,
-        Offer::CodexInstalled => Some(("codex_installed", CODEX_INSTALLED)),
+        Offer::Remove(s) | Offer::Mixed { removable: s, .. } if !s.is_empty() => None,
+        Offer::CodexInstalled => Some(("codex_installed", CODEX_INSTALLED.to_owned())),
         // OpenClaw did not answer: not "nothing to remove" (item 937).
-        Offer::Unchecked => Some(("not_checked", NOT_ANSWERING)),
-        Offer::Nothing | Offer::Remove(_) => Some(("nothing_to_remove", NOTHING)),
+        Offer::Unchecked => Some(("not_checked", NOT_ANSWERING.to_owned())),
+        Offer::Nothing | Offer::Remove(_) | Offer::Mixed { .. } => {
+            Some(("nothing_to_remove", NOTHING.to_owned()))
+        }
     }
 }
 

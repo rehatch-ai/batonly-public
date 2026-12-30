@@ -4451,9 +4451,23 @@ async fn openclaw_defaults_are_refused_by_the_doctor_and_the_connector_before_an
         [
             ("plugins", "codex".to_owned()),
             ("others", "1".to_owned()),
-            ("removable", String::new()),
+            ("removable", "plugins.entries.codex".to_owned()),
+            ("unset", "tools.profile".to_owned()),
             ("codex_installed", "false".to_owned()),
         ]
+    );
+    // Mixed (a removable Codex entry and a non-removable
+    // profile) names what can be removed and gives the exact command.
+    assert!(
+        line.fix.contains("openclaw config unset tools.profile"),
+        "{}",
+        line.fix
+    );
+    assert!(
+        line.fix
+            .contains("Batonly can remove the rest: plugins.entries.codex."),
+        "{}",
+        line.fix
     );
     for s in ["plugins.entries.codex", "tools.profile"] {
         assert!(line.detail.contains(s), "{s}: {}", line.detail);
@@ -4597,19 +4611,35 @@ async fn openclaw_setup_settings_are_offered_removed_and_then_pass() {
             .unwrap()
     };
 
-    // Defaults plus another refused setting: no button, nothing removed.
+    // Defaults plus another refused setting: mixed, no button,
+    // nothing removed; the removable subset is named and the other setting
+    // gets its exact `openclaw config unset` line.
     let mut more = onboard.clone();
     more["tools"]["allow"] = json!(["exec"]);
     let t = unreviewed(more).await;
     let line = gateway_settings_line(&t).await;
-    assert_eq!(param(&line, "removable"), "");
+    assert_eq!(
+        param(&line, "removable"),
+        "plugins.entries.codex,tools.profile"
+    );
+    assert_eq!(param(&line, "unset"), "tools.allow");
     // C72: the terminal step is named only when it would make this pass.
     assert!(
         !line.fix.contains(onboard_defaults::REMOVE_COMMAND),
         "{}",
         line.fix
     );
-    assert!(line.fix.contains("openclaw config unset"), "{}", line.fix);
+    assert!(
+        line.fix.contains("openclaw config unset tools.allow"),
+        "{}",
+        line.fix
+    );
+    assert!(
+        line.fix
+            .contains("Batonly can remove the rest: plugins.entries.codex, tools.profile."),
+        "{}",
+        line.fix
+    );
     let store = Store::open(&t.dir.path().join("data")).unwrap();
     let record = t.dir.path().join(onboard_defaults::RECORD_FILE);
     let before = std::fs::read(&t.cfg.config_path).unwrap();

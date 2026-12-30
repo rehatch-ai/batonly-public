@@ -231,7 +231,8 @@ fn what_is_offered() {
         Offer::CodexInstalled
     );
     // Any Codex entry other than onboard's exact shape is B's own: no
-    // button (Codex not installed), the profile alone not offered either.
+    // button (Codex not installed); the profile is removable, Codex is not,
+    // so it is the mixed case, not "nothing to remove".
     for codex in [
         json!({"enabled": true}),
         json!({"enabled": false}),
@@ -244,7 +245,14 @@ fn what_is_offered() {
     ] {
         let mut v = onboard();
         v["plugins"]["entries"]["codex"] = codex.clone();
-        assert_eq!(offer_of(&v, &none_installed()), Offer::Nothing, "{codex}");
+        assert_eq!(
+            offer_of(&v, &none_installed()),
+            Offer::Mixed {
+                removable: vec![PROFILE.into()],
+                others: vec![CODEX.into()],
+            },
+            "{codex}"
+        );
     }
     // The anthropic entry, bare or as onboard writes it, is accepted.
     let mut v = onboard();
@@ -271,13 +279,24 @@ fn what_is_offered() {
         v["tools"]["profile"] = json!(p);
         assert_eq!(offer_of(&v, &none_installed()), Offer::Nothing, "{p}");
     }
-    // Anything else refused as well: nothing offered.
+    // Anything else refused as well: the removable subset is named, the
+    // rest is not offered.
     let mut v = onboard();
     v["plugins"]["entries"]["other"] = json!({"enabled": true});
-    assert_eq!(offer_of(&v, &none_installed()), Offer::Nothing);
+    let Offer::Mixed { removable, others } = offer_of(&v, &none_installed()) else {
+        panic!("mixed offer")
+    };
+    assert_eq!(removable, vec![CODEX.to_owned(), PROFILE.to_owned()]);
+    assert_eq!(others, vec!["plugins.entries.other".to_owned()]);
     let mut v = onboard();
     v["tools"]["allow"] = json!(["exec"]);
-    assert_eq!(offer_of(&v, &none_installed()), Offer::Nothing);
+    assert_eq!(
+        offer_of(&v, &none_installed()),
+        Offer::Mixed {
+            removable: vec![CODEX.into(), PROFILE.into()],
+            others: vec!["tools.allow".into()],
+        }
+    );
     // Nothing refused: nothing to offer.
     assert_eq!(
         offer_of(&removed(&both()), &none_installed()),
@@ -494,6 +513,121 @@ fn every_removable_setting_is_refused_and_offered_alone() {
     let mut sorted = names.clone();
     sorted.sort_unstable();
     assert_eq!(names, sorted, "the list is sorted by name");
+}
+
+/// A mixed set (removable, a non-removable Codex entry and a
+/// model setting) is `Offer::Mixed`, names what can be removed and gives
+/// one exact `openclaw config unset <name>` line per remaining setting in
+/// the agreed words. Single-no-removable and all-removable keep their behavior.
+#[test]
+fn a_mixed_set_is_offered_as_mixed_and_named_in_the_agreed_words() {
+    use crate::lockdown::{GlobalToolsProfile, openclaw_kept_settings_problems};
+    const MODEL: &str = "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5";
+    let mut v = non_interactive();
+    // Codex refused in a shape that is not onboard's: not removable.
+    v["plugins"]["entries"]["codex"] = json!({"enabled": true});
+    // The model alias map is refused per entry once OpenClaw migrated it.
+    v["meta"] = json!({"migrations": {"modelPolicyAllowlist": true}});
+    v["agents"] =
+        json!({"defaults": {"models": {"openrouter/anthropic/claude-haiku-5.5": {"alias": 1}}}});
+    let kept = openclaw_kept_settings_problems(&v, AGENT, GlobalToolsProfile::Accepted);
+    assert_eq!(kept.settings.len(), 3, "{:?}", kept.settings);
+    assert!(kept.settings.iter().any(|s| s == CODEX));
+    assert!(kept.settings.iter().any(|s| s == SKILLS));
+    assert!(kept.settings.iter().any(|s| s == MODEL));
+    let mixed_offer = run(offer(
+        &none_installed(),
+        &v,
+        AGENT,
+        GlobalToolsProfile::Accepted,
+    ));
+    let Offer::Mixed { removable, others } = mixed_offer else {
+        panic!("expected mixed, got {mixed_offer:?}")
+    };
+    assert_eq!(removable, vec![SKILLS.to_owned()]);
+    assert_eq!(others.len(), 2);
+    assert!(others.iter().any(|s| s == CODEX), "{others:?}");
+    assert!(others.iter().any(|s| s == MODEL), "{others:?}");
+
+    // The terminal words, exactly: the header names the others, one
+    // command line each, then the removable rest.
+    let words = terminal_words::mixed(&removable, &others);
+    let commands: String = others
+        .iter()
+        .map(|n| format!("\n  openclaw config unset {n}"))
+        .collect();
+    let expected = format!(
+        "Batonly can't share your agent yet. It can't remove these OpenClaw settings for you: {}. Remove each one yourself:{commands}\nThis changes OpenClaw for all your agents, and Batonly keeps no copy of these, so note their values first. Then run this again, and Batonly can remove the rest: {}. Or share from a separate OpenClaw. Batonly hasn't changed anything.",
+        others.join(", "),
+        removable.join(", ")
+    );
+    assert_eq!(words, expected);
+    assert!(words.contains(&format!("\n  openclaw config unset {CODEX}")));
+    assert!(words.contains(&format!("\n  openclaw config unset {MODEL}")));
+    assert!(words.contains("Batonly can remove the rest: skills.install."));
+
+    // Real onboarding-like file (the OpenRouter onboard fixture): before
+    // OpenClaw's allow-list migration the model map is refused whole, while
+    // the Codex entry and skills.install are still offered.
+    let root: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/openclaw-onboard-openrouter.json"
+    ))
+    .unwrap();
+    let mut root = root;
+    root["meta"]["migrations"]["modelPolicyAllowlist"] = json!(false);
+    let got = run(offer(
+        &none_installed(),
+        &root,
+        AGENT,
+        GlobalToolsProfile::Accepted,
+    ));
+    assert_eq!(
+        got,
+        Offer::Mixed {
+            removable: vec![CODEX.into(), SKILLS.into()],
+            others: vec!["agents.defaults.models".into()],
+        }
+    );
+
+    // Single-no-removable: only non-removable settings, still `Nothing`.
+    let mut only_other = non_interactive();
+    only_other["plugins"]["entries"]["codex"] = json!({"enabled": true});
+    only_other.as_object_mut().unwrap().remove("skills");
+    let kept = openclaw_kept_settings_problems(&only_other, AGENT, GlobalToolsProfile::Accepted);
+    assert_eq!(kept.settings, [CODEX]);
+    assert_eq!(
+        run(offer(
+            &none_installed(),
+            &only_other,
+            AGENT,
+            GlobalToolsProfile::Accepted
+        )),
+        Offer::Nothing
+    );
+}
+
+#[test]
+fn mixed_terminal_words_leave_out_unsafe_setting_names() {
+    let words = terminal_words::mixed(
+        &["skills.install".to_owned()],
+        &[
+            "tools.allow".to_owned(),
+            "evil\u{1b}[31mname".to_owned(),
+            "bad\nname".to_owned(),
+        ],
+    );
+    assert!(words.contains("tools.allow"), "{words}");
+    assert!(
+        words.contains("\n  openclaw config unset tools.allow"),
+        "{words}"
+    );
+    assert!(
+        words.contains("Batonly can remove the rest: skills.install."),
+        "{words}"
+    );
+    assert!(!words.contains("evil"), "{words}");
+    assert!(!words.contains("bad\nname"), "{words}");
+    assert!(!words.contains('\u{1b}'), "{words}");
 }
 
 /// Dee's words (16 Dec): the tools sentence whenever the tool profile is
@@ -759,6 +893,76 @@ mod cli {
         );
         r.remove(&c, &[PROFILE.to_owned()]).await.unwrap();
         assert_eq!(read_record(&r.record).unwrap().removals.len(), 2);
+    }
+
+    /// A mixed config (removable Codex entry and profile, plus a
+    /// non-removable model setting) removes only the removable subset, leaves
+    /// the model setting untouched, and records exactly what it removed.
+    #[tokio::test]
+    async fn a_mixed_set_removes_only_the_removable_subset() {
+        const MODEL: &str = "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5";
+        let r = rig();
+        let mut mixed = onboard();
+        mixed["meta"] = json!({"migrations": {"modelPolicyAllowlist": true}});
+        mixed["agents"] = json!({"defaults": {"models": {
+            "openrouter/anthropic/claude-haiku-5.5": {"alias": 1}
+        }}});
+        std::fs::write(&r.file, serde_json::to_string_pretty(&mixed).unwrap()).unwrap();
+        let kept = crate::lockdown::openclaw_kept_settings_problems(
+            &mixed,
+            AGENT,
+            crate::lockdown::GlobalToolsProfile::Refused,
+        );
+        assert_eq!(
+            kept.settings,
+            [CODEX, MODEL, PROFILE],
+            "{:?}",
+            kept.settings
+        );
+        let offer = offer(
+            &Plugins(Some(
+                json!({"plugins":[{"id":"anthropic","origin":"bundled","enabled":true}]}),
+            )),
+            &mixed,
+            AGENT,
+            crate::lockdown::GlobalToolsProfile::Refused,
+        )
+        .await;
+        assert_eq!(
+            offer,
+            Offer::Mixed {
+                removable: vec![CODEX.into(), PROFILE.into()],
+                others: vec![MODEL.into()],
+            }
+        );
+        let mut after = mixed.clone();
+        after["plugins"]["entries"]
+            .as_object_mut()
+            .unwrap()
+            .remove("codex");
+        after["tools"].as_object_mut().unwrap().remove("profile");
+        let staged = r.staged(&after);
+        let c = r.control(
+            NO_CODEX,
+            &format!("cp '{}' \"$FILE\"\necho '{{}}'", staged.display()),
+        );
+        // Asking for only one of the two removable settings is a change.
+        assert_eq!(
+            r.remove(&c, &[PROFILE.to_owned()]).await.unwrap_err(),
+            RemoveDefaultsError::Changed
+        );
+        let done = r
+            .remove(&c, &[CODEX.to_owned(), PROFILE.to_owned()])
+            .await
+            .unwrap();
+        let now: Value = serde_json::from_str(&std::fs::read_to_string(&r.file).unwrap()).unwrap();
+        assert_eq!(now, after, "the model setting stays untouched");
+        let names: Vec<&str> = done.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, [CODEX, PROFILE]);
+        assert_eq!(
+            r.copy(&done.backup),
+            serde_json::to_string_pretty(&mixed).unwrap()
+        );
     }
 
     /// The command fails after writing something: the file is put back byte

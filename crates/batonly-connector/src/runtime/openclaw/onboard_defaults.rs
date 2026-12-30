@@ -103,7 +103,7 @@ impl std::error::Error for RemoveDefaultsError {}
 /// What the app may offer for the gateway settings the check refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Offer {
-    /// Nothing to remove: nothing refused, or something else refused.
+    /// Nothing to remove: nothing refused, or nothing refused is removable.
     Nothing,
     /// OpenClaw did not answer (its `plugins.list`), so whether Codex is
     /// installed could not be learnt and nothing is offered (#1516: no list,
@@ -113,6 +113,17 @@ pub enum Offer {
     /// Codex is installed (it runs without its entry): no button; B
     /// uninstalls it in OpenClaw. Shown alone, whatever else is refused.
     CodexInstalled,
+    /// Some refused settings may be removed (`removable`) while others
+    /// (`others`) stay: the removable subset is offered after B's yes, and
+    /// the words name it and give the exact `openclaw config unset <name>`
+    /// for each of the others (the mixed words in
+    /// [`terminal_words::mixed`]).
+    Mixed {
+        /// The removable subset, in the check's order.
+        removable: Vec<String>,
+        /// The rest, as OpenClaw names them, in the check's order.
+        others: Vec<String>,
+    },
     /// These may be removed after B's yes.
     Remove(Vec<String>),
 }
@@ -139,7 +150,20 @@ pub async fn offer(
             Err(_) => return Offer::Unchecked,
         }
     }
-    crate::lockdown::openclaw_removable_settings(root, &kept).map_or(Offer::Nothing, Offer::Remove)
+    let removable = crate::lockdown::openclaw_removable_among(root, &kept);
+    if removable.is_empty() {
+        return Offer::Nothing;
+    }
+    if removable.len() == kept.settings.len() {
+        return Offer::Remove(removable);
+    }
+    let others = kept
+        .settings
+        .iter()
+        .filter(|s| !removable.contains(s))
+        .cloned()
+        .collect();
+    Offer::Mixed { removable, others }
 }
 
 /// Whether the Codex program is installed (#1516; Randy's ruling). The
@@ -288,7 +312,8 @@ async fn remove_held(
     };
     let profile = tools_profile_rule(control).await;
     match offer(control, &before, agent, profile).await {
-        Offer::Remove(now) if sorted(&now) == sorted(expected) => {}
+        Offer::Remove(now) | Offer::Mixed { removable: now, .. }
+            if sorted(&now) == sorted(expected) => {}
         _ => return Err(RemoveDefaultsError::Changed),
     }
     let removal = Removal {
@@ -394,6 +419,61 @@ pub mod terminal_words {
     pub const DOCTOR_NOT_ANSWERING: &str = "OpenClaw isn't answering, so Batonly couldn't check its settings. If you just started it, wait a moment. If it stays like this, start OpenClaw again. Then check again.";
     /// OpenClaw answered and nothing here is what the step removes.
     pub const NOTHING: &str = "No OpenClaw settings here need removing. Batonly hasn't changed anything. To see what stops sharing, run batonly connector doctor.";
+    /// Only plain setting names are shown in terminal words: ASCII
+    /// letters, digits and `. _ / @ : + -`, at most 200 characters. Other
+    /// names would echo arbitrary config text into a terminal and are left
+    /// out, as the app's `unsetSettings` does.
+    fn plain_setting_name(name: &str) -> bool {
+        let mut chars = 0;
+        for c in name.chars() {
+            if !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '@' | ':' | '+' | '-'))
+            {
+                return false;
+            }
+            chars += 1;
+            if chars > 200 {
+                return false;
+            }
+        }
+        chars > 0
+    }
+    /// The mixed case (the agreed words): some refused settings
+    /// Batonly can remove (`removable`), others it cannot (`others`). One
+    /// `openclaw config unset <name>` line for each other setting, and the
+    /// removable ones named as what the next run can remove.
+    #[must_use]
+    pub fn mixed(removable: &[String], others: &[String]) -> String {
+        let others: Vec<&str> = others
+            .iter()
+            .map(String::as_str)
+            .filter(|s| plain_setting_name(s))
+            .collect();
+        let removable: Vec<&str> = removable
+            .iter()
+            .map(String::as_str)
+            .filter(|s| plain_setting_name(s))
+            .collect();
+        let others_text = if others.is_empty() {
+            "other settings".to_owned()
+        } else {
+            others.join(", ")
+        };
+        let mut text = format!(
+            "Batonly can't share your agent yet. It can't remove these OpenClaw settings for you: {others_text}. Remove each one yourself:"
+        );
+        for name in &others {
+            text.push_str(&format!("\n  openclaw config unset {name}"));
+        }
+        let removable_text = if removable.is_empty() {
+            "other settings".to_owned()
+        } else {
+            removable.join(", ")
+        };
+        text.push_str(&format!(
+            "\nThis changes OpenClaw for all your agents, and Batonly keeps no copy of these, so note their values first. Then run this again, and Batonly can remove the rest: {removable_text}. Or share from a separate OpenClaw. Batonly hasn't changed anything."
+        ));
+        text
+    }
     /// The owner said no.
     pub const DECLINED: &str = "Batonly hasn't changed anything.";
     /// No terminal to ask at.
@@ -742,12 +822,12 @@ pub(crate) async fn remove_remembered_held(
 
 /// What a start removes from `root` by itself, with no question, before
 /// its check ([`remove_remembered_held`], C61): the settings [`offer`]
-/// would offer (Codex not installed, nothing else refused), when the
-/// remembered yes beside `record` covers each with exactly its value now
-/// ([`yes_covers`]), and `tools.profile` only when both OpenClaw versions
-/// (`[program, gateway]`) are known. `None` otherwise. The start and the
-/// doctor's gateway settings line (C105, while no connector runs) both ask
-/// this, so they never disagree.
+/// would offer (the removable subset, even when other settings are left
+/// untouched), when the remembered yes beside `record` covers
+/// each with exactly its value now ([`yes_covers`]), and `tools.profile`
+/// only when both OpenClaw versions (`[program, gateway]`) are known.
+/// `None` otherwise. The start and the doctor's gateway settings line
+/// (C105, while no connector runs) both ask this, so they never disagree.
 pub async fn removed_by_itself(
     control: &dyn OpenClawControl,
     root: &Value,
@@ -760,8 +840,12 @@ pub async fn removed_by_itself(
         return None;
     }
     let profile = GlobalToolsProfile::of(&versions);
-    let Offer::Remove(names) = offer(control, root, agent, profile).await else {
-        return None;
+    let names = match offer(control, root, agent, profile).await {
+        Offer::Remove(names)
+        | Offer::Mixed {
+            removable: names, ..
+        } => names,
+        _ => return None,
     };
     if !yes_covers(&yes, root, &names) {
         return None;

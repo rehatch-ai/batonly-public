@@ -467,6 +467,13 @@ pub(crate) async fn kept_settings_refused(
             kept_settings_found(kept),
             onboard_defaults::terminal_words::doctor_fix()
         ),
+        // Mixed sets: name the removable ones and give each
+        // other setting's exact `openclaw config unset <name>`.
+        onboard_defaults::Offer::Mixed { removable, others } => format!(
+            "{}. {}",
+            kept_settings_found(kept),
+            onboard_defaults::terminal_words::mixed(&removable, &others)
+        ),
         // OpenClaw did not answer whether Codex is installed (item 937): the
         // settings and Dee's line that OpenClaw isn't answering, as the
         // doctor says it, never `openclaw config unset`.

@@ -43,6 +43,45 @@ export function removableSettings(p: Record<string, unknown> | undefined): strin
     .filter((x): x is (typeof REMOVABLE_SETTINGS)[number] => (REMOVABLE_SETTINGS as readonly string[]).includes(x));
 }
 
+/** The `unset` param of an `openclaw_settings_refused` line, the refused settings Batonly cannot
+ *  remove when others are removable, as OpenClaw names them. Only plain setting names (letters, digits and
+ *  `. _ / @ : + -`, at most 200) are shown; anything else is left out, never echoed. */
+export function unsetSettings(p: Record<string, unknown> | undefined): string[] {
+  const raw = typeof p?.unset === "string" ? p.unset : "";
+  return raw
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => /^[A-Za-z0-9._\/@:+-]{1,200}$/.test(x));
+}
+
+/** A mixed `openclaw_settings_refused` line: some refused settings can be removed and some cannot
+ *  (`removable` and `unset` both non-empty), so the screen shows the commands to type and no Remove button. */
+export function mixedSettings(p: Record<string, unknown> | undefined): { ours: string[]; theirs: string[] } | null {
+  const ours = removableSettings(p);
+  const theirs = unsetSettings(p);
+  return ours.length > 0 && theirs.length > 0 ? { ours, theirs } : null;
+}
+
+/**  the app screen's mixed-case words, in parts so the command lines can sit in a copyable box.
+ *  `text` joins them with newlines; the screen's only button is its existing "Check again". */
+export function mixedSettingsParts(p: Record<string, unknown>): { first: string; second: string; commands: string; copy: string; then: string } | null {
+  const m = mixedSettings(p);
+  if (!m) return null;
+  return {
+    first: "OpenClaw has settings that apply to every agent on it, and Batonly won't share an agent next to them. Batonly hasn't changed anything.",
+    second: "First remove these yourself, by typing each line in a terminal:",
+    commands: m.theirs.map((s) => `openclaw config unset ${s}`).join("\n"),
+    copy: "This changes OpenClaw for all your agents, and Batonly keeps no copy of these, so note their values first.",
+    then: `Then press "Check again", and Batonly can remove the rest for you: ${m.ours.join(", ")}. Or share from a separate OpenClaw.`,
+  };
+}
+
+/** The whole app screen's mixed-case words, as one string (newline-separated). */
+export function mixedSettingsText(p: Record<string, unknown>): string | null {
+  const parts = mixedSettingsParts(p);
+  return parts ? `${parts.first}\n${parts.second}\n${parts.commands}\n${parts.copy}\n${parts.then}` : null;
+}
+
 /** How #1495's line names refused settings: plugins by name, the rest counted ("one other setting"). */
 export function settingsNamed(pluginIds: string[], others: number): string {
   const plugins = pluginIds.map((x) => PLUGIN_NAMES[x.toLowerCase()] ?? x);
@@ -170,6 +209,8 @@ const WORDS: Record<string, (p: CheckParams, x: CheckExtras) => string> = {
     "Sharing started before OpenClaw was ready, so the copies of your agent for your friends aren't in use. Your friends can't pass cards until they are.",
   openclaw_settings_refused: (p) => {
     if (p.codex_installed === "true") return CODEX_INSTALLED_LINE;
+    const mixed = mixedSettingsText(p);
+    if (mixed !== null) return mixed;
     const removable = removableSettings(p);
     if (removable.length === 1) return ONE_SETTING_CAUSE;
     if (removable.length > 1) return SOME_SETTINGS_CAUSE;

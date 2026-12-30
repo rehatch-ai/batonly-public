@@ -85,6 +85,17 @@ describe("Sharing can't start yet: Show these settings", () => {
     expect(turnOn).toHaveBeenCalledTimes(2);
   });
 
+  it("offers the remove sentence for a mixed set's removable subset", async () => {
+    await start([
+      refused({
+        removable: "skills.install",
+        unset: "plugins.entries.codex,agents.defaults.models.a/b",
+      }),
+    ]);
+    expect(q("share-start-show-settings")).not.toBeNull();
+    expect(text("share-start-failed-cause").endsWith(REMOVE_OFFER_ONE)).toBe(true);
+  });
+
   it.each([
     ["Codex is installed", { removable: "plugins.entries.codex", codex_installed: "true" }],
     ["the settings are not ones it removes", { removable: "something.else" }],

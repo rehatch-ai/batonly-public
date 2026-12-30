@@ -405,8 +405,10 @@ where
     F: FnOnce(Question) -> Fut,
     Fut: Future<Output = Answer>,
 {
-    let Ok(Offer::Remove(settings)) = offer.await else {
-        return Err(refused(code::DEFAULTS_NOT_REMOVABLE));
+    let settings = match offer.await {
+        Ok(Offer::Remove(settings)) => settings,
+        Ok(Offer::Mixed { removable, .. }) => removable,
+        _ => return Err(refused(code::DEFAULTS_NOT_REMOVABLE)),
     };
     asked(ask(defaults_question(&settings)).await)?;
     match remove(settings.clone()).await {
@@ -1753,6 +1755,26 @@ mod tests {
             assert!(seen.lock().unwrap().is_empty());
             assert!(ran.lock().unwrap().is_none());
         }
+    }
+
+    /// A mixed offer asks about and removes only its removable
+    /// subset; the others stay untouched (the removal checks the file again).
+    #[test]
+    fn a_mixed_offer_asks_about_and_removes_the_removable_subset() {
+        let (seen, ask) = asker(Answer::Yes);
+        let (ran, remove) = remover(Ok(()));
+        let r = run(remove_defaults(
+            std::future::ready(Ok(Offer::Mixed {
+                removable: vec![PROFILE.to_owned()],
+                others: vec!["agents.defaults.models.openrouter/auto".to_owned()],
+            })),
+            remove,
+            ask,
+        ))
+        .unwrap();
+        assert_eq!(r, json!({"removed": [PROFILE]}));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(ran.lock().unwrap().clone().unwrap(), [PROFILE.to_owned()]);
     }
 
     /// A yes removes exactly what was offered and asked about.

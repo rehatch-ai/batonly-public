@@ -985,17 +985,26 @@ async fn kept_settings(
     // installed only when its entry is refused).
     let offer = super::onboard_defaults::offer(control, root, agent, profile).await;
     let removable = match &offer {
-        Offer::Remove(l) => l.join(","),
+        Offer::Remove(l) | Offer::Mixed { removable: l, .. } => l.join(","),
+        _ => String::new(),
+    };
+    let unset = match &offer {
+        Offer::Mixed { others, .. } => others.join(","),
         _ => String::new(),
     };
     // C72: what the terminal step may remove is named with it, in place of
     // `openclaw config unset`, so that Batonly's backup and record are kept.
     // The detail then says only what is refused, so `openclaw config unset`
-    // is not named next to it.
+    // is not named next to it. Mixed sets: name what can be
+    // removed and give each other setting's exact `openclaw config unset`.
     let (detail, fix) = match &offer {
         Offer::Remove(_) => (
             super::kept_settings_found(&kept),
             super::onboard_defaults::terminal_words::doctor_fix(),
+        ),
+        Offer::Mixed { removable, others } => (
+            super::kept_settings_found(&kept),
+            super::onboard_defaults::terminal_words::mixed(removable, others),
         ),
         // OpenClaw did not answer whether Codex is installed: what is refused,
         // and that OpenClaw isn't answering (item 937), not `config unset`.
@@ -1023,6 +1032,7 @@ async fn kept_settings(
             ("plugins", plugins.join(",")),
             ("others", others.to_string()),
             ("removable", removable),
+            ("unset", unset),
             (
                 "codex_installed",
                 (offer == Offer::CodexInstalled).to_string(),
@@ -1336,8 +1346,8 @@ mod tests {
             "{:?}",
             code.params
         );
-        // Something else refused as well: nothing is removable, and the
-        // line says how to remove each by hand, as before.
+        // Something else refused as well: mixed, names the
+        // removable settings and gives each other setting's exact command.
         let mut more = root;
         more["tools"]["allow"] = serde_json::json!(["exec"]);
         let mut out = Vec::new();
@@ -1352,16 +1362,91 @@ mod tests {
                 &NoCodex,
                 ProfileRule::Known(GlobalToolsProfile::Accepted),
             ));
+        let mixed = &out[0];
         assert!(
-            out[0].fix.contains("openclaw config unset"),
+            mixed.fix.contains("openclaw config unset tools.allow"),
             "{}",
-            out[0].fix
+            mixed.fix
         );
         assert!(
-            out[0].detail.contains("openclaw config unset"),
+            mixed
+                .fix
+                .contains("Batonly can remove the rest: plugins.entries.codex, skills.install."),
             "{}",
-            out[0].detail
+            mixed.fix
         );
+        let code = mixed.code.as_ref().unwrap();
+        assert!(
+            code.params.contains(&(
+                "removable",
+                "plugins.entries.codex,skills.install".to_owned()
+            )),
+            "{:?}",
+            code.params
+        );
+        assert!(
+            code.params.contains(&("unset", "tools.allow".to_owned())),
+            "{:?}",
+            code.params
+        );
+    }
+
+    /// The doctor's mixed line for a removable setting, a
+    /// non-removable Codex entry and a model setting: removable subset in
+    /// `removable`, others in `unset`, and one exact `openclaw config unset`
+    /// line for each remaining setting in the fix.
+    #[test]
+    fn a_mixed_codex_and_model_set_prints_each_unset_command() {
+        let mut root: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/openclaw-onboard-noninteractive.json"
+        ))
+        .unwrap();
+        root["plugins"]["entries"]["codex"] = serde_json::json!({"enabled": true});
+        root["meta"] = serde_json::json!({"migrations": {"modelPolicyAllowlist": true}});
+        root["agents"] = serde_json::json!({"defaults": {"models": {
+            "openrouter/anthropic/claude-haiku-5.5": {"alias": 1}
+        }}});
+        let line = kept_lines(&root, ProfileRule::Known(GlobalToolsProfile::Accepted))[0].clone();
+        let code = line.code.as_ref().unwrap();
+        let param = |k: &str| {
+            code.params
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(param("removable"), "skills.install");
+        let unset = param("unset");
+        assert!(
+            unset
+                .split(',')
+                .any(|s| s == "agents.defaults.models.openrouter/anthropic/claude-haiku-5.5"),
+            "{unset}"
+        );
+        assert!(
+            unset.split(',').any(|s| s == "plugins.entries.codex"),
+            "{unset}"
+        );
+        assert!(
+            line.fix.contains(
+                "openclaw config unset agents.defaults.models.openrouter/anthropic/claude-haiku-5.5"
+            ),
+            "{}",
+            line.fix
+        );
+        assert!(
+            line.fix
+                .contains("openclaw config unset plugins.entries.codex"),
+            "{}",
+            line.fix
+        );
+        assert!(
+            line.fix
+                .contains("Batonly can remove the rest: skills.install."),
+            "{}",
+            line.fix
+        );
+        assert!(!line.fix.contains("need removing"), "{}", line.fix);
     }
     /// #1817: the doctor's rule for B's global `tools.profile` is pending
     /// only while a version is missing and every known one is reviewed; a
