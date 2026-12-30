@@ -2,7 +2,7 @@
 
 For the owner. Plain words, no code you have to write. The design behind it is in [releases.md, Key rotation](../dev/releases.md#key-rotation) (workshop issue 263); a compromise starts at [Playbook A](incident-response.md#playbook-a-release-signing-key-compromise). This runbook is the checklist you follow while it happens.
 
-The words, once: the **current key** signs every release now. The **standby key** is a second key every app and command-line build already trusts, kept offline, that signs nothing until a rotation. A **rotation** makes the standby the new current key and brings in a new standby. A **retired key** is one we no longer trust.
+The words, once: the **current key** signs every release now. The **standby key** is a second key every app and command-line build already trusts, kept by the owner, that signs nothing until a rotation. A **rotation** makes the standby the new current key and brings in a new standby. A **retired key** is one we no longer trust.
 
 ## What needs your decision before the first real release
 
@@ -10,21 +10,21 @@ These were recorded as defaults in releases.md and are now final: the owner acce
 
 | Decision | Default |
 | --- | --- |
-| The standby key ships from the first beta on | Yes (accepted by the owner, 1 Dec 2026; the key exists since 2 Dec 2026) |
+| The standby key ships from the first beta on | Yes (accepted by the owner, 1 Dec 2026; the current standby key was made 30 Dec 2026) |
 | Clients remember retired keys by observation (no signed epoch number in the release) | Yes |
 | One retired-key list for stable and beta | Yes |
-| The standby secret lives on an offline hardware key plus a paper backup, held apart from the current key's backup | Yes |
+| The standby secret is held by the owner himself, apart from the current key's copy; separate offline copies (on a hardware key and on paper) are an open improvement | Open improvement |
 | A key may sign only after 2 releases and 180 days (whichever is longer) from the first release that carries it | Yes |
 | New keys are announced on batonly.ai and in the README as well as GitHub | Yes |
 | Planned rotation every year, or sooner if the key is old or its custody changed | Suggested, not yet written down as a default |
 
-## Before anything: creating the standby key (once, offline)
+## Before anything: creating the standby key (once)
 
-**Done on 2 Dec 2026 for the first standby key:** the owner created it offline, holds every backup (the hardware key and the paper copy) himself, and its public half `scripts/release/minisign-next.pub` is committed with key ID `90836587915A8BC2` (the current key is `D18D30DE150034F6`). The release plan step now requires it (`--require-standby`). The steps below are how it was made and how the next standby key (C, after a rotation) is made.
+**Standby keys:** the owner holds a copy of the current key (key ID `D18D30DE150034F6`) and the standby key himself. The standby key of 2 December 2026 (key ID `90836587915A8BC2`) was never used and is retired. The new standby key (key ID `1561698D74ACEF62`) was made on 30 December 2026, and its public half is committed as `scripts/release/minisign-next.pub`. The release plan step requires a standby key (`--require-standby`). Keeping them on a separate offline computer, a hardware key and paper backups is an open improvement. The steps below are how a standby key is made.
 
-1. Use a computer that is offline, trusted, and not the one that holds the current key's backup.
+1. Use a trusted computer of your own that does not hold the current key's copy.
 2. Work in a scratch folder **outside the repository**, so the secret can never be committed by accident: `d=$(mktemp -d) && chmod 700 "$d" && cd "$d"`. Then generate the key the same way as the current one ([releases.md, Owner setup step 3](../dev/releases.md#owner-setup)): `minisign -G -W -p minisign-next.pub -s minisign-next.key`. It has no password because a GitHub secret can't type one; its protection is where you keep it. The repository's `.gitignore` now also ignores `*.key` and `minisign-next.key` as a second guard, but do not rely on it.
-3. Move `minisign-next.key` onto the hardware key and write the paper backup. Then **shred the scratch copy**: delete the file (`rm -P` on macOS, `shred -u` on Linux; on an SSD neither is a guarantee, so prefer a machine whose disk you will wipe or discard) and remove the scratch folder. Write down who can fetch each backup and where they are (production-readiness "Still open").
+3. Keep `minisign-next.key` where the owner keeps it, apart from the current key; separate offline copies (on a hardware key and on paper) are an open improvement. Then **shred the scratch copy**: delete the file (`rm -P` on macOS, `shred -u` on Linux; on an SSD neither is a guarantee, so prefer a machine whose disk you will wipe or discard) and remove the scratch folder. Write down who can fetch each copy and where it is (production-readiness "Still open").
 4. Copy only `minisign-next.pub` into `scripts/release/` and commit it in a PR. The secret file never enters the repository or a GitHub secret before a rotation.
 5. Check the key ID with `python3 scripts/release/keyset.py key-id scripts/release/minisign-next.pub` and note it down.
 6. Once it is committed, turn the warning into a rule: add `--require-standby` to the plan step's key check in `release.yml` (a workflow edit, pipeline reviews it). **Done for the first standby key** (patch 03b, #263); for a later standby key nothing changes, the rule stays on.
@@ -53,10 +53,10 @@ Tick every box, in this order (the new key files come first because the pre-flig
 
 Do these in order. Nothing is urgent, so take the time to check.
 
-1. Make the new standby C offline, as above. Note its key ID.
+1. Make the new standby C, as above. Note its key ID.
 2. **Announce first.** On batonly.ai and in the README publish: A's and B's key IDs, and B's full public key (the long base64 line of its `.pub` file). Users check against the full key, not the ID. The key ID is only a label.
 3. Open a PR that makes the file changes: `minisign.pub` becomes B's key, `minisign-next.pub` becomes C's, and A's key goes into `minisign-retired.pub`. Run `python3 scripts/release/keyset.py check scripts/release --require-standby`; it must say "release key files: ok".
-4. Put B's secret into `RELEASE_MINISIGN_SECRET_KEY` (environment `release`). Fetch it from the offline hardware key, paste, and close.
+4. Put B's secret into `RELEASE_MINISIGN_SECRET_KEY` (environment `release`). Fetch it from where the owner keeps it, paste, and close.
 5. Cut the release as usual ([Cutting a release](../dev/releases.md#cutting-a-release)). It is signed by B and carries `{B, C}`.
    - If some supported client is older than the release that first carried B, the release can instead be signed by A (`signing.pub` = A) with the flag `--allow-retired-signing`, and Publish update's `retired_signing` input. Use this only if you know such clients exist.
 6. Run **Publish update**. Leave `rotation` off.
@@ -67,7 +67,7 @@ Do these in order. Nothing is urgent, so take the time to check.
 ## Emergency rotation (A is compromised, B is not)
 
 1. **Contain** (Playbook A, "Contain"): the account, then delete the signing secret from the `release` environment, then check the public releases repository and the feed.
-2. Make the new standby C offline.
+2. Make the new standby C.
 3. Open a PR: `minisign.pub` = B, `minisign-next.pub` = C, A into `minisign-retired.pub`. Check it as in the planned rotation. Put B's secret into `RELEASE_MINISIGN_SECRET_KEY`.
 4. **Publish the advisory and the key change** (A's and B's key IDs, B's full public key) on batonly.ai, the README and GitHub **before** running Publish update.
 5. **Look at the signing time of the release the feed serves now.** Publish update refuses a release signed before it.
@@ -81,7 +81,7 @@ Do these in order. Nothing is urgent, so take the time to check.
 
 ## After a rotation (both kinds)
 
-- Standby C exists: hardware key and paper backup set up, custody written down.
+- Standby C exists and the owner holds it; custody written down.
 - Owner setup in releases.md names the new key IDs.
 - Run the drill commands below on a throwaway checkout to prove the scripts still behave.
 - Write a line in the incident log: date, which kind, why, who did it.
