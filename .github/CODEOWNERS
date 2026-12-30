@@ -1,17 +1,19 @@
 # Owners of the files that control the landing gate and the publish scan's
-# decision files (eight paths, below). Code-owner review of a change to these
-# paths is intended; it is unverified until the rule is applied on the real
-# repository. The allow file, the accept list of the cross-reference check and
-# the builder that cuts the public tree are owned because a change to any of
-# them is the owner's decision. No bot is a code owner.
+# decision files (eight paths, below). The active "pull request and checks"
+# ruleset requires code-owner review on main, develop and release/beta and sets
+# the required approving review count to 0 (zero approvals), so a code-owner
+# review does not imply an approval. The allow file, the accept list of the cross-reference check
+# and the builder that cuts the public tree are owned because a change to any of
+# them is the code owner's decision. No GitHub App or bot account is a code owner;
+# the code owner is the batonly-bot user account.
 #
 # Paths not listed here have no owner; by convention, not enforced by GitHub,
 # the reviewer's verdict and the maintainers' merge decide.
-/.github/workflows/landing-gate.yml             @sammyhuang
-/.github/CODEOWNERS                             @sammyhuang
-/scripts/ci/landing_gate.py                     @sammyhuang
-/scripts/ci/landing-gate.json                   @sammyhuang
-/scripts/ci/test_landing_gate.py                @sammyhuang
-/scripts/publish-scan/allow.txt                 @sammyhuang
-/scripts/publish-scan/xref-accept.txt           @sammyhuang
-/scripts/publish-scan/build_candidate_tree.py   @sammyhuang
+/.github/workflows/landing-gate.yml             @batonly-bot
+/.github/CODEOWNERS                             @batonly-bot
+/scripts/ci/landing_gate.py                     @batonly-bot
+/scripts/ci/landing-gate.json                   @batonly-bot
+/scripts/ci/test_landing_gate.py                @batonly-bot
+/scripts/publish-scan/allow.txt                 @batonly-bot
+/scripts/publish-scan/xref-accept.txt           @batonly-bot
+/scripts/publish-scan/build_candidate_tree.py   @batonly-bot

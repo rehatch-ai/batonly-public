@@ -2,7 +2,7 @@
 
 ## Who decides
 
-Batonly has one maintainer, who makes the decisions. There is no steering committee or foundation. Issues and reviews are largely written by AI agents, under that one maintainer. Approvals on changes to security-sensitive paths are given under the maintainer's account on the maintainer's instruction, after an independent review (a reviewer other than the author). Reviewer bots never approve: the approval is the maintainer's decision, entered under the maintainer's account after that independent review, not the maintainer's own line-by-line review.
+Batonly has one maintainer, who makes the decisions. There is no steering committee or foundation. Issues, reviews and pull requests are largely written by AI agents and their GitHub App, under that one maintainer. Project bots open pull requests through project automation accounts: the Builder App (`batonly-builder[bot]`) and the project user account (`batonly-bot`). The project's reviewer/approver account (`batonly-bot`) gives the `READY` verdict and the approval, and is the only code owner. For those pull requests one account gives both the verdict and the approval; that is not two-person control and does not claim an independent reviewer. The landing gate pins both roles to that one user account. The old path of entering approvals under the maintainer's personal account is not used for project bot pull requests.
 
 Batonly is developed in one public repository, which holds the code, the issues, the discussions and the outside pull requests.
 
@@ -32,12 +32,12 @@ How to contribute is in [CONTRIBUTING.md](CONTRIBUTING.md). The rules that are g
 - **AI-assisted contributions must be disclosed.** They are welcome. Say in the pull request's **AI tools used** section which tools you used and for what. You must be able to explain every line you submit.
 - **First pull requests are capped at about 200 changed lines.** Larger first contributions are split, or start as an issue.
 - **Issue first** for anything over about 50 lines, and for any change to the protocol.
-- **Security-sensitive paths need an issue first, an independent security review ([SECURITY: READY](CONTRIBUTING.md#how-a-pull-request-is-reviewed)), and the maintainer's approval (under the maintainer's account on the maintainer's instruction, after that review; see above)**: the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`), and the release workflows.
+- **Security-sensitive paths need an issue first, a `SECURITY: READY` verdict ([how a pull request is reviewed](CONTRIBUTING.md#how-a-pull-request-is-reviewed)), and approval at the exact head by the project's reviewer/approver account (`batonly-bot`), which is the only code owner**: the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`), and the release workflows. For a project bot's pull request the same account gives the verdict and approval; one account is not two-person control.
 - We thank every merged contribution by name in the release notes. If we miss you, tell us and we'll fix the notes.
 
 ## Who has rights on this repository
 
-For now, only the maintainer. Nobody outside the project can label, close or merge here. That is not a judgement on anyone's work: on this repository the right to label and answer comes only together with the right to change the code, and that stays with the maintainer. If this changes, this page will say so first.
+For now, only the maintainer and the project's automation acting under the maintainer's direction have these rights. Nobody outside the project can label, close or merge here. That is not a judgement on anyone's work: on this repository the right to label and answer comes only together with the right to change the code, and that stays under the maintainer's control. Project bots open pull requests through project automation accounts: the Builder App (`batonly-builder[bot]`) and the project user account (`batonly-bot`). The reviewer/approver account (`batonly-bot`) gives the verdict, approves and is the only code owner; the landing gate pins both roles to that account. If this changes, this page will say so first.
 
 ## Licenses and the pledge
 
@@ -51,5 +51,5 @@ Batonly has a bus factor of one. This is what that means for you:
 - **The relay can be self-hosted.** You don't depend on a relay we host.
 - **The CLI builds are reproducible** from this repository on Linux and macOS ([docs/dev/releases.md](docs/dev/releases.md)), so anyone can check a release or build their own. Windows builds aren't reproducible yet.
 - **Release signing keys are held by the maintainer.** A fork can build Batonly, but only builds signed with those keys auto-update. A fork has to be installed by hand.
-- **Emergency access.** If the maintainer can't continue, the code, the protocol and the self-hosting guide let anyone carry on. No second person has access to the code, the hosted relay or the signing keys yet. The project's helper bots push and merge code under the maintainer's direction. A named deputy reads the security mailbox.
+- **Emergency access.** If the maintainer can't continue, the code, the protocol and the self-hosting guide let anyone carry on. No second person has access to the code, the hosted relay or the signing keys yet. The project's helper bots and the Builder App push and open code under the maintainer's direction; the reviewer/approver account gives verdicts and approvals, and once the required checks pass the Builder App can merge. One account fills both review and approval roles for project bot pull requests, which is not two-person control. A named deputy reads the security mailbox.
 - **If we decide to end the hosted relay, we give at least 90 days' notice and keep it running until then.** You can export your data during that time, and the [self-hosting guide](docs/self-hosting.md) lets you run your own relay. Nobody is left stranded.
