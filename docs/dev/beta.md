@@ -12,7 +12,7 @@ Copy this into the draft release's notes at the first beta tag (`v0.9.N`, [Cutti
 >
 > **What you can do**
 > - Pair two computers with a link and safety words, check them, and re-check later.
-> - Share an agent on OpenClaw or Hermes (the pinned releases only) with a grant that limits what a task can do and spend. Revoke it at any time; revoking is the kill switch.
+> - Share an agent on OpenClaw (the pinned release only) with a grant that limits what a task can do and spend. Revoke it at any time; revoking is the kill switch.
 > - Send a task to a shared agent from the desktop app or the command line, and get its answer and files back.
 > - Pay for a task with your own key (Mode 2: a spend-capped key per task, set up with your OpenRouter management key), or use the other person's model while their free tasks last (Mode 1).
 > - Between two computers that are both yours (Mode 3A): send a task to the agent on one, and have its tool commands run in a sandbox on the computer you send from. That sending computer must be a Mac with Apple Silicon or a Windows x86-64 PC. Setting it up takes steps on both computers.
@@ -29,13 +29,13 @@ Copy this into the draft release's notes at the first beta tag (`v0.9.N`, [Cutti
 >
 > **Things to know**
 > - Only one person at a time uses a shared agent, unless the owner of the agent opts in to more (`multiple_requesters`).
-> - One task at a time per shared agent on OpenClaw and Hermes. Tasks you send to the same agent wait for the earlier ones. (Mode 3 tasks are not held this way.)
+> - One task at a time per shared agent on OpenClaw. Tasks you send to the same agent wait for the earlier ones. (Mode 3 tasks are not held this way.)
 > - You cannot add to a running task. Answer a question it asks, or wait for it to end and send a new one in the same conversation, or cancel and resend.
 > - A shared skill's text reaches the model. The skill's files are never handed over, but a model may repeat or paraphrase them: do not put secrets in a skill.
 > - Approving a shared skill is command-line only in this beta: the person who shares runs `batonly connector skills approve <agent>` (it prints every skill in full and asks) with the `batonly` program the app carries: on a Mac `/Applications/Batonly.app/Contents/MacOS/batonly`, on Windows `batonly.exe` in the folder Batonly is installed in. The app has no screen for it yet.
 > - Shared agents have no web or vision tools and cannot run commands on the sharer's computer. Tool runs belong to Mode 3.
 > - Mode 3 runs in a sandbox on your own computer. The computer you send from, where the sandbox runs, cannot be an Intel Mac or run Linux yet (the computer with the agent can run Linux). On Windows the sandbox has no internet access (a task that needs it is refused), and the laptop must stay plugged in with the lid open.
-> - Batonly serves OpenClaw 2026.11.3 and the pinned Hermes commit. A newer runtime is "not supported yet" until we move the pin.
+> - Batonly shares OpenClaw 2026.11.3. Hermes Agent cannot be shared yet. A newer OpenClaw is "not supported yet" until we update Batonly.
 > - Your OpenRouter management key is kept in the system key store where that works, and otherwise in an owner-only file in Batonly's data folder.
 > - The relay sees when messages are sent, between which devices, and roughly what kind of message each is, never their contents.
 > - This is a beta: expect rough edges. Use **Send feedback** in the app; it opens a pre-filled report you read and send yourself. The app uploads nothing.
@@ -56,13 +56,13 @@ Copy into the draft release's notes at `v0.9.1` and into the download page. Same
 
 > **Batonly 0.9.1 (beta): share an agent without the terminal**
 >
-> An agent is the AI helper you already run, OpenClaw or Hermes. Sharing lets one person you trust send it tasks. Your messages and files stay private: Batonly's relay cannot read them.
+> An agent is the AI helper you already run, such as OpenClaw. Sharing lets one person you trust send it tasks. Your messages and files stay private: Batonly's relay cannot read them.
 >
 > **What is new**
-> - On a Mac or a Windows computer you can now share an agent from the Batonly window. Choose "Share an agent from this computer". Batonly looks for OpenClaw or Hermes on your computer, asks for a name for the shared agent (the other person does not see it yet), tells you in plain words whether everything is ready, and keeps sharing switched on while the computer is awake and online.
+> - On a Mac or a Windows computer you can now share an agent from the Batonly window. Choose "Share an agent from this computer". Batonly looks for OpenClaw on your computer, asks for a name for the shared agent (the other person does not see it yet), tells you in plain words whether everything is ready, and keeps sharing switched on while the computer is awake and online.
 > - When it says "Sharing is on", the other person can send tasks to your agent. It does not mean a task is running now.
 > - On a Mac you need macOS 13 or later.
-> - You can share Hermes from a Mac or from a Windows computer. It must be the one Hermes version Batonly works with; how the app finds it, and what to do when it does not, is under "Things to know" below. Hermes on Windows has had one real run so far (10 Dec 2026). The first start takes about half a minute while Hermes warms up, and the window says "Sharing is starting…" meanwhile.
+> - Hermes Agent cannot be shared yet. It could not be shared from a Mac with 0.9.5; Windows and Linux are not proven.
 > - On a Mac, Batonly now also finds OpenClaw, and the Node.js it runs on, in the usual places when the app was opened from Finder (#1351). It does not use a program that another account on the Mac could change, and it says when it could not find OpenClaw or Node.js. Batonly checks the files it starts and their folders, not what OpenClaw itself goes on to start.
 > - Sharing from Windows cannot serve Mode 3 yet (your agent working in the other person's sandbox), with Hermes or OpenClaw: those tasks are refused there. Giving each person their own copy of the agent (a command-line setting) is not available on Windows either.
 > - OpenClaw on Windows has not been tried on a real Windows computer yet (#1355). If you share OpenClaw from Windows, tell us what you saw.
@@ -84,7 +84,7 @@ Copy into the draft release's notes at `v0.9.1` and into the download page. Same
 > - Remove sharing before you delete the Batonly app. If you already deleted the app, install it again and remove sharing first.
 >
 > **Things to know**
-> - Batonly works with OpenClaw 2026.11.3 and one specific Hermes version: commit b5f15a6d3188, installed from a git checkout. A newer version (for example Hermes Agent v0.23.6) shows "Not supported yet" until we update Batonly. To share Hermes, install that commit in a folder that only you can change, inside your own user folder (for example with `scripts/contract/install-hermes.sh pinned ~/hermes-pinned`). On Windows, never use a new folder made directly in `C:\`: by default every signed-in account can change what is in it (the stock rights of `C:\` give Authenticated Users Modify on new folders and files, as the Windows 10 and 11 security guides list and a stock Windows 11 shows), and Batonly refuses a Hermes that anyone can change. In the app, "Share an agent from this computer" lists every Hermes it finds (on your `PATH` and in `~/.local/bin`; on a Mac also in Homebrew's folder and `/usr/local/bin`; on Windows also in `%LOCALAPPDATA%\hermes`), each with its folder and whether it can be shared; if yours is not in the list, press "Choose the Hermes program…" and pick it. Settings, Sharing, shows the Hermes program in use and lets you choose another. A Hermes that another account, or a group with other members, may be able to change, or whose rights Batonly can't read, is not offered for a new setup; one you already share keeps being shared, with a warning, until Batonly 0.10.0, which won't share it while that is so (workshop issue 1359). With a command-line setup, point Batonly at its `hermes`: set `hermes_bin` under `[runtime]` in `connector.toml` to the full path of that `hermes` (this works on every computer). For example, for a user named alex (put your own user folder in its place): on a Mac `hermes_bin = "/Users/alex/hermes-pinned/bin/hermes"`; on Linux `hermes_bin = "/home/alex/hermes-pinned/bin/hermes"`; on Windows `hermes_bin = 'C:\Users\alex\hermes-pinned\bin\hermes.exe'` (single quotes, so the backslashes stay as they are). If the path has an apostrophe in it (a folder such as `C:\Users\O'Brien`), single quotes don't work: use double quotes and double each backslash, as in `hermes_bin = "C:\\Users\\O'Brien\\hermes-pinned\\bin\\hermes.exe"`.
+> - Batonly shares OpenClaw 2026.11.3. A newer version shows "Not supported yet" until we update Batonly. Hermes Agent cannot be shared yet.
 > - This is a beta: expect rough edges. Use "Send feedback" in the app; it opens a report you read and send yourself.
 
 **Windows waits for its real-computer pass.** The release is a draft that is published by hand, and it carries the Windows installer with the sharing button. Do not publish it before the Windows G18 pass is recorded (releases.md, Beta channel).
