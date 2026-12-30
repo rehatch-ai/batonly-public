@@ -23,7 +23,7 @@ fn reserved_device_name(name: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or("")
-        .trim_end_matches(|c: char| c == ' ' || c == '.');
+        .trim_end_matches([' ', '.']);
     let upper = stem.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (upper.len() == 4
