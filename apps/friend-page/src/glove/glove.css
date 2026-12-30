@@ -62,6 +62,9 @@
 .face { position: absolute; inset: 0; background: #fff; border-radius: 18px; overflow: auto; -webkit-backface-visibility: hidden; backface-visibility: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .06); }
 .face.bk { transform: rotateY(180deg); padding: .75rem; box-sizing: border-box; } /* the piece clears the round corners */
 .pass-stage[data-face="f"] .face.bk, .pass-stage[data-face="b"] .face.ft { pointer-events: none; }
+/* The face that is up is drawn above the other: in headless WebKit the empty back face painted over the front, so
+   the card's words were blank before and while sending, though they were in the DOM. */
+.pass-stage[data-face="f"] .face.ft, .pass-stage[data-face="b"] .face.bk { z-index: 1; }
 
 /* Reading the piece (C37 on a phone; #1791, Tess on a real Android phone): once the card has turned over into the
    friend's hand (pass-view.mjs sets data-reading after the turn), it lies flat in the page, as wide as the table and as

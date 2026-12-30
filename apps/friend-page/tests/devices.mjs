@@ -106,6 +106,28 @@ const ringShown = (page) => page.evaluate(() => {
   const cs = getComputedStyle(a);
   return a.matches(":focus-visible") && cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0;
 });
+// Dark pixels drawn in the card's sentence (from a screenshot, not the DOM): the page's words must be painted too.
+const inkPixels = async (page) => {
+  const box = await page.locator(".sentence").boundingBox();
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    URL.revokeObjectURL(url);
+    let ink = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] < 200 && px[i + 1] < 200 && px[i + 2] < 200) ink++;
+    return ink;
+  }, png.toString("base64"));
+};
 // Safari moves Tab between boxes to type in only, unless its setting "Press Tab to highlight each item" is on; Option-Tab
 // reaches every button and link. WebKit gets Option-Tab here, as a Safari user's keyboard would.
 let TAB = "Tab";
@@ -227,6 +249,22 @@ try {
           reached.push(await focused(page));
         }
         expect(reached.some((f) => f.startsWith("save:")) && reached.some((f) => f.startsWith("ask-change:")) && !reached.some((f) => /^(gap|pass|add-note):/.test(f)), `${what}: turned over, Tab reaches "Save" and "Ask for a change" and nothing of the front (${reached.join(" | ")})`);
+        expect(errors.length === 0, `${what}: no script error${errors.length ? ` (${errors.join("; ")})` : ""}`);
+        await context.close();
+      }
+
+      // 1b. The card's words are painted at iPhone size, in the hand and while sending (Steerer, 31 Dec): headless
+      // WebKit painted the empty back face over the front, so the card looked blank though its DOM text was there.
+      {
+        const what = `${b}, an iPhone (390 px)`;
+        const { context, page, errors } = await open(browser, { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+        await page.evaluate(() => window.draw("filled"));
+        const inHand = await inkPixels(page);
+        await page.click(".pass");
+        await page.waitForTimeout(50);
+        const onItsWay = await inkPixels(page);
+        expect(inHand > 20, `${what}: the card's words are drawn in the hand (${inHand} dark pixels)`);
+        expect(onItsWay > 20, `${what}: the card's words are drawn while it is on its way (${onItsWay} dark pixels)`);
         expect(errors.length === 0, `${what}: no script error${errors.length ? ` (${errors.join("; ")})` : ""}`);
         await context.close();
       }
