@@ -25,6 +25,9 @@ use crate::runtime::openclaw::{
 };
 #[cfg(not(target_os = "macos"))]
 use crate::runtime::resolve_program;
+use crate::version_words::{
+    OpenclawStanding, VersionProblem, hermes_version_readable, openclaw_standing,
+};
 
 /// Longest `openclaw --version` may take (as the connector's own calls).
 /// `hermes --version` and git have [`version`]'s limit.
@@ -94,6 +97,27 @@ pub struct OpenClaw {
     pub node_path: Option<PathBuf>,
 }
 
+impl OpenClaw {
+    /// Why this OpenClaw's version is not supported yet, when it is the
+    /// version (not a missing program or a trust refusal) that stops it.
+    #[must_use]
+    pub fn version_problem(&self) -> Option<VersionProblem> {
+        if self.problem.is_some() {
+            return None;
+        }
+        match self.verdict {
+            Verdict::NotSupported => match openclaw_standing(self.version.as_deref()) {
+                OpenclawStanding::TooNew => Some(VersionProblem::OpenclawTooNew),
+                OpenclawStanding::TooOld => Some(VersionProblem::OpenclawTooOld),
+                OpenclawStanding::Unreadable => Some(VersionProblem::OpenclawUnreadable),
+                OpenclawStanding::Supported => None,
+            },
+            Verdict::Unknown => Some(VersionProblem::OpenclawUnreadable),
+            _ => None,
+        }
+    }
+}
+
 /// Why an OpenClaw found can't be used (#1351).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +150,24 @@ pub struct Hermes {
     pub version: Option<String>,
     /// Whether the connector serves this install.
     pub verdict: Verdict,
+}
+
+impl Hermes {
+    /// Why this Hermes's version is not supported yet, when it is the
+    /// version (not a trust refusal) that stops it.
+    #[must_use]
+    pub fn version_problem(&self) -> Option<VersionProblem> {
+        match self.verdict {
+            Verdict::NotSupported | Verdict::Unknown => {
+                Some(if hermes_version_readable(self.version.as_deref()) {
+                    VersionProblem::HermesUnsupported
+                } else {
+                    VersionProblem::HermesUnreadable
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Whether the connector serves a version (OC-03, `connector doctor`'s

@@ -119,8 +119,20 @@ pub async fn checks(input: &DoctorInput<'_>, control: &dyn OpenClawControl) -> V
         ));
         return out;
     }
-    let config = config_file(&mut out, input.config_path, input.copies);
+    // A0b (#68): check the runtime's version before checking whether it is
+    // set up, so a version Batonly does not support is named first and the
+    // "set up OpenClaw" line is not shown in its place.
     let cli = cli(&mut out, control).await;
+    if cli.is_none() {
+        // The version could not be read: A0b's words for that, with the one
+        // that works, before any "set up OpenClaw" line.
+        reviewed_unreadable(&mut out);
+        return out;
+    }
+    if cli_release_refuses(cli.as_deref(), input.allow_unreviewed) {
+        reviewed(&mut out, input.allow_unreviewed, &[cli.as_deref()]);
+        return out;
+    }
     // The gateway over HTTP, then through the CLI: the CLI's gateway calls
     // (the live checks) go to the same port (the connector passes
     // gateway_url's port as OPENCLAW_GATEWAY_PORT), and the gateway's
@@ -162,6 +174,7 @@ pub async fn checks(input: &DoctorInput<'_>, control: &dyn OpenClawControl) -> V
         &[cli.as_deref(), gateway_version.as_deref()],
     );
     hook_refusal(&mut out, input.records_dir, status.pid);
+    let config = config_file(&mut out, input.config_path, input.copies);
     let Some((text, root)) = config else {
         return out;
     };
@@ -250,13 +263,19 @@ async fn cli(out: &mut Vec<Check>, control: &dyn OpenClawControl) -> Option<Stri
         Ok(v) => {
             out.push(Check::fail(
                 "OpenClaw CLI",
-                format!(
-                    "OpenClaw {v} is older than {}.{}.{}",
-                    MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2
-                ),
+                if parse_version(&v).is_some() {
+                    format!(
+                        "OpenClaw {v} is older than {}.{}.{}",
+                        MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2
+                    )
+                } else {
+                    format!("OpenClaw {v} is not a version Batonly can read")
+                },
                 "upgrade OpenClaw",
             ));
-            None
+            // Still handed to the release check: A0b's words name it too old
+            // or unreadable, with the version that works.
+            Some(v)
         }
         Err(e) => {
             out.push(Check::fail(
@@ -269,10 +288,48 @@ async fn cli(out: &mut Vec<Check>, control: &dyn OpenClawControl) -> Option<Stri
     }
 }
 
+/// Whether the release check will fail for this CLI version (A0b: checked
+/// before the config, so "set up OpenClaw" is not said in its place).
+fn cli_release_refuses(cli: Option<&str>, allow: bool) -> bool {
+    let Some(v) = cli else {
+        return true;
+    };
+    if super::refused_version(v).is_some() {
+        return true;
+    }
+    if !super::readable_version(v) {
+        return true;
+    }
+    super::unreviewed_version(v).is_some() && !allow
+}
+
+/// The code-and-parameters part of a refusal reason, before its `): `.
+fn reason_prefix(why: &str) -> String {
+    why.split_once("): ")
+        .map_or_else(|| why.to_owned(), |(p, _)| format!("{p})"))
+}
+
+/// The `OpenClaw release` failure when the CLI's version could not be read.
+fn reviewed_unreadable(out: &mut Vec<Check>) {
+    use crate::version_words::{OpenclawStanding, terminal_openclaw};
+    let words = terminal_openclaw(OpenclawStanding::Unreadable, None);
+    out.push(release_code(
+        Check::fail(
+            "OpenClaw release",
+            crate::version_words::with_prefix("openclaw_version_unknown (version=unknown)", &words),
+            "run `openclaw --version` and check [runtime] openclaw_bin",
+        ),
+        "openclaw",
+        "unknown",
+        RELEASE_UNREVIEWED_REFUSED,
+    ));
+}
+
 /// Whether the CLI's and the gateway's versions are reviewed releases
 /// ([`super::unreviewed_version`]): a failure, or a warning when B opted
 /// in to serving them anyway.
 fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
+    use crate::version_words::{OpenclawStanding, openclaw_standing, terminal_openclaw};
     let (y, m, p) = super::MAX_REVIEWED_VERSION;
     // From FIRST_REFUSED_VERSION on, the opt-in does not serve it (#927):
     // a failure whatever `allow` says, ahead of every other reason.
@@ -281,10 +338,11 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
         .flatten()
         .find_map(|v| super::refused_version(v).map(|why| (*v, why)))
     {
+        let words = terminal_openclaw(OpenclawStanding::TooNew, Some(v));
         out.push(release_code(
             Check::fail(
                 "OpenClaw release",
-                why,
+                crate::version_words::with_prefix(&reason_prefix(&why), &words),
                 format!("install OpenClaw {y}.{m}.{p}"),
             ),
             "openclaw",
@@ -300,31 +358,47 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
         .iter()
         .flatten()
         .find(|v| !super::readable_version(v));
-    let unknown = unreadable.is_some();
-    let first = match unreadable {
-        Some(v) => super::unreviewed_version(v).map(|why| ("unknown", why)),
-        None => versions
-            .iter()
-            .flatten()
-            .find_map(|v| super::unreviewed_version(v).map(|why| (*v, why))),
-    };
-    let Some((version, first)) = first else {
+    if unreadable.is_some() {
+        let words = terminal_openclaw(OpenclawStanding::Unreadable, None);
+        out.push(release_code(
+            Check::fail(
+                "OpenClaw release",
+                crate::version_words::with_prefix(
+                    "openclaw_version_unknown (version=unknown)",
+                    &words,
+                ),
+                format!("install OpenClaw {y}.{m}.{p}"),
+            ),
+            "openclaw",
+            "unknown",
+            RELEASE_UNREVIEWED_REFUSED,
+        ));
+        return;
+    }
+    let first = versions
+        .iter()
+        .flatten()
+        .find_map(|v| super::unreviewed_version(*v).map(|why| (*v, why)));
+    let Some((version, why)) = first else {
         if let Some(v) = versions.iter().flatten().next() {
-            out.push(release_code(
-                Check::pass("OpenClaw release", format!("reviewed ({y}.{m}.{p})")),
-                "openclaw",
-                v,
-                RELEASE_REVIEWED,
-            ));
+            let standing = openclaw_standing(Some(v));
+            if standing == OpenclawStanding::Supported {
+                out.push(release_code(
+                    Check::pass("OpenClaw release", format!("reviewed ({y}.{m}.{p})")),
+                    "openclaw",
+                    v,
+                    RELEASE_REVIEWED,
+                ));
+            }
         }
         return;
     };
     let key = crate::runtime::UNREVIEWED_VERSION_OPT_IN;
-    if allow && !unknown {
+    if allow {
         out.push(release_code(
             Check::warn(
                 "OpenClaw release",
-                format!("UNREVIEWED, served only because {key} = true: {first}"),
+                format!("UNREVIEWED, served only because {key} = true: {why}"),
                 format!("install OpenClaw {y}.{m}.{p} and remove {key} from connector.toml"),
             ),
             "openclaw",
@@ -332,10 +406,12 @@ fn reviewed(out: &mut Vec<Check>, allow: bool, versions: &[Option<&str>]) {
             RELEASE_UNREVIEWED_ALLOWED,
         ));
     } else {
+        let standing = openclaw_standing(Some(version));
+        let words = terminal_openclaw(standing, Some(version));
         out.push(release_code(
             Check::fail(
                 "OpenClaw release",
-                first,
+                crate::version_words::with_prefix(&reason_prefix(&why), &words),
                 format!("install OpenClaw {y}.{m}.{p}"),
             ),
             "openclaw",
@@ -1191,7 +1267,14 @@ mod tests {
                     "{}",
                     out[0].detail
                 );
-                assert!(out[0].detail.contains("does not override"));
+                assert!(
+                    out[0].detail.contains("Can't share OpenClaw")
+                        && out[0]
+                            .detail
+                            .contains("Batonly works with OpenClaw 2026.11.3"),
+                    "{}",
+                    out[0].detail
+                );
             }
         }
         // No three ASCII-numeric parts: refused as unreadable, opt-in or not.
@@ -1208,7 +1291,14 @@ mod tests {
                 assert!(
                     out[0]
                         .detail
-                        .starts_with("openclaw_version_unreviewed (version=")
+                        .starts_with("openclaw_version_unknown (version=unknown)"),
+                    "{}",
+                    out[0].detail
+                );
+                assert!(
+                    out[0]
+                        .detail
+                        .contains("Can't tell which version of OpenClaw this is")
                 );
             }
         }
@@ -1240,7 +1330,13 @@ mod tests {
             let odd = run(allow, &[Some("2026.11.5"), Some("weird \u{1b}[2J")]);
             assert_eq!(odd[0].status, Status::Fail);
             assert_eq!(code(&odd[0]), params("unknown", "unreviewed_refused"));
-            assert!(odd[0].detail.contains("weird"), "{}", odd[0].detail);
+            assert!(
+                odd[0]
+                    .detail
+                    .contains("Can't tell which version of OpenClaw this is"),
+                "{}",
+                odd[0].detail
+            );
             assert!(!odd[0].detail.contains("2026.11.5"), "{}", odd[0].detail);
         }
         assert!(warn[0].detail.contains("UNREVIEWED"), "{}", warn[0].detail);

@@ -135,12 +135,16 @@ describe("Share your agent: which program", () => {
 
   it("Dee's 6b: a chosen program no longer ready shows its own failure, and the line stays to choose back", async () => {
     const { calls } = start(async () => BOTH, async (_own, program) =>
-      program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes" } }) : { on: true },
+      program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes", version_problem: "hermes_unsupported", version: "v1.1.2" } }) : { on: true },
     );
     await settle();
     await press("share-start-other");
     await press("share-start-turn-on");
-    expect(text("share-start-failed-title")).toBe("Hermes isn't set up yet");
+    expect(text("share-start-failed-title")).toBe("Batonly can't share Hermes yet");
+    expect(text("share-start-failed-cause")).toBe(
+      'You have Hermes v1.1.2. No version of Hermes can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    );
+    expect(q("share-start-text")).toBeNull();
     expect(text("share-start-failed-fix")).toBe(CHECK_AGAIN);
     expect(text("share-start-program")).toContain(PROGRAM_LINE.hermes);
     // Choosing back clears the failure and asks nothing; the button then sets up OpenClaw.
@@ -154,13 +158,16 @@ describe("Share your agent: which program", () => {
 
   it("Dee's rule (2) for OpenClaw: a press with OpenClaw not ready says so, with the line and link kept under it", async () => {
     const { calls } = start(async () => ({ shares: "openclaw", other: "hermes" }), async (_own, program) =>
-      program === "openclaw" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "openclaw" } }) : { on: true },
+      program === "openclaw" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "openclaw", version_problem: "openclaw_too_new", version: "2026.12.24" } }) : { on: true },
     );
     await settle();
     await press("share-start-turn-on");
     expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
-    expect(text("share-start-failed-title")).toBe("OpenClaw isn't set up yet");
-    expect(text("share-start-failed-cause")).toBe("There's nothing to share until OpenClaw is set up on this computer.");
+    expect(text("share-start-failed-title")).toBe("Batonly can't share this version of OpenClaw yet");
+    expect(text("share-start-failed-cause")).toBe(
+      'You have OpenClaw 2026.12.24. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    );
+    expect(q("share-start-text")).toBeNull();
     expect(text("share-start-program")).toBe(
       "This shares your OpenClaw agent, and this version can't change that later. Share your Hermes agent instead",
     );

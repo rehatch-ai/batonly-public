@@ -118,8 +118,31 @@ describe("Share your agent", () => {
   });
 
   it.each([
-    [{ runtime: "openclaw" }, "OpenClaw isn't set up yet", "There's nothing to share until OpenClaw is set up on this computer."],
-    [{ runtime: "hermes" }, "Hermes isn't set up yet", "There's nothing to share until Hermes is set up on this computer."],
+    [
+      { runtime: "openclaw", version: "2026.12.24", version_problem: "openclaw_too_new" },
+      "Batonly can't share this version of OpenClaw yet",
+      'You have OpenClaw 2026.12.24. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    ],
+    [
+      { runtime: "openclaw", version: "2026.3.13", version_problem: "openclaw_too_old" },
+      "This version of OpenClaw is too old to share",
+      'You have OpenClaw 2026.3.13. Batonly works with OpenClaw 2026.11.3. Install 2026.11.3, not the newest one, then press "Check again".',
+    ],
+    [
+      { runtime: "openclaw", version_problem: "openclaw_unreadable" },
+      "Batonly can't tell which version of OpenClaw this is",
+      'Batonly works with OpenClaw 2026.11.3. It couldn\'t read the version on this computer. Press "Check again".',
+    ],
+    [
+      { runtime: "hermes", version: "v1.1.2", version_problem: "hermes_unsupported" },
+      "Batonly can't share Hermes yet",
+      'You have Hermes v1.1.2. No version of Hermes can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    ],
+    [
+      { runtime: "hermes", version_problem: "hermes_unreadable" },
+      "Batonly can't share Hermes yet",
+      'Hermes is on this computer, but no version of it can be shared from the app yet. You can still use a friend\'s agent: open "Use a friend\'s agent".',
+    ],
     [{}, "No agent to share yet", "Batonly shares an agent from OpenClaw or Hermes, and neither is ready on this computer."],
   ])("nothing ready (%o) is said in Dee's words, with Check again and no Copy details", async (params, title, cause) => {
     const { calls } = start(async () => Promise.reject({ code: "share_nothing_ready", params }));
@@ -128,6 +151,8 @@ describe("Share your agent", () => {
     expect(text("share-start-failed-cause")).toBe(cause);
     expect(text("share-start-failed-fix")).toBe(CHECK_AGAIN);
     expect(q("share-start-failed-copy")).toBeNull();
+    // A0b: the "Turn sharing on first..." paragraph is hidden for an unsupported version.
+    expect(q("share-start-text")).toBe(params.version_problem ? null : q("share-start-text"));
     await press("share-start-failed-fix");
     expect(calls).toHaveBeenCalledTimes(2);
   });

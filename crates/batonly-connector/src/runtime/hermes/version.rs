@@ -835,25 +835,25 @@ pub fn grey_warning(f: &crate::runtime::program_trust::Finding) -> String {
     )
 }
 
-/// The refusal for a [`Verdict`] reason, with what B can do.
-fn refusal(why: &str, can_opt_in: bool) -> String {
-    if can_opt_in {
-        format!(
-            "{why}. Install Hermes at commit {REVIEWED_COMMIT}, or set {} = true under [runtime] in connector.toml to serve it anyway",
-            crate::runtime::UNREVIEWED_VERSION_OPT_IN
-        )
-    } else {
-        format!("{why}. Install Hermes at commit {REVIEWED_COMMIT} from a git checkout")
-    }
+/// The code-and-parameters part of a refusal reason, before its `): `.
+fn reason_prefix(why: &str) -> String {
+    why.split_once("): ")
+        .map_or_else(|| why.to_owned(), |(p, _)| format!("{p})"))
+}
+
+/// A0b (#68): a refusal with its code (and parameters) in front and Dee's
+/// terminal words for the Hermes version found.
+fn refusal(why: &str, line: &str, _can_opt_in: bool) -> String {
+    let version = crate::version_words::shown_version(Some(line));
+    let words = crate::version_words::terminal_hermes(version.as_deref());
+    crate::version_words::with_prefix(&reason_prefix(why), &words)
 }
 
 /// The refusal of a Hermes that needs its own home (#1312), opt-in or
-/// not: what to install, and how to point the connector at it.
+/// not: Dee's terminal words for a Hermes whose version can't be read.
 fn unsupported_refusal(why: &str) -> String {
-    format!(
-        "{why}. Install Hermes at commit {REVIEWED_COMMIT} from a git checkout beside it, in a folder that only you can change (for example `scripts/contract/install-hermes.sh pinned ~/hermes-pinned`), then {} (or put it first on the PATH the connector runs with)",
-        hermes_bin_advice()
-    )
+    let words = crate::version_words::terminal_hermes(None);
+    crate::version_words::with_prefix(&reason_prefix(why), &words)
 }
 
 /// The refusal of an unreviewed Hermes for a Mode 3 attempt: Mode 3 has
@@ -922,11 +922,14 @@ pub(crate) fn check_installed_against(
             Ok((line, dir))
         }
         ((Verdict::Unreviewed(why), _, _), Serving::Mode3) => Err(mode3_refusal(&why)),
-        ((Verdict::Unreviewed(why), _, _), Serving::Shared { .. }) => Err(refusal(&why, true)),
-        ((Verdict::Unknown(why), _, _), _) => Err(refusal(&why, false)),
+        ((Verdict::Unreviewed(why), line, _), Serving::Shared { .. }) => {
+            Err(refusal(&why, &line, true))
+        }
+        ((Verdict::Unknown(why), line, _), _) => Err(refusal(&why, &line, false)),
         ((Verdict::Unsupported(why), _, _), _) => Err(unsupported_refusal(&why)),
         ((Verdict::Reviewed, _, None), _) => Err(refusal(
             &format!("{HERMES_VERSION_UNKNOWN}: `hermes --version` names no install directory"),
+            "unknown",
             false,
         )),
     }
@@ -1047,7 +1050,9 @@ mod tests {
         );
         let err = check(&bin, scratch, false).unwrap_err();
         assert!(
-            err.contains("set allow_unreviewed_runtime_version = true"),
+            err.contains("Can't share Hermes")
+                && err.contains("No version of Hermes can be shared yet")
+                && err.contains("Nothing was changed"),
             "{err}"
         );
         // The opt-in serves it.
@@ -1134,9 +1139,8 @@ mod tests {
         for allow in [false, true] {
             let err = check(&bin, dir.path(), allow).unwrap_err();
             assert!(err.starts_with("hermes_version_unsupported"), "{err}");
-            assert!(err.contains(REVIEWED_COMMIT), "{err}");
             assert!(
-                err.contains("install-hermes.sh pinned ~/hermes-pinned"),
+                err.contains("Can't share Hermes yet: no version of it can be shared."),
                 "{err}"
             );
             assert!(!err.contains("pinned <folder>"), "{err}");
@@ -1474,7 +1478,11 @@ mod advice_tests {
         if cfg!(windows) {
             assert!(advice.contains(EXAMPLES[3].0), "{advice}");
         }
-        assert!(unsupported_refusal("x").contains(&advice));
+        assert!(advice.starts_with(HERMES_BIN_ADVICE), "{advice}");
+        assert!(
+            unsupported_refusal("hermes_version_unsupported (reviewed=b5f15a6d3188): x")
+                .contains("Can't share Hermes yet: no version of it can be shared.")
+        );
     }
 }
 

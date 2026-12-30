@@ -6,7 +6,10 @@
  * `needsFixingFailure`).
  */
 
+import type { Failure } from "./failure";
+import { CHECK_AGAIN } from "./checkWords";
 import type { CheckLine } from "./shareSetup";
+import { unsupportedVersionWords, type VersionProblem } from "./versionWords";
 
 export const SHARE_START_TITLE = "Share your agent";
 export const SHARE_START_TEXT = "Turn sharing on first. Then you choose what your agent offers and copy an invite link.";
@@ -78,6 +81,28 @@ export const KEEPS_PROGRAM_LINE: readonly string[] = [...LEFT_AS_IT_WAS, "share_
  * (`share_nothing_ready.openclaw` or `.hermes`, each its own line); `share_not_set_up` has its own words here
  * (`share_not_set_up.turn_on`, item 895); every other code as it is.
  */
+const VERSION_PROBLEMS: readonly VersionProblem[] = [
+  "openclaw_too_new",
+  "openclaw_too_old",
+  "openclaw_unreadable",
+  "hermes_unsupported",
+  "hermes_unreadable",
+];
+
+/** A0b (#68): a `share_nothing_ready` refused for a version Batonly does not support, in Dee's words. */
+export function unsupportedTurnOnFailure(e: unknown, code: string): Failure | null {
+  if (code !== "share_nothing_ready" || typeof e !== "object" || e === null || !("params" in e)) return null;
+  const params = (e as { params: unknown }).params;
+  if (typeof params !== "object" || params === null) return null;
+  const p = params as Record<string, unknown>;
+  if (p.runtime !== "openclaw" && p.runtime !== "hermes") return null;
+  const problem = VERSION_PROBLEMS.find((v) => v === p.version_problem);
+  if (!problem) return null;
+  const version = typeof p.version === "string" ? p.version : null;
+  const w = unsupportedVersionWords(problem, version);
+  return { code: "share_nothing_ready", title: w.title, cause: w.text, fix: { action: "check_again", label: CHECK_AGAIN }, unknown: false };
+}
+
 export function turnOnFailureCode(e: unknown, code: string): string {
   // Item 895: here it has Dee's own words; elsewhere `share_not_set_up` keeps the setup screens' sentence.
   if (code === "share_not_set_up") return "share_not_set_up.turn_on";

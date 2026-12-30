@@ -935,9 +935,20 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
                 copies: cfg.isolation_of(agent) == Isolation::PerRequester,
                 service_env: o.service_env,
             };
-            hermes(out, &h);
+            // A0b (#68): check the version before the model/setup checks, so
+            // an unsupported Hermes names the version found and the one that
+            // works instead of asking to set it up.
+            let mut release = Vec::new();
             // `hermes --version` and git run on a blocking thread.
-            hermes_release(out, &h).await;
+            hermes_release(&mut release, &h).await;
+            let version_refused = release
+                .iter()
+                .any(|c| c.name == "Hermes release" && c.status == Status::Fail);
+            out.extend(release);
+            if version_refused {
+                return;
+            }
+            hermes(out, &h);
             model_login(out, &detect_model_login(&o.data_dir, cfg).await, cfg);
             // A copies agent has no shared home: its copies' homes are the
             // ones a requester's agent sees, under the same data directory.
@@ -2244,6 +2255,16 @@ fn hermes_release_check(
     use crate::runtime::hermes::version::{REVIEWED_COMMIT, Verdict};
     let key = crate::runtime::UNREVIEWED_VERSION_OPT_IN;
     let commit = &REVIEWED_COMMIT[..12];
+    let refusal_prefix = |why: &str| {
+        why.split_once("): ")
+            .map_or_else(|| why.to_owned(), |(p, _)| format!("{p})"))
+    };
+    let words = |why: &str, version: Option<&str>| {
+        crate::version_words::with_prefix(
+            &refusal_prefix(why),
+            &crate::version_words::terminal_hermes(version),
+        )
+    };
     let (check, status) = match verdict {
         Verdict::Reviewed => (
             Check::pass("Hermes release", format!("reviewed: {line}")),
@@ -2257,14 +2278,17 @@ fn hermes_release_check(
             ),
             RELEASE_UNREVIEWED_ALLOWED,
         ),
-        Verdict::Unreviewed(why) | Verdict::Unknown(why) => (
-            Check::fail(
-                "Hermes release",
-                why,
-                format!("install Hermes at commit {commit} from a git checkout"),
-            ),
-            RELEASE_UNREVIEWED_REFUSED,
-        ),
+        Verdict::Unreviewed(why) | Verdict::Unknown(why) => {
+            let version = crate::version_words::shown_version(Some(line));
+            (
+                Check::fail(
+                    "Hermes release",
+                    words(&why, version.as_deref()),
+                    format!("install Hermes at commit {commit} from a git checkout"),
+                ),
+                RELEASE_UNREVIEWED_REFUSED,
+            )
+        }
         Verdict::NotAllowed(why, _) => (
             Check::fail(
                 "Hermes release",
@@ -2276,7 +2300,7 @@ fn hermes_release_check(
         Verdict::Unsupported(why) => (
             Check::fail(
                 "Hermes release",
-                why,
+                words(&why, None),
                 format!(
                     "this Hermes is newer than Batonly supports: install Hermes at commit {commit} from a git checkout beside it, and {}",
                     crate::runtime::hermes::version::hermes_bin_advice()
