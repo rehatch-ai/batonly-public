@@ -332,7 +332,7 @@ try {
           const s = (q) => getComputedStyle(document.querySelector(q));
           return { scheme: matchMedia("(prefers-color-scheme: dark)").matches, page: [s("html").backgroundColor, s("body").color], box: [s(".note-slip textarea").backgroundColor, s(".note-slip textarea").color] };
         });
-        expect(c.scheme && c.page.join() === "rgb(255, 255, 255),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on white, its boxes too (${JSON.stringify(c)})`);
+        expect(c.scheme && c.page.join() === "rgb(247, 247, 251),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on the light grey page, its boxes white too (${JSON.stringify(c)})`);
         await context.close();
       }
     } finally {
@@ -402,7 +402,7 @@ try {
               const want = mode === "too old" ? { marked: "ed25519", text: TOO_OLD } : { marked: "webassembly", text: SAFETY_SETTING };
               expect(r.marked === want.marked && r.shown, `${what}: the sentence is shown (${r.marked})`);
               expect(r.text === want.text, `${what}: Dee's sentence alone, nothing else on the page ("${r.text}")`);
-              expect(r.colours === "rgb(0, 0, 0),rgb(255, 255, 255)" && r.size >= 16, `${what}: black on white, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
+              expect(r.colours === "rgb(0, 0, 0),rgb(247, 247, 251)" && r.size >= 16, `${what}: black on the light grey page, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
               expect(r.app === 0, `${what}: nothing of the page is drawn`);
               const other = requests.filter((u) => { const p = new URL(u); return p.origin !== site.origin || !(p.pathname === "/" || /\.(js|css)$/.test(p.pathname)); });
               expect(other.length === 0 && sockets.length === 0, `${what}: only the page's own files are fetched, no WebSocket, no .wasm${other.length || sockets.length ? ` (${[...other, ...sockets].join(", ")})` : ""}`);

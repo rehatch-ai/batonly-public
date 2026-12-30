@@ -40,5 +40,8 @@
   margin: 3rem 1.5rem;
 }
 
-/* Real fingers (C41; Steerer, 15 Dec): the question's buttons take a finger over at least 44 by 44 CSS pixels. */
-.forget-ask-buttons button { min-height: 2.75rem; min-width: 2.75rem; }
+/* Real fingers (C41; Steerer, 15 Dec): the question's buttons take a finger over at least 44 by 44 CSS pixels.
+   "Forget" is the one filled purple button; "Cancel" is the white outline button with purple words, both rounded. */
+.forget-ask-buttons button { min-height: 2.75rem; min-width: 2.75rem; border-radius: 999px; padding: .625rem 1.25rem; font: inherit; cursor: pointer; }
+.forget-ask-buttons .forget-yes { background: var(--purple, #5546e8); border: 1px solid var(--purple, #5546e8); color: #fff; font-weight: 650; }
+.forget-ask-buttons .forget-no { background: #fff; border: 1px solid var(--purple-line, #c9c3fb); color: var(--purple, #5546e8); font-weight: 600; }

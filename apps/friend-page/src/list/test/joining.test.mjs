@@ -7,7 +7,7 @@ import { JOINING_OFF_AFTER_MS, LIST_RECORD, OFF_AFTER_MS } from '../settings.mjs
 import { createListState, screen, step } from '../list-model.mjs';
 import { CARDS_MSG, OWNER_DEVICE, PAGE_RELAY, byClass, flush, hashOf, makeChannel, makeClock, makeStore, makeWin, one, payload, storeOpener } from './harness.mjs';
 
-const CONNECTING = "Connecting to Sam's agent. This usually takes less than a minute.";
+const CONNECTING = "Connecting to Sam's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.";
 const OFF_NO_CARDS = "Sam's agent is off right now. This page keeps trying, so you can leave it open.";
 const S = 1000;
 
@@ -45,7 +45,7 @@ test('model: nothing back yet is "Connecting", with no button; past the wait it 
 
 test('model: no name says "your friend" in both sentences', () => {
   const s = createListState({});
-  assert.equal(screen(s).text, "Connecting to your friend's agent. This usually takes less than a minute.");
+  assert.equal(screen(s).text, "Connecting to your friend's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.");
   assert.equal(screen(step(s, { type: 'nothing_came_back' })).text, "Your friend's agent is off right now. This page keeps trying, so you can leave it open.");
 });
 

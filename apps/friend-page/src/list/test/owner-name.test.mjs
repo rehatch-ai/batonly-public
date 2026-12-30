@@ -40,7 +40,7 @@ test('every place that shows the name shortens it: list, card, back of a card, g
   const short = displayName(LONG);
   const w = listWords(LONG);
   assert.equal(w.agentName, `${short}'s agent`);
-  assert.equal(w.bottomLine, `Nothing to install. ${short} can see what you send.`);
+  assert.equal(w.bottomLine, `${short} can see what you send.`);
   assert.equal(w.offTop, `${short}'s agent is off right now.`);
   assert.equal(words(LONG).pass, `Pass to ${short}'s agent`);
   assert.equal(pieceWords(LONG).versionLine(1, 1), `Version 1 · From ${short}'s agent`);

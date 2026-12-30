@@ -2,6 +2,7 @@
 // forward, and the line under the Pass button on a friend's first card (Sam, 15 Dec, item 606).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createFakeDocument } from './fake-dom.mjs';
 import { mountHands } from '../hands-view.mjs';
 import { TERMS_DATE, TERMS_RECORD } from '../terms-agree.mjs';
@@ -55,6 +56,17 @@ test('a first card, from the top: the Pass button, "or slide the card up", the t
   assert.equal(link.getAttribute('href'), '/terms');
   assert.equal(link.getAttribute('target'), '_blank');
   assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+});
+
+test('the wordmark sits top right on a card screen, drawn inside the page, and adds no height', () => {
+  const s = setup();
+  const brand = s.container.querySelector('.hands .batonly-mark');
+  assert.ok(brand, 'the card screen has the wordmark');
+  assert.equal(brand.getAttribute('role'), 'img');
+  assert.equal(brand.getAttribute('aria-label'), 'Batonly');
+  assert.equal(brand.querySelectorAll('svg').length, 0, 'the brand root is the svg');
+  const css = readFileSync(new URL('../hands.css', import.meta.url), 'utf8');
+  assert.match(css, /\.hands \.batonly-mark \{ position: absolute; top: 0; right: 0; width: 64px; height: 29px; margin: 0; \}/);
 });
 
 test('pressing Pass sends the card once, keeps the terms\' date, and the line is gone', async () => {

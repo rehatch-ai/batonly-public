@@ -12,9 +12,10 @@ const classes = (root) => root.kids[0].kids.map((k) => k.className.split(' ')[0]
 test('the order on the back: the small line, the piece, the line under it, then Save and Ask for a change', () => {
   const { container } = createFakeDocument();
   mountPiece(container, { id: 't1', versions: [v1] }, { ownerName: 'Sam' });
-  assert.deepEqual(classes(container), ['version-line', 'piece', 'under-piece', 'under-piece', 'back-buttons']);
+  assert.deepEqual(classes(container), ['version-line', 'piece-title', 'piece', 'under-piece', 'under-piece', 'back-buttons']);
   const back = container.kids[0];
   assert.equal(back.querySelector('.version-line').textContent, "Version 1 · From Sam's agent");
+  assert.equal(back.querySelector('.piece-title').textContent, 'Your trip plan');
   assert.equal(back.querySelector('.piece').textContent, 'Day 1: arrive.');
   assert.equal(back.querySelector('.took').textContent, 'Done in 3 minutes.');
   assert.equal(back.querySelector('.web-pages').textContent, "Sam's agent read 2 web pages.");
@@ -29,7 +30,8 @@ test('a piece full of markup is shown as text: no element made from it (#882: on
   assert.deepEqual(piece.all().filter((n) => !n.isText).map((n) => n.tag), ['div', 'p']);
   assert.equal(piece.textContent, evil.replace('[a](javascript:alert(3))', 'a (javascript:alert(3))')); // a refused link: text (address), plain
   const all = container.kids[0].all().filter((n) => !n.isText);
-  assert.deepEqual([...new Set(all.map((n) => n.tag))].sort(), ['button', 'div', 'p']);
+  assert.deepEqual([...new Set(all.map((n) => n.tag))].sort(), ['button', 'div', 'h3', 'p']);
+  assert.equal(container.kids[0].querySelector('.piece-title').textContent, '<b>t</b>');
   for (const n of all) for (const v of Object.values(n.attrs)) assert.ok(!v.includes('onerror') && !v.includes('<'), v);
 });
 
@@ -98,6 +100,18 @@ test('the page can redraw with Version 2 when it arrives', () => {
   assert.equal(container.kids[0].querySelector('.piece').textContent, v2.text);
 });
 
+test('a finished card shows its title, and after Save it says Saved.', () => {
+  const { container } = createFakeDocument();
+  mountPiece(container, { id: 't1', title: 'Plan a trip', versions: [{ ...v1, title: '' }] });
+  assert.equal(container.kids[0].querySelector('.piece-title').textContent, 'Plan a trip', 'the card\'s title when the piece has none');
+  assert.equal(container.kids[0].querySelector('.save-done'), null);
+  container.kids[0].querySelector('.save').click();
+  const done = container.kids[0].querySelector('.save-done');
+  assert.equal(done.textContent, 'Saved.');
+  assert.equal(done.getAttribute('role'), 'status');
+});
+
+// test marker
 test('the CSS: the piece is larger than the version line and the buttons, and nothing cuts a long piece off', () => {
   const css = readFileSync(new URL('../card.css', import.meta.url), 'utf8');
   const rule = (sel) => css.split('\n').find((l) => l.startsWith(`${sel} {`)) ?? '';
@@ -180,7 +194,7 @@ test('#1791: with onTook, "Done in …" is handed out on every draw and not draw
   const { container } = createFakeDocument();
   mountPiece(container, { id: 't1', versions: [v1, v2] }, { onTook: (t) => said.push(t) });
   assert.equal(container.kids[0].querySelector('.took'), null);
-  assert.deepEqual(classes(container), ['version-line', 'piece', 'back-buttons']); // Version 2 read no web pages
+  assert.deepEqual(classes(container), ['version-line', 'piece-title', 'piece', 'back-buttons']); // Version 2 read no web pages
   container.kids[0].querySelector('.version-step').click(); // Version 1: its own time
   assert.deepEqual(said, ['Done in 2 minutes.', 'Done in 3 minutes.']);
 });

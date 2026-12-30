@@ -1,9 +1,11 @@
-/* The table of the six moments (C36). Black and white like the card (C34) and the list (C33); the hands have the
-   colour (glove/tokens.mjs). A slip of a card that came back not done is pale red (#1437); its words stay black. */
+/* The table of the six moments (C36), in the page's light grey with white cards; the hands have the colour
+   (glove/tokens.mjs). A slip of a card that came back not done is pale red (#1437); its words stay black. */
 /* The table, its Pass button and the terms line fit one phone screen (the line is seen without scrolling): the page's
    top margin is smaller on this screen. */
 :is(main, .page-frame):has(.hands) { padding-top: .5rem; }
-.hands { color: #000; background: #fff; overflow-wrap: anywhere; } /* a long name wraps, never past the screen */
+.hands { position: relative; color: #000; background: var(--page, #f7f7fb); overflow-wrap: anywhere; } /* a long name wraps, never past the screen */
+/* The wordmark sits top right on a card screen, on the same row as "‹ All cards", so it adds no height. */
+.hands .batonly-mark { position: absolute; top: 0; right: 0; width: 64px; height: 29px; margin: 0; }
 /* "‹ All cards" is the way back, a quiet link in the page's link purple, not a boxed button (#1791; Dee, 16 Dec, on
    Tess's real Pixel and iPhone). Its press area stays 44 by 44 px (below). The keyboard focus ring stays. */
 .hands .hands-back { color: var(--gap-purple, #5546e8); background: none; border: 0; font: inherit; padding: 0 .25rem; text-decoration: underline; text-underline-offset: .15em; cursor: pointer; display: inline-flex; align-items: center; }
@@ -23,6 +25,8 @@
    background (Sam, 15 Dec, item 606). */
 .hands .hands-pass { text-align: center; margin: .25rem 0; }
 .hands .hands-pass .pass { color: #000; background: #fff; border: 1px solid #000; font: inherit; line-height: 1.25; padding: .375rem 1rem; }
+.hands .hands-pass .pass, .hands .hands-actions .hands-pass-again, .hands .hands-pass-back { background: var(--purple, #5546e8); border: 1px solid var(--purple, #5546e8); color: #fff; border-radius: 999px; font-weight: 650; padding: .625rem 1.5rem; box-shadow: 0 4px 12px rgba(85, 70, 232, .28); }
+.hands .hands-pass .pass::after { content: "  \2191"; white-space: pre; }
 .hands .hands-pass .slide-hint, .hands .hands-pass .terms-line { font-size: .875rem; line-height: 1.25; color: #595959; margin: .125rem 0 0; }
 .hands .hands-pass .terms-line-link { color: inherit; text-decoration: underline; }
 
@@ -33,17 +37,19 @@
 .hands .hands-said { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .hands .hands-line:empty { margin: 0; }
 
-.hands .hands-slip { margin: .75rem 0; padding: .75rem 1rem; border: 1px solid #000; }
-.hands .hands-slip[data-tone="red"] { background: #fde8e8; }
+.hands .hands-slip { margin: .75rem 0; padding: .75rem 1rem; border: 1px solid #f1c4c4; border-radius: 12px; }
+.hands .hands-slip[data-tone="red"] { background: #fdecec; }
+.hands .hands-slip[data-tone="ask"] { background: #fff8dc; border-color: #f0e2a8; }
 .hands .hands-slip p { margin: 0 0 .5rem; }
 /* The last finished piece under a not-done slip: its one line, then the piece as it came back. */
 .hands .hands-last-piece { margin: .75rem 0; }
 .hands .hands-last-piece[hidden] { display: none; }
 .hands .hands-last-piece-line { font-size: .875rem; font-weight: normal; line-height: 1.25; color: #595959; margin: 0 0 .75rem; }
-.hands .hands-answer { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid #000; font: inherit; }
+.hands .hands-answer { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid var(--line, #e4e4ec); border-radius: 12px; font: inherit; }
 .hands .hands-answer[aria-invalid="true"] { border-style: dotted; }
-.hands .hands-pass-back, .hands .hands-take-back, .hands .hands-pass-again, .hands .hands-start-another { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
-.hands .hands-actions { text-align: center; margin: .75rem 0; }
+.hands .hands-take-back, .hands .hands-pass-again, .hands .hands-start-another { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
+.hands .hands-actions { display: flex; flex-direction: column; align-items: center; gap: .5rem; text-align: center; margin: .75rem 0; }
+.hands .hands-actions .hands-start-another, .hands .hands-actions .hands-take-back { background: none; border: 0; color: var(--purple, #5546e8); font-weight: 600; padding: .5rem 1rem; }
 
 /* Real fingers (C41, #1442; Steerer, 15 Dec): every button of the table takes a finger over at least 44 by 44 CSS
    pixels, on a phone and on a computer. The gaps stand inside the card's sentence and keep the sentence's own height. */

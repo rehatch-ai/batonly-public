@@ -26,7 +26,7 @@
 /* the table */
 .pass-stage {
   --H: 528px; --cw: 236px; --ch: 300px; --ct: 166px;
-  --fy: calc(46px + var(--ch) * var(--hs, .42) / 2 - var(--ct) - var(--ch) / 2);
+  --fy: calc(46px + var(--ch) * var(--hs, .42) / 2 - var(--ct) - var(--ch) / 2 + 36px);
   position: relative; height: var(--H); flex: none; overflow: hidden; container-type: inline-size; perspective: 1200px; user-select: none; -webkit-user-select: none;
 }
 .slot { position: absolute; left: 0; right: 0; height: 0; }
@@ -59,7 +59,7 @@
 .pass-stage.enter .crd { animation: glove-rise var(--t-rise, 500ms) var(--e-rise, ease) both; }
 @keyframes glove-rise { from { transform: translate(0px, 70px) scale(.94); opacity: 0; } }
 
-.face { position: absolute; inset: 0; background: #fff; border-radius: 16px; overflow: auto; -webkit-backface-visibility: hidden; backface-visibility: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .06); }
+.face { position: absolute; inset: 0; background: #fff; border-radius: 18px; overflow: auto; -webkit-backface-visibility: hidden; backface-visibility: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .06); }
 .face.bk { transform: rotateY(180deg); padding: .75rem; box-sizing: border-box; } /* the piece clears the round corners */
 .pass-stage[data-face="f"] .face.bk, .pass-stage[data-face="b"] .face.ft { pointer-events: none; }
 
