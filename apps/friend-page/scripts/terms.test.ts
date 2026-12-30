@@ -54,13 +54,16 @@ describe("the repository's three pages", () => {
 
   it("are Dee's texts word for word: only slots differ, each standing for exactly her words", () => {
     // Each slot in a file stands where Dee's text has a figure or the date; filled in with the
-    // values of today's release.json and retention.json, the texts read exactly as her files did on 15 Dec 2026.
+    // values of today's release.json and retention.json, the texts read as approved (terms and Beta Terms 15 Dec 2026, privacy corrections 30 Dec 2026).
     const want = {
-      terms: ["Last changed: 15 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
+      terms: ["Last changed: 30 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
-      "beta-terms": ["Last changed: 15 December 2026", "the record of your computer itself 12 months after it last connected."],
-      privacy: ["Last changed: 15 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
-        "until 12 months after that computer last connected.", "They are deleted after 3 days, so those can last 3 days longer."],
+      "beta-terms": ["Last changed: 30 December 2026", "the record of your computer itself 12 months after it last connected."],
+      privacy: ["Last changed: 30 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
+        "until 12 months after that computer last connected.",
+        "roughly what kind of message it is, for example a task, an answer or an invite link.",
+        "They are marked for deletion after 3 days and are usually gone within 5, so those can last that much longer.",
+        "Both see your internet address. When you download an update, its file name also shows the version and the kind of computer."],
     };
     for (const n of NAMES) for (const s of want[n]) expect(t.pages[n]?.body, `${n}: ${s}`).toContain(s);
   });
