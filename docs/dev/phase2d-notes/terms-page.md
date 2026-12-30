@@ -26,13 +26,12 @@ Note text for the phase notes (part two gathers these at the end of the phase).
 - **C42's line:** the "Terms" link leads to the terms page of C75, and the page is not released while that page has no
   approved text (friend-page.md, The real address (C42)). The addresses the texts and the app name (`batonly.ai/terms`,
   `/beta-terms`, `/privacy`) are 302s to these pages, in the same zone redirect as `/pair` (C42, friend-page-release.md).
-- **Open:** `release.json` `open_points`, what the texts promise and is not built yet: C36 #1437 and C53 #1454 (the
-  Pass-button line, the changed-terms notice), C76 #1663 (its facts). C77 #1666 (the 12 months) is built and was taken out; so was "Erase for every friend" when Sam approved the wording of its
+- **Open:** `release.json` `open_points` is empty: C36 #1437 and C53 #1454 (the Pass-button line, the changed-terms notice)
+  and C76 #1663 (its facts, shown in [c76-terms-read.md](c76-terms-read.md)) were built or shown and taken out. C77 #1666 (the 12 months) is built and was taken out; so was "Erase for every friend" when Sam approved the wording of its
   outside-the-check clause (15 Dec: the app erases its own copy; OpenClaw's stored copy of a deleted conversation and
   Hermes's own records stay on the owner's computer, and the three pages say so). The release check fails until each
   open point is built and taken out. The app's `VERSION` is set to the pages'
-  date in an app release. Also to make true before release: #1646 (the
-  two bucket rules). Not decided here: whether `friend's terms approved` becomes a required
+  date in an app release. Not decided here: whether `friend's terms approved` becomes a required
   check on `main` (a repository setting, Sam's).
 - **C78 (#1667), the day a new version applies:** `terms.rs` of the app and of the connector each carry
   `EFFECTIVE_FROM` (a UTC day) and `PREVIOUS_VERSION` beside `VERSION`; an app test holds all three equal to the
