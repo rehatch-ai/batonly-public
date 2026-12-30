@@ -180,17 +180,35 @@ impl InviteStore {
         }
     }
 
+    fn records_unlocked(&self) -> Result<Vec<InviteRecord>, StoreError> {
+        Ok(self
+            .ids()?
+            .iter()
+            .filter_map(|id| self.read(id).ok().flatten())
+            .collect())
+    }
+
     /// Every record that can be read, in ID order.
     ///
     /// # Errors
     ///
     /// [`StoreError::Io`]: the folder cannot be read.
     pub fn records(&self) -> Result<Vec<InviteRecord>, StoreError> {
-        Ok(self
-            .ids()?
-            .iter()
-            .filter_map(|id| self.read(id).ok().flatten())
-            .collect())
+        self.records_unlocked()
+    }
+
+    /// Every record that can be read, in ID order, given to `f` while the
+    /// folder's lock is held: no record can change between the read and
+    /// what `f` decides or writes from it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`]: the folder cannot be read.
+    /// [`StoreError::Busy`]: the lock could not be taken.
+    pub fn with_records<T>(&self, f: impl FnOnce(&[InviteRecord]) -> T) -> Result<T, StoreError> {
+        let _g = self.lock()?;
+        let records = self.records_unlocked()?;
+        Ok(f(&records))
     }
 
     /// The record `id`.
