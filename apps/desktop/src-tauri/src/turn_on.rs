@@ -475,9 +475,12 @@ pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
     if let Some(r) = runtime {
         e.params
             .insert("runtime".to_owned(), Value::String(r.to_owned()));
-        if r == "openclaw" {
-            say_not_found(&mut e, detected, RuntimeChoice::Openclaw);
-        }
+        let choice = if r == "openclaw" {
+            RuntimeChoice::Openclaw
+        } else {
+            RuntimeChoice::Hermes
+        };
+        say_not_found(&mut e, detected, choice);
     }
     e
 }
@@ -507,7 +510,12 @@ pub fn sharing_show_check<R: tauri::Runtime>(webview: tauri::Webview<R>) -> Resu
 /// `{why: "program_not_found"}`, so the page says "Batonly can't find
 /// OpenClaw" rather than "OpenClaw isn't set up yet". Hermes has no such
 /// state: it is reported only once its program is found.
+///
+/// A0b (#68): for a version Batonly does not support, `{version_problem}`
+/// (and `{version}`, when read) go with it, so the page shows Dee's words
+/// for that version in place of "isn't set up yet".
 fn say_not_found(e: &mut DecideError, detected: &Value, r: RuntimeChoice) {
+    let key = name(r);
     let not_found = r == RuntimeChoice::Openclaw
         && detected
             .pointer("/openclaw/problem")
@@ -518,6 +526,17 @@ fn say_not_found(e: &mut DecideError, detected: &Value, r: RuntimeChoice) {
             "why".to_owned(),
             Value::String("program_not_found".to_owned()),
         );
+    }
+    let Some(entry) = detected.get(key).filter(|v| !v.is_null()) else {
+        return;
+    };
+    if let Some(p) = share_setup::version_problem_for(key, entry) {
+        e.params
+            .insert("version_problem".to_owned(), Value::String(p.to_owned()));
+        if let Some(v) = entry.get("version").and_then(Value::as_str) {
+            e.params
+                .insert("version".to_owned(), Value::String(v.to_owned()));
+        }
     }
 }
 

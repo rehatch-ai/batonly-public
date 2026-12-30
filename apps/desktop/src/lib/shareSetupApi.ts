@@ -12,11 +12,19 @@ export function detectView(d: ShareDetected): DetectView {
   if (oc && (oc.program || oc.problem === "program_not_found")) {
     const row: FoundRuntime = { runtime: "openclaw", version: oc.version, verdict: oc.verdict };
     if (oc.problem !== undefined) row.problem = oc.problem;
+    if (oc.version_problem !== undefined) row.versionProblem = oc.version_problem;
     found.push(row);
   }
-  if (d.hermes) found.push({ runtime: "hermes", version: d.hermes.version, verdict: d.hermes.verdict });
+  if (d.hermes) {
+    const row: FoundRuntime = { runtime: "hermes", version: d.hermes.version, verdict: d.hermes.verdict };
+    if (d.hermes.version_problem !== undefined) row.versionProblem = d.hermes.version_problem;
+    found.push(row);
+  }
   // `existing` stays null: `share_detect` says only whether the folder is set up (#1490), not how or with what.
-  const hermesFound = (d.hermes_found ?? []).map((f) => ({ folder: f.folder, version: f.version, verdict: f.verdict }));
+  const hermesFound = (d.hermes_found ?? []).map((f) => {
+    const row = { folder: f.folder, version: f.version, verdict: f.verdict };
+    return f.version_problem !== undefined ? { ...row, versionProblem: f.version_problem } : row;
+  });
   return { found, existing: null, hermesFound, setUp: d.set_up === true };
 }
 

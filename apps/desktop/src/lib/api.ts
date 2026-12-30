@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { VersionProblem } from "./versionWords";
 import type {
   AgentNotice,
   AgentSummary,
@@ -238,10 +239,12 @@ export type ShareDetected = {
     verdict: ShareVerdict;
     /** #1351 (macOS): why the OpenClaw found can't be used, when the verdict does not say it. */
     problem?: OpenclawProblem;
+    /** A0b (#68): why its version is not supported yet. */
+    version_problem?: VersionProblem;
   } | null;
-  hermes: { version: string | null; verdict: ShareVerdict } | null;
+  hermes: { version: string | null; verdict: ShareVerdict; version_problem?: VersionProblem } | null;
   /** #1342: every Hermes the search looked at, in order (its folder: this screen only). */
-  hermes_found?: { folder: string; version: string | null; verdict: ShareVerdict }[];
+  hermes_found?: { folder: string; version: string | null; verdict: ShareVerdict; version_problem?: VersionProblem }[];
   /** #1490: the sharing folder is set up already (`sharing_turn_on` then makes no setup). */
   set_up?: boolean;
 };

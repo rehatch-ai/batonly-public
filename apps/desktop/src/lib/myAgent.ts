@@ -4,9 +4,10 @@
  * widens is pressed in the `sharing` window or, until part 3b, in today's setup dialog, which keeps its system
  * questions. Dee's words only (13 to 15 Dec).
  */
-import { RUNTIME_LABEL, shareable, type DetectView, type ShareRuntime } from "./shareSetup";
+import { RUNTIME_LABEL, shareable, type DetectView, type FoundRuntime, type ShareRuntime } from "./shareSetup";
 import { failureFor, type Failure } from "./failure";
 import { failureCode } from "./vitals";
+import { unsupportedVersionWords, versionProblemOf, type VersionProblem } from "./versionWords";
 
 export { CHECK_AGAIN } from "./checkWords";
 
@@ -44,7 +45,10 @@ export const PROGRAM_ORDER: readonly ShareRuntime[] = ["openclaw", "hermes"];
  * - `new`: a program with an agent is ready and Batonly's sharing is not set up. No screen of its own (Dee): until
  *   part 3b its button opens today's setup dialog.
  * - `off`: set up, and the owner turned it off.
- * - `not_set_up`: a program is there with no agent ready in it.
+ * - `unsupported`: a program is there, and its version is one Batonly does not support yet (A0b, #68): Dee's words
+ *   name the version found and the one that works, with "Check again" and no setup button.
+ * - `not_set_up`: a program is there with no agent ready in it for a reason other than its version (for example a
+ *   trust check that refused it).
  * - `none`: no program found.
  * - `failed`: a read failed: the one C50 screen with the cause and "Check again".
  */
@@ -52,6 +56,7 @@ export type MyAgentState =
   | { at: "ready" }
   | { at: "new"; runtime: ShareRuntime }
   | { at: "off" }
+  | { at: "unsupported"; runtime: ShareRuntime; problem: VersionProblem; version: string | null; title: string; text: string }
   | { at: "not_set_up"; runtime: ShareRuntime }
   | { at: "none" }
   | { at: "failed"; failure: Failure };
@@ -70,6 +75,12 @@ export function firstInOrder(list: readonly { runtime: ShareRuntime }[]): ShareR
   return PROGRAM_ORDER.find((r) => list.some((f) => f.runtime === r)) ?? null;
 }
 
+/** The first found entry of `PROGRAM_ORDER` in `list`. */
+export function firstFoundInOrder(list: readonly FoundRuntime[]): FoundRuntime | null {
+  const r = firstInOrder(list);
+  return r === null ? null : (list.find((f) => f.runtime === r) ?? null);
+}
+
 export async function readMyAgent(reads: MyAgentReads): Promise<MyAgentState> {
   try {
     if (await reads.running()) return { at: "ready" };
@@ -79,8 +90,14 @@ export async function readMyAgent(reads: MyAgentReads): Promise<MyAgentState> {
     if (view.setUp || view.existing) return { at: "off" };
     const ready = firstInOrder(shareable(view.found));
     if (ready) return { at: "new", runtime: ready };
-    const there = firstInOrder(view.found);
-    return there ? { at: "not_set_up", runtime: there } : { at: "none" };
+    const there = firstFoundInOrder(view.found);
+    if (!there) return { at: "none" };
+    const problem = versionProblemOf(there);
+    if (problem) {
+      const words = unsupportedVersionWords(problem, there.version);
+      return { at: "unsupported", runtime: there.runtime, problem, version: there.version, ...words };
+    }
+    return { at: "not_set_up", runtime: there.runtime };
   } catch (e) {
     return { at: "failed", failure: failureFor(failureCode(e), { fix: "check_again" }) };
   }

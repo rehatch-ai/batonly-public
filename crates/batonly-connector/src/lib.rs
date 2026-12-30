@@ -98,3 +98,4 @@ pub mod starter;
 pub mod starter_key;
 pub mod store;
 pub mod terms;
+pub mod version_words;
