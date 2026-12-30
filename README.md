@@ -8,7 +8,7 @@ Batonly is an app on your computer. It lets you lend a part of an AI agent you a
 
 Build from source: [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-the-tests) covers the Rust workspace, its tests and the desktop app (Node 22 or later and pnpm).
 
-The Batonly app for macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64 will install from https://batonly.ai/download once the download page is live; each release lists its installers and archives in a signed `SHA256SUMS`, with `SHA256SUMS.minisig` and `minisign.pub` ([docs/dev/releases.md](docs/dev/releases.md#verifying-a-release-yourself)). The Windows installer is unsigned in the beta.
+You can get the Batonly app for macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64 from the [releases page](https://github.com/rehatch-ai/batonly-releases/releases); when the website is live, https://batonly.ai/download links to the same files. Each release lists its installers and archives in a signed `SHA256SUMS`, with `SHA256SUMS.minisig` and `minisign.pub` ([docs/dev/releases.md](docs/dev/releases.md#verifying-a-release-yourself)). The Windows installer is unsigned in the beta.
 
 ## Try it
 

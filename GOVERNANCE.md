@@ -9,7 +9,7 @@ Batonly is developed in one public repository, which holds the code, the issues,
 - Decisions that change the code, the protocol or these rules are recorded in GitHub issues. The issue states the decision and the reasons.
 - The public repo shows what is built next. Pricing, the paid exchange and security fixes are planned in private.
 - Design decisions are recorded in [docs/design-proposal.md](docs/design-proposal.md) and [docs/mvp-decisions.md](docs/mvp-decisions.md), changed through pull requests like code.
-- Questions and ideas go to GitHub Discussions in the public repository, which opens when the repository becomes public. A discussion that leads to a decision becomes an issue.
+- Questions and ideas go to GitHub Discussions in the public repository. A discussion that leads to a decision becomes an issue.
 
 ## Response times we keep
 
@@ -51,5 +51,5 @@ Batonly has a bus factor of one. This is what that means for you:
 - **The relay can be self-hosted.** You don't depend on a relay we host.
 - **The CLI builds are reproducible** from this repository on Linux and macOS ([docs/dev/releases.md](docs/dev/releases.md)), so anyone can check a release or build their own. Windows builds aren't reproducible yet.
 - **Release signing keys are held by the maintainer.** A fork can build Batonly, but only builds signed with those keys auto-update. A fork has to be installed by hand.
-- **Emergency access.** If the maintainer can't continue, the code, the protocol and the self-hosting guide let anyone carry on. No second person has access to the code, the hosted relay or the signing keys yet. The project's helper bots push and merge code under the maintainer's direction. A named deputy reads the security mailbox.
+- **Emergency access.** If the maintainer can't continue, the code, the protocol and the self-hosting guide let anyone carry on. No second person has access to the code, the hosted relay or the signing keys yet. The project's helper bots push and merge code under the maintainer's direction. A helper bot is the named deputy for the security mailbox: it tells the maintainer that a new mail has come. It cannot act in the maintainer's place.
 - **If we decide to end the hosted relay, we give at least 90 days' notice and keep it running until then.** You can export your data during that time, and the [self-hosting guide](docs/self-hosting.md) lets you run your own relay. Nobody is left stranded.

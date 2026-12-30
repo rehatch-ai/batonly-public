@@ -176,7 +176,7 @@ def verdict(tip, runs, name=JOB, skip_ok=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("branch")
-    ap.add_argument("--repo", default="sammyhuang/batonly")
+    ap.add_argument("--repo", default="rehatch-ai/batonly-public")
     args = ap.parse_args(argv)
     try:
         tip = gh_json(f"repos/{args.repo}/commits/{args.branch}")["sha"]

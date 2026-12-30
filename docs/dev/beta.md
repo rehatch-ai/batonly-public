@@ -134,7 +134,7 @@ None of this can be done by a session. Each row names what it blocks or proves, 
 
 ### Release dry run of 4 Dec 2026: what each step produced
 
-A manual dry run of the release workflow on the phase tip `9a0f5e29` (channel `beta`, no tag, no secrets, nothing published; [run 47387743302](https://github.com/sammyhuang/batonly/actions/runs/47387743302)) succeeded.
+A manual dry run of the release workflow on the phase tip `9a0f5e29` (channel `beta`, no tag, no secrets, nothing published; run 47387743302 in the old repository, which is archived and not public) succeeded.
 
 | Step | Result | Produced |
 |---|---|---|
@@ -159,7 +159,7 @@ Not exercised by any dry run: the real Developer ID signing, notarization and st
 
 ### What the owner does, in order
 
-Screen names are Apple's and Cloudflare's as the repository's docs and common usage describe them; they were not checked against the live sites. Secrets go into the GitHub environment `release` only ([releases.md](releases.md#where-secrets-live)). `-R` names this repository.
+Screen names are Apple's and Cloudflare's as the repository's docs and common usage describe them; they were not checked against the live sites. Secrets go into the GitHub environment `release` only ([releases.md](releases.md#where-secrets-live)). `-R` names the old repository, which is archived.
 
 | # | Step | Screen or command | Gives |
 |---|---|---|---|
