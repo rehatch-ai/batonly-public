@@ -23,7 +23,7 @@ Cards, results and files travel locked between a friend's device and the owner's
 
 ## What Batonly's relay sees and keeps
 
-The relay can see which device talks to which, when, from which internet address, whether a device joined from a web page, and how large a message is. A device is known by a key, not by a name. These details are personal information even without a name. The relay keeps:
+The relay can see which device talks to which, when, from which internet address, whether a device joined from a web page, how large a message is, and roughly what kind of message it is, for example a task, an answer or an invite link. A device is known by a key, not by a name. These details are personal information even without a name. The relay keeps:
 
 - a message that waits because one side is offline: until it is delivered or runs out, at most {{relay.waiting_message_max_days}} days;
 - a file: at most {{relay.file_max_days}} days;
@@ -32,7 +32,7 @@ The relay can see which device talks to which, when, from which internet address
 - a record of a browser that joined by a link: until {{relay.browser_record_after_last_use_days}} days after it was last used, or {{relay.browser_never_allowed_days}} days if it was never let in;
 - a record of a computer with the Batonly app (a key, not a name): until {{relay.app_device_record_after_last_connect_months}} months after that computer last connected. If it connects again later, it is simply registered again with the same key. To have the record removed sooner, write to the Privacy Officer.
 
-Safety copies of the relay are made each night. They hold the waiting messages and these records, but no file contents and no record of connections. They are deleted after {{relay.safety_copy_days}} days, so those can last {{relay.safety_copy_days}} days longer.
+Safety copies of the relay are made each night. They hold the waiting messages and these records, but no file contents and no record of connections. They are marked for deletion after {{relay.safety_copy_days}} days and are usually gone within 5, so those can last that much longer.
 
 The relay's own running log holds no device keys, no internet addresses and nothing of what a message says.
 
@@ -42,7 +42,7 @@ The relay's own running log holds no device keys, no internet addresses and noth
 
 - **Cloudflare** carries the connections to Batonly and serves its pages. It sees internet addresses and the same travel details as the relay, but not what a card says. It may keep its own records.
 - **Amazon Web Services** stores waiting files and the safety copies, in Canada. The files stay locked there.
-- **Updates.** When the app looks for or downloads an update, it asks Batonly's own address first, through Cloudflare, and then GitHub, which holds the files. Both see your internet address and the app's version and kind of computer. Nothing else about you goes with that request.
+- **Updates.** When the app looks for or downloads an update, it asks Batonly's own address first, through Cloudflare, and then GitHub, which holds the files. Both see your internet address. When you download an update, its file name also shows the version and the kind of computer. Nothing else about you goes with that request.
 - Cloudflare and GitHub are companies in the United States and work from many countries. So internet addresses and travel details may be handled outside Canada and outside the country you live in, where the courts and authorities of that country may be able to see them. You can ask the Privacy Officer how Batonly uses companies outside Canada. The European Union and the United Kingdom treat Canada's privacy law for businesses as giving proper protection.
 - **AI and search companies.** To do a card, the owner's agent sends it to an AI company, and may send search words to a search service, through accounts the owner set up. Where Batonly sets it up, these are OpenRouter and Tavily. They get what the card says, may keep it, and have their own privacy rules. This goes from the owner's computer straight to them, not through Batonly, and Batonly promises nothing in their name.
 
