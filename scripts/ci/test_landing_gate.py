@@ -8,8 +8,8 @@ No network (a stand-in GitHub on 127.0.0.1 for the reading code), no token.
 Run: python3 -I scripts/ci/test_landing_gate.py   (Python 3.9 or later)
 
 Not tried here: the check on a real pull request of the workshop; a review by
-Sam on GitHub (the data shapes follow GitHub's documented fields and are not
-yet seen live).
+the approver on GitHub (the data shapes follow GitHub's documented fields and
+are not yet seen live).
 """
 
 import copy
@@ -28,24 +28,39 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import landing_gate as g  # noqa: E402
 
-S = g.load_settings()
 HEAD = "1" * 40
 OUT = "a" * 40
 REPO = "rehatch-ai/batonly-public"
 SIGNED = [{"context": "license/cla", "state": "success", "creator": {"login": "batonly-cla[bot]"}}]  # the status our agreement App sets (R19, R31)
 TRAILER = f"Landed-From: {REPO}#5 @ {OUT}"
+REVIEWER_LOGIN = "batonly-bot"
+REVIEWER_USER_ID = 369585171
+APPROVER_LOGIN = "batonly-bot"
+APPROVER_USER_ID = 369585171
+TEST_APP_LOGIN = "batonly-builder[bot]"
+TEST_APP_USER_ID = 7700001
+TEST_APP_ID = 7700002
 
 
-def randy(head=HEAD, security=False, parts=(), signed=True, login="batonly-bot", first=None):
+S = g.load_settings()
+
+
+def randy(head=HEAD, security=False, parts=(), signed=True, login=REVIEWER_LOGIN, first=None,
+          user_id=REVIEWER_USER_ID, user_type="User", app_id=None, signature=None):
     body = (first or f"{head} READY") + "\nModel: test\n" + ("SECURITY: READY\n" if security else "")
     body += "".join(f"SECURITY: READY for {p}\n" for p in parts)
-    body += "\nNone.\n" + ("\n-- Randy, the reviewer bot (worker test)\n" if signed else "")
-    return {"user": {"login": login}, "body": body}
+    sig = signature if signature is not None else g.VERDICT_SIGNATURE
+    body += "\nNone.\n" + (f"\n{sig} (worker test)\n" if signed else "")
+    comment = {"user": {"login": login, "id": user_id, "type": user_type}, "body": body}
+    if app_id is not None:
+        comment["performed_via_github_app"] = {"id": app_id, "slug": "batonly-builder", "name": "Batonly Builder"}
+    return comment
 
 
-def sam(head=HEAD, parts=(), out=OUT, state="APPROVED", login="sammyhuang", extra=""):
+def approval(head=HEAD, parts=(), out=OUT, state="APPROVED", login=APPROVER_LOGIN, user_id=APPROVER_USER_ID,
+             user_type="User", extra=""):
     body = f"LANDING APPROVED: {REPO}#5 @ {out}\n" + "".join(f"APPROVE PART: {p}\n" for p in parts) + extra
-    return {"user": {"login": login}, "state": state, "commit_id": head, "body": body}
+    return {"user": {"login": login, "id": user_id, "type": user_type}, "state": state, "commit_id": head, "body": body}
 
 
 def data(files=(("src/x.rs", "+fn x() {}"),), message="Add x\n\nBy Ann.\n\n" + TRAILER + "\n", comments=None, reviews=None,
@@ -57,7 +72,7 @@ def data(files=(("src/x.rs", "+fn x() {}"),), message="Add x\n\nBy Ann.\n\n" + T
             "commits": commits if commits is not None else [{"commit": {"message": message}} for _ in range(n_commits)],
             "files": [{"filename": f, "patch": p} for f, p in files] if files and isinstance(files[0], tuple) else list(files),
             "comments": [randy()] if comments is None else comments,
-            "reviews": [sam()] if reviews is None else reviews,
+            "reviews": [approval()] if reviews is None else reviews,
             "cla": SIGNED if cla is None else cla}
 
 
@@ -103,10 +118,10 @@ class Forks(unittest.TestCase):
         return codes(d, head=head, head_ref=ref)
 
     def fork_ok(self, **kw):
-        """A fork pull request carrying every verdict and approval: Randy's verdict on this head, Sam's approval
-        naming THIS repo, THIS number and THIS head, the signature on this head."""
+        """A fork pull request carrying every verdict and approval: the reviewer App's verdict on this head, the
+        approver's approval naming THIS repo, THIS number and THIS head, the signature on this head."""
         kw.setdefault("message", "A stranger's words\n")
-        kw.setdefault("reviews", [sam(out=HEAD)])
+        kw.setdefault("reviews", [approval(out=HEAD)])
         return data(head_repo=self.FORK, **kw)
 
     def test_a_fork_pull_request_named_like_an_integration_branch_does_not_pass(self):
@@ -171,19 +186,19 @@ class Forks(unittest.TestCase):
 
     def test_the_approval_must_name_this_repo_this_number_and_this_head_of_the_fork(self):
         for line_ref in (f"{REPO}#6 @ {HEAD}", f"{REPO}#5 @ {OUT}", f"other/repo#5 @ {HEAD}"):
-            r = {"user": {"login": "sammyhuang"}, "state": "APPROVED", "commit_id": HEAD, "body": f"LANDING APPROVED: {line_ref}\n"}
+            r = {"user": {"login": APPROVER_LOGIN, "id": APPROVER_USER_ID, "type": "User"}, "state": "APPROVED", "commit_id": HEAD, "body": f"LANDING APPROVED: {line_ref}\n"}
             self.assertEqual(self.fcodes(self.fork_ok(reviews=[r])), ["APPROVAL_NOT_FOR_HEAD"], line_ref)
         # the trailer's head is not the fork's head: the trailer is not read, so an approval naming it is refused
-        d = self.fork_ok(message="Add\n\n" + TRAILER + "\n", reviews=[sam(out=OUT)])
+        d = self.fork_ok(message="Add\n\n" + TRAILER + "\n", reviews=[approval(out=OUT)])
         self.assertEqual(self.fcodes(d), ["APPROVAL_NOT_FOR_HEAD"])
 
     def test_a_fork_pull_request_that_changes_after_the_approval_is_refused_again(self):
         new = "2" * 40
-        d = self.fork_ok(head=new, comments=[randy(HEAD)], reviews=[sam(HEAD, out=HEAD)])
+        d = self.fork_ok(head=new, comments=[randy(HEAD)], reviews=[approval(HEAD, out=HEAD)])
         self.assertEqual(sorted(self.fcodes(d, head=new)), ["NO_VERDICT", "STALE_APPROVAL"])
 
     def test_the_sensitive_folders_and_the_parts_apply_to_a_fork_too(self):
-        d = self.fork_ok(files=[(".github/workflows/ci.yml", "+runs-on: x"), ("docs/protocol/a.md", "+x")], reviews=[sam(out=HEAD)])
+        d = self.fork_ok(files=[(".github/workflows/ci.yml", "+runs-on: x"), ("docs/protocol/a.md", "+x")], reviews=[approval(out=HEAD)])
         self.assertEqual(sorted(set(self.fcodes(d))), ["NO_PART_APPROVAL", "NO_SECURITY", "NO_SECURITY_PART"])
 
     def test_a_fork_pull_request_with_a_cut_off_list_is_an_error_not_a_pass(self):
@@ -193,10 +208,10 @@ class Forks(unittest.TestCase):
     def test_the_approval_line_names_the_repo_the_job_runs_in_not_the_settings_name(self):
         s2 = dict(S, public_repo="rehatch-ai/osr-practice-public")
         practice = "rehatch-ai/osr-practice-private"
-        d = self.fork_ok(reviews=[sam(out=HEAD)])  # names REPO: wrong for a job that runs in `practice`
+        d = self.fork_ok(reviews=[approval(out=HEAD)])  # names REPO: wrong for a job that runs in `practice`
         d["repo"] = d["pr"]["base"]["repo"]["full_name"] = practice
         self.assertEqual([c for c, _ in g.decide(s2, d, HEAD, "feature/x")], ["APPROVAL_NOT_FOR_HEAD"])
-        r = {"user": {"login": "sammyhuang"}, "state": "APPROVED", "commit_id": HEAD, "body": f"LANDING APPROVED: {practice}#5 @ {HEAD}\n"}
+        r = {"user": {"login": APPROVER_LOGIN, "id": APPROVER_USER_ID, "type": "User"}, "state": "APPROVED", "commit_id": HEAD, "body": f"LANDING APPROVED: {practice}#5 @ {HEAD}\n"}
         d["reviews"] = [r]
         self.assertEqual(g.decide(s2, d, HEAD, "feature/x"), [])
         asked = []
@@ -231,30 +246,30 @@ class PartThree(unittest.TestCase):
     def test_no_verdict_no_entry(self):
         self.assertEqual(codes(data(comments=[])), ["NO_VERDICT"])
 
-    def test_a_verdict_without_sams_approval_is_not_enough(self):
+    def test_a_verdict_without_the_approvers_approval_is_not_enough(self):
         self.assertEqual(codes(data(reviews=[])), ["NO_APPROVAL"])
-        self.assertEqual(codes(data(reviews=[sam(state="COMMENTED")])), ["NO_APPROVAL"])
-        self.assertEqual(codes(data(reviews=[sam(), sam(state="CHANGES_REQUESTED")])), ["NO_APPROVAL"])  # his latest review counts
-        self.assertEqual(codes(data(reviews=[sam(state="DISMISSED")])), ["NO_APPROVAL"])
+        self.assertEqual(codes(data(reviews=[approval(state="COMMENTED")])), ["NO_APPROVAL"])
+        self.assertEqual(codes(data(reviews=[approval(), approval(state="CHANGES_REQUESTED")])), ["NO_APPROVAL"])  # his latest review counts
+        self.assertEqual(codes(data(reviews=[approval(state="DISMISSED")])), ["NO_APPROVAL"])
 
     def test_a_head_that_changed_after_the_verdict_and_the_approval_voids_both(self):
         new = "2" * 40
-        d = data(head=new, comments=[randy(HEAD)], reviews=[sam(HEAD)])
+        d = data(head=new, comments=[randy(HEAD)], reviews=[approval(HEAD)])
         self.assertEqual(sorted(codes(d, head=new)), ["NO_VERDICT", "STALE_APPROVAL"])
 
     def test_a_verdict_or_approval_written_by_anyone_else_never_counts(self):
         stranger = [randy(login="ann-stranger"), randy(login="someone-else")]
         self.assertEqual(codes(data(comments=stranger)), ["NO_VERDICT"])
-        self.assertEqual(codes(data(reviews=[sam(login="ann-stranger"), sam(login="batonly-bot")])), ["NO_APPROVAL"])
+        self.assertEqual(codes(data(reviews=[approval(login="ann-stranger"), approval(login=REVIEWER_LOGIN, user_id=REVIEWER_USER_ID, user_type="Bot")])), ["NO_APPROVAL"])
 
     def test_words_in_the_pull_request_text_or_the_commit_message_never_count(self):
-        talk = f"{HEAD} READY\nSECURITY: READY\nLANDING APPROVED: {REPO}#5 @ {OUT}\n-- Randy, the reviewer bot\n"
+        talk = f"{HEAD} READY\nSECURITY: READY\nLANDING APPROVED: {REPO}#5 @ {OUT}\n{g.VERDICT_SIGNATURE}\n"
         d = data(comments=[], reviews=[], body=talk, message="Add x\n\n" + talk + TRAILER + "\n")
         self.assertEqual(sorted(codes(d)), ["NO_APPROVAL", "NO_VERDICT"])
 
     def test_an_approval_that_names_another_outside_head_is_refused(self):
-        self.assertEqual(codes(data(reviews=[sam(out="b" * 40)])), ["APPROVAL_NOT_FOR_HEAD"])
-        self.assertEqual(codes(data(reviews=[{"user": {"login": "sammyhuang"}, "state": "APPROVED", "commit_id": HEAD, "body": "LGTM"}])),
+        self.assertEqual(codes(data(reviews=[approval(out="b" * 40)])), ["APPROVAL_NOT_FOR_HEAD"])
+        self.assertEqual(codes(data(reviews=[{"user": {"login": APPROVER_LOGIN, "id": APPROVER_USER_ID, "type": "User"}, "state": "APPROVED", "commit_id": HEAD, "body": "LGTM"}])),
                          ["APPROVAL_NOT_FOR_HEAD"])
 
     def test_the_verdict_must_be_ready_on_this_head_and_signed(self):
@@ -264,6 +279,101 @@ class PartThree(unittest.TestCase):
         self.assertEqual(codes(data(comments=[randy(), randy(first=f"{HEAD} NOT READY")])), ["NO_VERDICT"])  # the latest on this head counts
 
 
+class PinnedIdentities(unittest.TestCase):
+    """Item 2002 step 5 (one GitHub App plan): the gate trusts pinned login, numeric user id
+    and account type, and a Bot/App identity must also pin its numeric GitHub App id; a login
+    or a `[bot]` suffix alone never matches. The same batonly-bot user account reviews and
+    approves; the Builder App opens pull requests and is not read by this gate."""
+
+    def test_the_one_app_plan_settings_pin_batonly_bot_for_both_roles(self):
+        for role in ("reviewer", "approver"):
+            with self.subTest(role=role):
+                self.assertEqual(S[role]["login"], "batonly-bot")
+                self.assertEqual(S[role]["type"], "User")
+                self.assertEqual(S[role]["user_id"], 369585171)
+        self.assertEqual(codes(data()), [])  # one account can review and approve under this plan
+
+    def test_missing_or_weak_identity_settings_are_refused(self):
+        def rejects(mutate):
+            raw = json.loads((HERE / "landing-gate.json").read_text(encoding="utf-8"))
+            mutate(raw)
+            with tempfile.TemporaryDirectory() as t:
+                path = Path(t) / "settings.json"
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                with self.assertRaises(g.Err):
+                    g.load_settings(path)
+
+        for key in ("reviewer", "approver"):
+            rejects(lambda s, k=key: s.pop(k))
+            rejects(lambda s, k=key: s.update({k: {"login": None, "type": "User", "user_id": APPROVER_USER_ID}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "", "type": "User", "user_id": APPROVER_USER_ID}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "x y", "type": "User", "user_id": APPROVER_USER_ID}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "batonly-bot", "type": "Team", "user_id": APPROVER_USER_ID}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "batonly-bot", "type": "User", "user_id": None}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "batonly-bot", "type": "User", "user_id": 0}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "batonly-bot", "type": "User", "user_id": True}}))
+            rejects(lambda s, k=key: s.update({k: {"login": "batonly-bot", "type": "User", "user_id": str(APPROVER_USER_ID)}}))
+            rejects(lambda s, k=key: s.update({k: {"login": TEST_APP_LOGIN, "type": "Bot", "user_id": TEST_APP_USER_ID}}))
+            rejects(lambda s, k=key: s.update({k: {"login": TEST_APP_LOGIN, "type": "Bot", "user_id": TEST_APP_USER_ID, "app_id": None}}))
+            rejects(lambda s, k=key: s.update({k: {"login": TEST_APP_LOGIN, "type": "Bot", "user_id": TEST_APP_USER_ID, "app_id": str(TEST_APP_ID)}}))
+        rejects(lambda s: (s.pop("reviewer"), s.pop("approver"),
+                           s.update(reviewer_logins=["batonly-bot"], approver_logins=["batonly-bot"])))
+        raw = json.loads((HERE / "landing-gate.json").read_text(encoding="utf-8"))
+        raw["reviewer"] = {"login": TEST_APP_LOGIN, "type": "Bot", "user_id": TEST_APP_USER_ID, "app_id": TEST_APP_ID}
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "settings.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            loaded = g.load_settings(path)
+        self.assertEqual(loaded["reviewer"]["app_id"], TEST_APP_ID)
+
+    def test_a_name_wrong_id_or_wrong_type_never_counts_for_the_verdict(self):
+        cases = [
+            randy(user_id=REVIEWER_USER_ID + 1),
+            randy(user_type="Bot"),
+            randy(login="batonly-reviewer[bot]", user_id=REVIEWER_USER_ID, user_type="Bot"),
+            randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot"),
+            {"user": {"login": REVIEWER_LOGIN}, "body": randy()["body"]},
+            {"user": {"login": REVIEWER_LOGIN, "id": REVIEWER_USER_ID}, "body": randy()["body"]},
+        ]
+        for comment in cases:
+            with self.subTest(comment=comment):
+                self.assertEqual(codes(data(comments=[comment])), ["NO_VERDICT"])
+
+    def test_a_pinned_bot_identity_also_requires_the_numeric_app_id(self):
+        s_app = dict(S, reviewer={"login": TEST_APP_LOGIN, "type": "Bot",
+                                  "user_id": TEST_APP_USER_ID, "app_id": TEST_APP_ID})
+        cases = [
+            randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot", app_id=None),
+            randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot", app_id=TEST_APP_ID + 1),
+            randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot", app_id=str(TEST_APP_ID)),
+            randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot", app_id=True),
+        ]
+        for comment in cases:
+            with self.subTest(comment=comment):
+                codes2 = [c for c, _ in g.decide(s_app, data(comments=[comment]), HEAD, "landing/pr-5")]
+                self.assertEqual(codes2, ["NO_VERDICT"])
+        ok = randy(login=TEST_APP_LOGIN, user_id=TEST_APP_USER_ID, user_type="Bot", app_id=TEST_APP_ID)
+        self.assertEqual([c for c, _ in g.decide(s_app, data(comments=[ok]), HEAD, "landing/pr-5")], [])
+
+    def test_an_approver_login_alone_or_wrong_type_never_counts(self):
+        cases = [
+            approval(login="ann-stranger"),
+            approval(user_id=APPROVER_USER_ID + 1),
+            approval(user_type="Bot"),
+            {"user": {"login": APPROVER_LOGIN}, "state": "APPROVED", "commit_id": HEAD, "body": approval()["body"]},
+            {"user": {"login": TEST_APP_LOGIN, "id": TEST_APP_USER_ID, "type": "Bot"},
+             "state": "APPROVED", "commit_id": HEAD, "body": approval()["body"]},
+        ]
+        for review in cases:
+            with self.subTest(review=review):
+                self.assertEqual(codes(data(reviews=[review])), ["NO_APPROVAL"])
+
+    def test_the_verdict_signature_is_required(self):
+        self.assertEqual(codes(data(comments=[randy(signed=False)])), ["UNSIGNED_VERDICT"])
+        self.assertEqual(codes(data(comments=[randy(signature="-- someone else")])), ["UNSIGNED_VERDICT"])
+        self.assertEqual(codes(data(comments=[randy()])), [])
+
+
 class SensitiveFoldersAndParts(unittest.TestCase):
     def test_a_sensitive_folder_needs_security_ready(self):
         for f in ("crates/batonly-core/src/lib.rs", "docs/protocol/a.md", "docs/security/b.md", "crates/batonly-update/src/x.rs",
@@ -271,7 +381,7 @@ class SensitiveFoldersAndParts(unittest.TestCase):
                   "scripts/ci/landing_gate.py", "scripts/ci/landing-gate.json", "scripts/publish-scan/allow.txt",
                   "scripts/publish-scan/xref-accept.txt", "scripts/publish-scan/build_candidate_tree.py"):
             d = data(files=[(f, "+x")], comments=[randy(parts=g.PARTS)] if f.startswith(".github") else None,
-                     reviews=[sam(parts=g.PARTS)] if f.startswith(".github") else None)
+                     reviews=[approval(parts=g.PARTS)] if f.startswith(".github") else None)
             self.assertIn("NO_SECURITY", codes(d), f)
         ok = data(files=[("docs/protocol/a.md", "+x")], comments=[randy(security=True)])
         self.assertEqual(codes(ok), [])
@@ -282,7 +392,7 @@ class SensitiveFoldersAndParts(unittest.TestCase):
         part = ["machine-scripts"]
 
         def d(f, security):
-            return data(files=[(f, "+x")], comments=[randy(security=security, parts=part)], reviews=[sam(parts=part)])
+            return data(files=[(f, "+x")], comments=[randy(security=security, parts=part)], reviews=[approval(parts=part)])
         self.assertEqual(codes(d("scripts/publish-scan/allow.txt", False)), ["NO_SECURITY"])
         self.assertEqual(codes(d("scripts/publish-scan/allow.txt", True)), [])
         for f in ("scripts/publish-scan/xref-accept.txt", "scripts/publish-scan/build_candidate_tree.py"):
@@ -317,12 +427,12 @@ class SensitiveFoldersAndParts(unittest.TestCase):
         d = data(files=[("crates/batonly-client/tests/a.rs", "+x")])
         self.assertEqual(sorted(codes(d)), ["NO_PART_APPROVAL", "NO_SECURITY_PART"])
         self.assertEqual(codes(data(files=[("crates/batonly-client/tests/a.rs", "+x")], comments=[randy(parts=["tests"])])), ["NO_PART_APPROVAL"])
-        self.assertEqual(codes(data(files=[("crates/batonly-client/tests/a.rs", "+x")], reviews=[sam(parts=["tests"])])), ["NO_SECURITY_PART"])
-        ok = data(files=[("crates/batonly-client/tests/a.rs", "+x")], comments=[randy(parts=["tests"])], reviews=[sam(parts=["tests"])])
+        self.assertEqual(codes(data(files=[("crates/batonly-client/tests/a.rs", "+x")], reviews=[approval(parts=["tests"])])), ["NO_SECURITY_PART"])
+        ok = data(files=[("crates/batonly-client/tests/a.rs", "+x")], comments=[randy(parts=["tests"])], reviews=[approval(parts=["tests"])])
         self.assertEqual(codes(ok), [])
         # a plain SECURITY: READY, or a line for another part, is not "exactly that part"
         other = data(files=[("crates/batonly-client/tests/a.rs", "+x")], comments=[randy(security=True, parts=["machine-choice"])],
-                     reviews=[sam(parts=["machine-choice"])])
+                     reviews=[approval(parts=["machine-choice"])])
         self.assertEqual(sorted(codes(other)), ["NO_PART_APPROVAL", "NO_SECURITY_PART"])
 
     def test_a_workflow_that_chooses_machines_and_a_script_for_our_machines_are_gated_together(self):
@@ -330,7 +440,7 @@ class SensitiveFoldersAndParts(unittest.TestCase):
         self.assertEqual(sorted(set(codes(d))), ["NO_PART_APPROVAL", "NO_SECURITY_PART"])
         self.assertEqual(len(codes(d)), 4)
         ok = data(files=[(".github/workflows/other.yml", "+runs-on: x"), ("scripts/ci/run.sh", "+x")],
-                  comments=[randy(parts=["machine-choice", "machine-scripts"])], reviews=[sam(parts=["machine-choice", "machine-scripts"])])
+                  comments=[randy(parts=["machine-choice", "machine-scripts"])], reviews=[approval(parts=["machine-choice", "machine-scripts"])])
         self.assertEqual(codes(ok), [])
 
 
@@ -394,7 +504,10 @@ class Main(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             f = Path(t) / "d.json"
             f.write_text(json.dumps(d), encoding="utf-8")
-            p = subprocess.run([sys.executable, "-I", str(HERE / "landing_gate.py"), "--head", head, "--head-ref", ref, "--data", str(f)],
+            settings = Path(t) / "settings.json"
+            settings.write_text(json.dumps(S), encoding="utf-8")
+            p = subprocess.run([sys.executable, "-I", str(HERE / "landing_gate.py"), "--head", head, "--head-ref", ref,
+                                "--data", str(f), "--settings", str(settings)],
                                capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
 
@@ -410,8 +523,12 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_gate({"pr": None})[0], 2)
 
     def test_no_token_and_no_data_is_an_error_not_a_pass(self):
-        p = subprocess.run([sys.executable, "-I", str(HERE / "landing_gate.py"), "--repo", "a/b", "--pr", "5", "--head", HEAD],
-                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        with tempfile.TemporaryDirectory() as t:
+            settings = Path(t) / "settings.json"
+            settings.write_text(json.dumps(S), encoding="utf-8")
+            p = subprocess.run([sys.executable, "-I", str(HERE / "landing_gate.py"), "--repo", "a/b", "--pr", "5",
+                                "--head", HEAD, "--settings", str(settings)],
+                               capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
 
     def test_only_github_or_a_loopback_gets_the_token(self):
