@@ -87,7 +87,8 @@ describe("Send feedback", () => {
     expect(goes).toContain("GitHub receives the text as soon as the page opens");
     expect(goes).toContain("browser history");
     expect(goes).toContain("sign-in page receives the address too");
-    expect(goes).toContain("private for now");
+    expect(goes).toContain("new-issue form");
+    expect(goes).not.toContain("private for now");
     expect(document.body.querySelector('input[type="checkbox"]')).toBeNull();
     expect(clean(document.body.textContent).toLowerCase()).not.toContain("include logs");
   });

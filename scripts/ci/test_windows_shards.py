@@ -2,14 +2,16 @@
 """The full Windows leg of clippy + test runs as two parts (16 Dec 2026):
 check-hosted-1 and check-hosted-2, each building what it tests, and
 check-hosted, the build-free job with the name the rulesets require, which
-needs both. Since 17 Dec 2026 the split is by measured time (steerer: the
-part on the slower Azure runner set the train's pace): part 1 runs clippy
-and the whole connector, part 2 every other crate. This checks:
+needs both. Run 52313613194 split 19.9m / 27.5m; part 1 now runs clippy,
+every connector target except daemon_e2e, and batonly-client's library target.
+Part 2 runs daemon_e2e and every other target. The client library target ran
+146.39s in that run and is the balancing lever. This checks:
 
   - every workspace crate is tested by exactly one part, and a crate split
     by target has every target, each tests/*.rs binary included, in exactly
     one part (scripts/ci/test_linux_shards.py's checker);
-  - part 1 tests the connector whole and part 2 everything else;
+  - daemon_e2e and the batonly-client library target are on opposite sides
+    of the split and every remaining target is still tested exactly once;
   - clippy runs once, in part 1, over the whole workspace;
   - the two parts have the very same `if`, runner expression, time limit and
     setup, and check-hosted the same `if`, so all three skip together;
@@ -52,23 +54,33 @@ class WindowsShards(unittest.TestCase):
     def test_every_crate_and_test_binary_in_exactly_one_part(self):
         dirs = workspace_dirs()
         args = tests_of(self.parts["check-hosted-1"]) + tests_of(self.parts["check-hosted-2"])
-        self.assertEqual(len(tests_of(self.parts["check-hosted-1"])), 1)
-        self.assertEqual(len(tests_of(self.parts["check-hosted-2"])), 1)
+        self.assertEqual(len(tests_of(self.parts["check-hosted-1"])), 2)
+        self.assertEqual(len(tests_of(self.parts["check-hosted-2"])), 3)
         check_cover(args, workspace_crates(), {n: targets_of_crate(d) for n, d in dirs.items()})
         self.assertEqual(doc_tests(dirs["batonly-connector"]), [])
+        self.assertEqual(doc_tests(dirs["batonly-client"]), [])
 
     def test_the_split_by_measured_time(self):
-        # Part 1: clippy and the connector (its library, programs and every
-        # tests/*.rs binary); part 2: every other crate. A crate added later
-        # lands in part 2 by itself.
-        self.assertEqual(tests_of(self.parts["check-hosted-1"]), ["-p batonly-connector"])
-        self.assertEqual(tests_of(self.parts["check-hosted-2"]), ["--workspace --exclude batonly-connector"])
-        # Mutation: the connector in both parts, or in neither, fails the cover.
+        # daemon_e2e remains in part 2. Run 52313613194 measured the
+        # batonly-client library target at 146.39s there, so only that target
+        # moves to part 1. A crate added later lands in part 2 whole.
+        one = tests_of(self.parts["check-hosted-1"])
+        two = tests_of(self.parts["check-hosted-2"])
+        self.assertIn("--lib --bins", one[0])
+        self.assertNotIn("--test daemon_e2e", one[0])
+        self.assertIn("-p batonly-client --lib", one)
+        self.assertIn("-p batonly-connector --test daemon_e2e", two)
+        self.assertIn("--workspace --exclude batonly-connector --exclude batonly-client", two)
+        client_rest = next(args for args in two if args.startswith("-p batonly-client "))
+        self.assertIn("--bins", client_rest)
+        self.assertNotIn("--lib", client_rest)
+        # Mutation: client lib in both parts, or in neither, fails the cover.
         members = workspace_crates()
-        with self.assertRaisesRegex(AssertionError, "batonly-connector is tested twice"):
-            check_cover(["-p batonly-connector", "--workspace"], members)
-        with self.assertRaisesRegex(AssertionError, "in no shard: batonly-connector"):
-            check_cover(["--workspace --exclude batonly-connector"], members)
+        targets = {n: targets_of_crate(d) for n, d in workspace_dirs().items()}
+        with self.assertRaisesRegex(AssertionError, "batonly-client lib is in two shards"):
+            check_cover([one[1], client_rest + " --lib"], members, targets)
+        with self.assertRaisesRegex(AssertionError, "in no shard: lib"):
+            check_cover([one[0], *two], members, targets)
 
     def test_clippy_once_in_part_1(self):
         self.assertEqual(self.parts["check-hosted-1"].count("cargo clippy"), 1)

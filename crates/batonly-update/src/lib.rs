@@ -284,7 +284,7 @@ pub enum UpdateError {
     /// a key rotation, or the release isn't Batonly's (#263). Code
     /// `update_key_unknown`.
     #[error(
-        "the release offered is signed by a key this build doesn't trust (key ID {signer}; this build trusts {trusted}). If Batonly has announced a new release key, this build missed the change and can't update itself: download the current release from https://github.com/{repo}/releases, verify its SHA256SUMS against the full public key published on https://batonly.ai and in the README at https://github.com/sammyhuang/batonly (`minisign -Vm SHA256SUMS -P <key>`, then `sha256sum -c SHA256SUMS --ignore-missing`), and reinstall. A key ID alone doesn't identify a key. Otherwise, report it",
+        "the release offered is signed by a key this build doesn't trust (key ID {signer}; this build trusts {trusted}). If Batonly has announced a new release key, this build missed the change and can't update itself: download the current release from https://github.com/{repo}/releases, verify its SHA256SUMS against the full public key published on https://batonly.ai and in the README at https://github.com/rehatch-ai/batonly-public (`minisign -Vm SHA256SUMS -P <key>`, then `sha256sum -c SHA256SUMS --ignore-missing`), and reinstall. A key ID alone doesn't identify a key. Otherwise, report it",
         repo = RELEASES_REPO
     )]
     KeyUnknown {

@@ -51,7 +51,8 @@ def gate_script():
 SCRIPT = gate_script()
 JOBS = ["changes", "tree-proven", "fmt", "deny", "protocol-spec", "release-scripts", "relay-deps",
         "release-profile", "blob-s3", "check-hosted", "check-hosted-1", "check-hosted-2", "check-windows-quick", "check-linux", "check-linux-quick", "desktop-tests-quick", "check-linux-all",
-        "check-macos", "check-macos-x64-1", "check-macos-x64-2", "check-macos-x64", "check-macos-quick", "desktop-ui",
+        "check-macos-1", "check-macos-2", "check-macos", "check-macos-x64-1", "check-macos-x64-2",
+        "check-macos-x64", "check-macos-quick", "desktop-ui",
         "friend-page", "friend-page-core", "friend-page-webkit"]
 
 
@@ -101,6 +102,17 @@ class LightMatrix(unittest.TestCase):
     def test_check_macos_skipped_fails(self):
         self.fails("push", needs(check_macos="skipped"), "check-macos: skipped")
         self.fails("pull_request", needs(check_macos="skipped"), "check-macos: skipped")
+
+    def test_apple_silicon_parts_are_required_and_quick_skip_only(self):
+        for job in ("check_macos_1", "check_macos_2"):
+            for result in ("failure", "cancelled", "skipped"):
+                self.fails("push", needs(**{job: result}), job.replace("_", "-") + ": " + result)
+        quick = needs(quick="true", **self.QUICK_SKIPS)
+        self.passes("pull_request", quick, WINDOWS_QUICK_DUE="true")
+        for job in ("check_macos_1", "check_macos_2"):
+            failed = needs(quick="true", **dict(self.QUICK_SKIPS, **{job: "failure"}))
+            self.fails("pull_request", failed, job.replace("_", "-") + ": failure",
+                       WINDOWS_QUICK_DUE="true")
 
     def test_linux_shards_must_pass(self):
         for event in ("push", "pull_request"):
@@ -179,7 +191,8 @@ class LightMatrix(unittest.TestCase):
     # runs its connector tests shards there (16 Dec 2026), so it passes, not skips.
     QUICK_SKIPS = dict(check_linux="success", relay_deps="skipped", release_profile="skipped",
                        blob_s3="skipped", friend_page_core="skipped", friend_page_webkit="skipped",
-                       check_hosted="skipped", check_macos="skipped")
+                       check_hosted="skipped", check_macos_1="skipped", check_macos_2="skipped",
+                       check_macos="skipped")
 
     def test_quick_pr_may_skip_the_heavy_jobs(self):
         self.passes("pull_request", needs(quick="true", **self.QUICK_SKIPS), WINDOWS_QUICK_DUE="true")
@@ -487,9 +500,11 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         self.assertIn("\n    needs: [changes, check-macos-x64-1, check-macos-x64-2]\n", summary)
         mac = job_block(self.text, "check-macos")
         self.assertNotIn("macos-x64", mac.split("\n\n", 1)[0].split("    steps:")[0].replace("macos-x64-1 and -2", "").replace("`clippy + test (macos-x64)`", ""))
-        self.assertIn("\n    timeout-minutes: 45\n", mac)
+        for job in ("check-macos-1", "check-macos-2"):
+            self.assertIn("\n    timeout-minutes: 45\n", job_block(self.text, job))
         needs_list = re.search(r"\n  merge-gate:\n    name: merge gate\n    needs:\n((?:      - .*\n)+)", self.text).group(1)
-        for job in ("check-macos-x64-1", "check-macos-x64-2", "check-macos-x64"):
+        for job in ("check-macos-1", "check-macos-2", "check-macos", "check-macos-x64-1",
+                    "check-macos-x64-2", "check-macos-x64"):
             self.assertIn(f"      - {job}\n", needs_list)
 
     def test_intel_parts_skipped_when_not_due_pass_but_a_failure_fails(self):
@@ -655,8 +670,11 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         # macOS: the full matrix job is left out of a quick PR (its test step keeps
         # the condition too), and the quick job runs there instead.
         mac = job_block(self.text, "check-macos").split("\n\n", 1)[0]
-        self.assertEqual(job_if(mac), "needs.changes.outputs.quick != 'true'")
-        self.assertIn("- run: cargo test --locked ${{ matrix.cargo_args }}\n        if: needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true'", mac)
+        self.assertEqual(job_if(mac), "${{ !cancelled() && needs.changes.outputs.quick != 'true' }}")
+        self.assertIn("\n    needs: [changes, check-macos-1, check-macos-2]\n", mac)
+        for job in ("check-macos-1", "check-macos-2"):
+            part = job_block(self.text, job).split("\n\n", 1)[0]
+            self.assertEqual(job_if(part), "needs.changes.outputs.quick != 'true'")
         macq = job_block(self.text, "check-macos-quick").split("\n\n", 1)[0]
         self.assertEqual(job_if(macq), "needs.changes.outputs.quick == 'true'")
         self.assertIn("\n    name: clippy (macos-arm64, quick)\n", macq)
@@ -673,6 +691,8 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         def runs_on(b):
             return re.search(r"\n    runs-on: (.*)\n", b).group(1)
         self.assertEqual(runs_on(macq), runs_on(job_block(self.text, "desktop-ui")))
+        self.assertEqual(runs_on(job_block(self.text, "check-macos-1")), runs_on(macq))
+        self.assertEqual(runs_on(job_block(self.text, "check-macos-2")), runs_on(macq))
         self.assertEqual(re.search(r"\n    timeout-minutes: (.*)\n", macq).group(1), "70")
         self.assertIn("      - check-macos-quick\n", re.search(
             r"\n  merge-gate:\n    name: merge gate\n    needs:\n((?:      - .*\n)+)", self.text).group(1))
@@ -701,13 +721,14 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         # 27 Dec 2026 (Steerer P0: the org allows 5 hosted Macs): the light jobs moved to
         # ubuntu-latest; macOS is kept only for the Mac jobs below.
         for job in ("check-linux-all", "changes", "tree-proven", "merge-gate", "fmt",
-                    "protocol-spec", "check-hosted", "check-macos-x64"):
+                    "protocol-spec", "check-hosted", "check-macos", "check-macos-x64"):
             m = re.search(r"\n    runs-on: (.*)\n", job_block(self.text, job))
             self.assertIsNotNone(m, job)
             self.assertEqual(m.group(1), "ubuntu-latest", job)
         # deny stays macOS (cargo-deny binary pinned for macOS only); release-scripts stays macOS
         # (its release tests fail on Linux on BUILDINFO.txt) - 27 Dec 2026.
-        for job in ("desktop-ui", "check-macos-quick", "check-macos", "deny", "release-scripts"):
+        for job in ("desktop-ui", "check-macos-quick", "check-macos-1", "check-macos-2",
+                    "deny", "release-scripts"):
             m = re.search(r"\n    runs-on: (.*)\n", job_block(self.text, job))
             self.assertIsNotNone(m, job)
             self.assertEqual(m.group(1), "macos-15", job)

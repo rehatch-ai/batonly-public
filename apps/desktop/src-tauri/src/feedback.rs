@@ -34,10 +34,12 @@ use crate::updates::Channel;
 /// Most characters of the user's text.
 pub const TEXT_MAX_CHARS: usize = 2000;
 
-/// GitHub's new-issue form for the project. The title and body are added
-/// as query parameters. Public if the repository is public: the sheet says
-/// so. (The address is the one place to change if feedback goes elsewhere.)
-const ISSUE_FORM: &str = "https://github.com/sammyhuang/batonly/issues/new";
+/// GitHub's bug-report form for the project. The title, version and report
+/// are added as query parameters (`what-happened` is the form's first box;
+/// the form ignores `body`). Public if the repository is public: the sheet
+/// says so. (The address is the one place to change if feedback goes elsewhere.)
+const ISSUE_FORM: &str =
+    "https://github.com/rehatch-ai/batonly-public/issues/new?template=bug_report.yml";
 
 /// A fixed title: the user's text goes in the body only.
 const TITLE: &str = "Beta feedback";
@@ -345,8 +347,9 @@ pub fn draft(facts: &Facts, text: &str, home: Option<&str>) -> Result<Draft, Ipc
         facts.version, facts.channel, facts.os, facts.arch
     );
     let url = format!(
-        "{ISSUE_FORM}?title={}&body={}",
+        "{ISSUE_FORM}&title={}&batonly-version={}&what-happened={}",
         percent_encode(TITLE),
+        percent_encode(facts.version),
         percent_encode(&body)
     );
     if url.len() > URL_MAX {
@@ -459,7 +462,7 @@ mod tests {
             "The inbox is slow.\n\n---\nBatonly 1.2.3 (beta)\nmacos aarch64\n"
         );
         assert!(d.url.starts_with(
-            "https://github.com/sammyhuang/batonly/issues/new?title=Beta%20feedback&body="
+            "https://github.com/rehatch-ai/batonly-public/issues/new?template=bug_report.yml&title=Beta%20feedback&batonly-version=1.2.3&what-happened="
         ));
         assert!(!d.url.contains(' ') && !d.url.contains('\n'));
     }
