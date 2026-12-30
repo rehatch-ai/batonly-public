@@ -19,6 +19,7 @@ mod billing;
 mod c61_paused_tests;
 mod card_box;
 mod card_notice;
+mod clipboard;
 mod confirm;
 mod connector_service;
 #[cfg(any(unix, windows))]
@@ -41,6 +42,7 @@ mod key_store_identity_gone_tests;
 mod navigation;
 mod notices;
 mod offer;
+mod save_piece;
 #[cfg(test)]
 mod update_not_installed_tests;
 // C60 (#1461): the six old pairing commands cannot be called.
@@ -2116,6 +2118,7 @@ pub fn run() {
             sharer::connector_stop_task,
             connector_service::connector_turn_off,
             sharer::connector_unpair,
+            clipboard::copy_text,
             card_box::decide_card,
             card_box::decide_close,
             card_box::decide_open_card,
@@ -2149,6 +2152,7 @@ pub fn run() {
             offer::offer_card_sentence,
             offer::invite::offer_invite_copy,
             offer::invite::offer_invite_facts,
+            offer::invite::offer_invite_stop,
             offer::offer_name_set,
             offer::offer_switch,
             offer::offer_view,
@@ -2181,6 +2185,7 @@ pub fn run() {
             own_rotation::rotation_resume,
             own_rotation::rotation_start,
             own_rotation::rotation_status,
+            save_piece::save_piece,
             send_task,
             set_keep_running,
             share_setup::share_check,
@@ -2611,6 +2616,7 @@ mod tests {
             verified_at: "2026-11-21T00:00:00Z".into(),
             key_invalid: false,
             joined_by_link: false,
+            safety_code_verified: false,
             own_device: false,
             own_device_held: false,
             own_device_blocked: None,

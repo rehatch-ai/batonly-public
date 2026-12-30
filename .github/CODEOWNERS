@@ -1,7 +1,6 @@
 # Owners of the files that control the landing gate, the publish scan's
 # decision files, and Desk Actions automation (ten paths, below). Code-owner
-# review of a change to these paths is intended; it is unverified until the rule
-# is applied on the real repository. The allow file, the accept list of the
+# review of a change to these paths is required. The allow file, the accept list of the
 # cross-reference check and the builder that cuts the public tree are owned
 # because a change to any of them is the owner's decision. The Desk Actions
 # intake workflow and scripts are owned because they control automation. No bot

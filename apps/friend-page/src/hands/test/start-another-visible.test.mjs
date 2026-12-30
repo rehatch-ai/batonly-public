@@ -67,11 +67,11 @@ test('an old in-flight task of a card the owner no longer offers does not hide t
   }
 });
 
-test('an old in-flight conversation of an offered card, hidden behind its newer task, does not hide the button', async () => {
+test('an old in-flight conversation of an offered card keeps its own row behind a newer task and hides the button', async () => {
   const card = CARDS_MSG.cards[0].id;
   const s = await mount([done, { id: 'older', cardId: card, hand: 'agent', state: 'working', versions: [], since: ago(5 * 86400000) },
     { id: 'newer', cardId: card, hand: 'friend', state: 'not_done', cause: { code: 'declined' }, versions: [], since: ago(2000) }]);
-  assert.equal(s.table.canStartAnother(), true);
+  assert.equal(s.table.canStartAnother(), false);
   s.p.stop();
 });
 

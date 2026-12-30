@@ -160,7 +160,7 @@ export async function startPage(o) {
     tableRoot.hidden = false;
     const view = (o.table ?? mountHands)(tableRoot, {
       card, task: fresh ? null : (taskId ? book.task(taskId) : book.latestOf(card.id)) ?? null, ownerName, paused, agreed, store,
-      send: (m) => channel?.send(m), newId, onBack: close, drafts, pieceDrafts,
+      send: (m) => channel?.send(m), newId, now: o.now ?? Date.now, onBack: close, drafts, pieceDrafts,
       onStartAnother: startAnother, canStartAnother, composer: fresh,
       tellForgets: tellForgets && !forgetsTold,
       onForgetsTold: () => {

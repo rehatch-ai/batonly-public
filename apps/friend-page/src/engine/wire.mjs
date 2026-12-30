@@ -365,6 +365,7 @@ export function pageTask(rec) {
       text: piece,
       tookSeconds: secondsBetween(t.meta.wall_clock_started_at, t.meta.ended_at),
       webPages: webPagesOf(t.meta),
+      endedAt: str(t.meta.ended_at),
       ...(file ? { file } : {}),
     });
   }

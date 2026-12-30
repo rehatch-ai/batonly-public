@@ -16,9 +16,9 @@ Batonly is before 1.0. Only the **latest release** gets security fixes; we don't
 **Please don't report security problems in public issues, pull requests or discussions.**
 
 - **Preferred:** GitHub private vulnerability reporting on [this repository, the public one][public-repo]. Open its **Security** tab and choose **Report a vulnerability**. The report stays private between you and the maintainers, and we can work on the advisory with you there.
-- **Alternative:** email **security@batonly.ai**, if you can't use GitHub or would rather not. The mailbox is read by the maintainer and a named deputy.
+- **Alternative:** email **security@batonly.ai**, if you can't use GitHub or would rather not. The maintainer reads the mailbox. The named deputy is a helper bot: it passes on that a mail has come, and the maintainer reads it.
 
-A report goes to those two places and nowhere else. Don't send it to a contributor, a bot, or a comment, and don't open an issue, pull request or discussion about it: if you do, we will hide it and ask you to send it again privately.
+A report goes to those two places and nowhere else. Don't send it to a contributor or a bot, don't post it as a comment, and don't open an issue, pull request or discussion about it: if you do, the maintainer will hide it once it is seen and ask you to send it again privately.
 
 Please include as much of this as you can:
 
@@ -43,9 +43,9 @@ Batonly is developed in this one repository, in the open, and outside pull reque
 
 Our process for a security fix is to write and review it in a temporary private copy of this repository that GitHub creates inside the security advisory, so only the people on the advisory can see it. GitHub's automatic checks do not run in that private copy, so a maintainer will run our tests on the fix's commits from a separate private repository before it is released. We have not yet run this on a real fix. We do not publish anything about the fix until the release and the advisory come out together.
 
-The friend's web page runs in a friend's browser, so whoever publishes a new version of it could change what it does with a friend's cards. For that reason only a short list of GitHub accounts may start a publish: one GitHub login per line in `apps/friend-page/deploy/DEPLOYERS`. Today the list has one account, `sammyhuang`, the maintainer's. A GitHub account is a login, not necessarily a single person, and it can be a bot's. The publish job is written to run in a protected environment that needs a named reviewer's approval, but that environment is not set up yet; until it is, the publish stops before anything is uploaded. When it is set up, the list and that approval will be changed together. The released page is served at pair.batonly.ai.
+The friend's web page runs in a friend's browser, so whoever publishes a new version of it could change what it does with a friend's cards. For that reason only a short list of GitHub accounts may start a publish: one GitHub login per line in `apps/friend-page/deploy/DEPLOYERS`. Today the list has one account, `sammyhuang`, the maintainer's. A GitHub account is a login, not necessarily a single person, and it can be a bot's. The publish job is written to run in a protected environment that needs a named reviewer's approval, but that environment is not set up yet; until it is, the publish stops before anything is uploaded. When it is set up, the list and that approval will be changed together. The page is not released yet, and the workflow that would publish it is not in this repository.
 
-Advisories are published as **GitHub Security Advisories** in this repository, with a CVE where one is warranted. Resolved advisories, including issues found and fixed before the first public release, are listed in the repository's **Security** tab. We credit reporters in the advisory unless you ask us not to.
+Advisories are published as **GitHub Security Advisories** in this repository, with a CVE where one is warranted. Resolved advisories, including issues found and fixed before the first public release, will be listed in the repository's **Security** tab. There are none yet. We credit reporters in the advisory unless you ask us not to.
 
 ## Coordinated disclosure
 

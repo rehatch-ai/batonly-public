@@ -42,6 +42,7 @@ function deps(over: Record<string, unknown> = {}) {
     facts: vi.fn(async () => facts()),
     make: vi.fn(async () => ({ link: "https://batonly.ai/pair#x" })),
     write: vi.fn(async (_t: string) => {}),
+    stop: vi.fn(async (_l: string) => {}),
     turnOn: vi.fn(async () => ({ on: true }) as const),
     seeWhy: vi.fn(async () => {}),
     times: { everyMs: 5, forMs: 60 },

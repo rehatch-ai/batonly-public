@@ -242,9 +242,11 @@ export function mountFriendPage(
         channel.send(m);
       },
       newId: makeId,
+      now,
       drafts,
       pieceDrafts,
       onBack: close,
+      onSave: (file: { name: string; text: string }) => api.savePiece({ name: file.name, text: file.text }),
       tellForgets: false,
       onStartAnother: startAnother,
       canStartAnother,

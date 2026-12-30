@@ -98,3 +98,8 @@ windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "F
 # Notification Center. Its own crate, the only place its `unsafe` is allowed.
 [target.'cfg(target_os = "macos")'.dependencies]
 batonly-mac-notices = { path = "../../../crates/batonly-mac-notices" }
+# Writes text to the macOS pasteboard (NSPasteboard) for the copy controls
+# (`clipboard.rs`), at the versions and with the features already in the
+# tree through Tauri.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

@@ -146,9 +146,11 @@ so they show while the owner's computer is off, then the owner's answer).
 Tapping a row opens that row's own task (`onOpen(card, taskId)`), as a row of
 the cards to pick opens its card; a card the list no longer offers has no row
 (nor its piece, until the owner offers it again). A card passed more than once
-has one row, its newest pass; if that pass was taken back, the one before it
-shows. "Something else" is the card "Start another card" opens, so each piece of
-it that came back keeps its own row when another is passed. If exactly one card
+keeps a row for every pass that still has one: every finished piece keeps its
+own row for 30 days, for all cards, and an unfinished pass adds its own row on
+top (no one-row-a-card rule). A pass taken back has no row, leaving the others.
+"Something else" is the card "Start another card" opens, and each piece of it
+keeps its own row too. If exactly one card
 is in the friend's hand when the link is opened, the page opens on that card's
 task (`shell.mjs`), once per page start; "Back" shows the list. This browser's own
 copy opens it at once when it has exactly one such card; otherwise the page

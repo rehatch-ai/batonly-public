@@ -4,7 +4,7 @@ Thank you for helping. This page covers how to start, what we ask of a pull requ
 
 ## Where to ask
 
-- **Questions and ideas:** GitHub Discussions in [the public repository][public-repo], once the repository is public. Until then, open an issue.
+- **Questions and ideas:** GitHub Discussions in [the public repository][public-repo].
 - **Bugs:** open an issue with the bug form. Include your OS, the Batonly version (`batonly --version`), the agent runtime and its version, and the output of `batonly connector doctor` if the problem is on the sharer's side (the person whose agent is being shared). Remove keys, tokens and other people's data first.
 - **Security problems:** never in a public issue, pull request or discussion. Follow [SECURITY.md](SECURITY.md): use GitHub's private vulnerability reporting, or email security@batonly.ai.
 
@@ -94,7 +94,7 @@ A change on a security-sensitive path (the list under [Before you open a pull re
 - If you change Windows-specific code, run clippy and the tests on Windows too, before you push.
 - New dependencies need a license on the allowlist in `deny.toml`.
 
-The full list of checks CI runs is under [CI checks](#ci-checks).
+The main checks CI runs are listed under [CI checks](#ci-checks).
 
 ## The CLA
 
@@ -150,6 +150,8 @@ uv run --with jsonschema --with pynacl python docs/protocol/validate.py   # prot
 | `protocol-spec` ([docs/protocol/validate.py](docs/protocol/validate.py): schemas, examples, signatures, test vectors) | GitHub-hosted macOS (Apple Silicon) |
 | `desktop UI` (the desktop app's front end: types, unit tests, build) | GitHub-hosted macOS (Apple Silicon) |
 | `blob store vs S3` (the blob store's S3 path against versitygw: `s3_round_trip`) | GitHub-hosted Linux |
+
+These are the main checks. Other jobs and workflows run too; see [.github/workflows](.github/workflows).
 
 Lints are set for the whole workspace in `Cargo.toml`: `unsafe_code` is forbidden and clippy's pedantic group warns, so CI fails on any warning. Dependencies must use a permissive license from the allowlist in `deny.toml`.
 

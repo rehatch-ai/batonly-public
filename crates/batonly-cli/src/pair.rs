@@ -1444,6 +1444,12 @@ fn json_rows(
         .map(|r| {
             let mut v = serde_json::to_value(r).unwrap_or_default();
             if let Some(m) = v.as_object_mut() {
+                // A device an invite link let in never compared words: leave
+                // its placeholder code and unmatched date out of the output.
+                if !r.safety_code_verified {
+                    m.remove("safety_code");
+                    m.remove("safety_code_verified_at");
+                }
                 m.insert("key_invalid".into(), r.enc_key_invalid().into());
                 // Always there, marked or not (the stored record leaves
                 // out a false one).
@@ -1692,6 +1698,8 @@ fn list(dir: &Path, json: bool) -> u8 {
                     "  Let in on an invite link: no safety words were compared. Remove it with `batonly pair remove {}`",
                     r.device_id
                 );
+            } else if !b_side && r.joined_by_link && !r.safety_code_verified {
+                println!("  Let in on an invite link - no safety words were compared.");
             } else if !r.safety_code_verified && !rotated && !b_side {
                 println!(
                     "  UNVERIFIED: a safety code check failed or did not finish. Nothing new is sent to it.\n  Re-verify with both of you present: `batonly pair verify {}`, or unpair and pair again in person",

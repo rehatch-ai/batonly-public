@@ -1,3 +1,4 @@
+// Note: the friend page workflows named here are not in this repository.
 // Where the friend's page is served, and what it may talk to. The ONE place
 // these addresses are written (design note part one, N7): the build, the
 // headers, the checks and the deploy workflow all read them from here.

@@ -27,6 +27,8 @@ vi.mock("../lib/api", async (importOriginal) => {
       ...real.api,
       offerInviteFacts: vi.fn(),
       offerInviteCopy: vi.fn(),
+      offerInviteStop: vi.fn(),
+      copyText: vi.fn(),
       sharingTurnOn: vi.fn(),
       sharingSeeWhy: vi.fn(),
     },
@@ -85,6 +87,8 @@ beforeEach(() => {
     this.dispatchEvent(new Event("close"));
   };
   vi.clearAllMocks();
+  vi.mocked(api.copyText).mockResolvedValue(undefined);
+  vi.mocked(api.offerInviteStop).mockResolvedValue(undefined);
   takeAway();
 });
 afterEach(() => {
@@ -148,17 +152,65 @@ describe("the web view lacks randomUUID, a secure context and the clipboard", ()
     expect(onTurnOn).toHaveBeenCalledTimes(1);
   });
 
-  it("Copy invite link makes the link and, with no clipboard, says nothing was copied (no exception)", async () => {
+  it("Copy invite link makes the link and copies it through the native helper when there is no clipboard", async () => {
     vi.mocked(api.offerInviteFacts).mockResolvedValue({ runtime: "openclaw", windows: false, keySaved: true, someoneHasAccess: false, holder: null, sharing: "on" });
     vi.mocked(api.offerInviteCopy).mockResolvedValue({ link: LINK });
+    vi.mocked(api.copyText).mockResolvedValue(undefined);
     mounted.push(mount(OfferCopy, { target: document.body, props: { onKeyBox: vi.fn(), onLent: vi.fn(), onNeedsTurnOn: vi.fn() } }));
     flushSync();
     expect(text("offer-copy-invite")).toBe(COPY_INVITE);
     await press("offer-copy-invite");
     expect(api.offerInviteCopy).toHaveBeenCalledTimes(1);
+    expect(api.copyText).toHaveBeenCalledExactlyOnceWith(LINK);
+    expect(api.offerInviteStop).not.toHaveBeenCalled();
+    expect(text("offer-copy-invite")).toBe(COPIED);
+    expect(q("offer-copy-line")).toBeNull();
+    expect(document.body.textContent).not.toContain("secret-part");
+  });
+
+  it("Copy invite link with no clipboard and a native refusal says nothing was copied, stops the link and keeps it off screen", async () => {
+    vi.mocked(api.offerInviteFacts).mockResolvedValue({ runtime: "openclaw", windows: false, keySaved: true, someoneHasAccess: false, holder: null, sharing: "on" });
+    vi.mocked(api.offerInviteCopy).mockResolvedValue({ link: LINK });
+    vi.mocked(api.copyText).mockRejectedValue({ code: "copy_failed" });
+    mounted.push(mount(OfferCopy, { target: document.body, props: { onKeyBox: vi.fn(), onLent: vi.fn(), onNeedsTurnOn: vi.fn() } }));
+    flushSync();
+    await press("offer-copy-invite");
+    expect(api.copyText).toHaveBeenCalledExactlyOnceWith(LINK);
+    expect(api.offerInviteStop).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(text("offer-copy-line")).toBe(COPY_FAILED);
+    expect(q("offer-copy-link-open")).toBeNull();
     expect(text("offer-copy-invite")).not.toBe(COPIED);
     expect(document.body.textContent).not.toContain("secret-part");
+  });
+
+  it("Copy invite link whose link also fails to stop says a link is still open and offers End that link", async () => {
+    vi.mocked(api.offerInviteFacts).mockResolvedValue({ runtime: "openclaw", windows: false, keySaved: true, someoneHasAccess: false, holder: null, sharing: "on" });
+    vi.mocked(api.offerInviteCopy).mockResolvedValue({ link: LINK });
+    vi.mocked(api.copyText).mockRejectedValue({ code: "copy_failed" });
+    vi.mocked(api.offerInviteStop).mockRejectedValue({ code: "command_failed" });
+    mounted.push(mount(OfferCopy, { target: document.body, props: { onKeyBox: vi.fn(), onLent: vi.fn(), onNeedsTurnOn: vi.fn() } }));
+    flushSync();
+    await press("offer-copy-invite");
+    expect(text("offer-copy-line")).toBe(COPY_FAILED);
+    expect(text("offer-copy-link-open")).toContain("is still open");
+    expect(text("offer-copy-end-link")).toBe("End that link");
+    expect(document.body.textContent).not.toContain("secret-part");
+  });
+
+  it("Copy invite link on the Mac goes through the native helper even when a web clipboard exists", async () => {
+    const writeText = vi.fn(async (_t: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
+    vi.mocked(api.offerInviteFacts).mockResolvedValue({ runtime: "openclaw", windows: false, keySaved: true, someoneHasAccess: false, holder: null, sharing: "on" });
+    vi.mocked(api.offerInviteCopy).mockResolvedValue({ link: LINK });
+    vi.mocked(api.copyText).mockResolvedValue(undefined);
+    mounted.push(mount(OfferCopy, { target: document.body, props: { onKeyBox: vi.fn(), onLent: vi.fn(), onNeedsTurnOn: vi.fn() } }));
+    flushSync();
+    await press("offer-copy-invite");
+    expect(api.copyText).toHaveBeenCalledExactlyOnceWith(LINK);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(text("offer-copy-invite")).toBe(COPIED);
+    ua.mockRestore();
   });
 
   it("Copy invite link copies when the clipboard is there, still with no randomUUID and no secure context", async () => {

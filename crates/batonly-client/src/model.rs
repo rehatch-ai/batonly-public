@@ -1131,7 +1131,9 @@ pub struct PeerView {
     /// RFC 3339.
     pub paired_at: String,
     /// The six words last compared, space separated ("compared on
-    /// <`verified_at`>"). Showing them again is not a re-check.
+    /// <`verified_at`>"); empty when `safety_code_verified` is false (a
+    /// device an invite link let in, whose stored placeholder is never
+    /// shown). Showing them again is not a re-check.
     pub safety_code: String,
     pub status: PeerStatus,
     /// For [`PeerStatus::SafetyCodeChanged`]: the device ID it replaces.
@@ -1142,8 +1144,9 @@ pub struct PeerView {
     /// to re-verify that does not block use). `0` for a notice row.
     #[serde(default)]
     pub code_version: u8,
-    /// When this device's user last tapped *Match* (RFC 3339); empty for a
-    /// notice row.
+    /// When this device's user last tapped *Match* (RFC 3339); empty when
+    /// `safety_code_verified` is false (no words compared) or for a notice
+    /// row.
     #[serde(default)]
     pub verified_at: String,
     /// The device's pinned encryption key can't be used (nothing can be
@@ -1157,6 +1160,11 @@ pub struct PeerView {
     /// six-word check is not what lifts a pause with it.
     #[serde(default)]
     pub joined_by_link: bool,
+    /// Whether this device's user has compared (and matched) its safety
+    /// words. False for a device an invite link let in, until a check
+    /// matches: then there are no words and no matched date to show.
+    #[serde(default)]
+    pub safety_code_verified: bool,
     /// This device's user has marked the device as their own
     /// (pairing.md § Own devices), as its record says. Only this device's
     /// user sets and clears it; nothing received does. Shown wherever the
@@ -1192,7 +1200,10 @@ pub struct PeerView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PeerStatus {
-    /// Paired and verified.
+    /// Paired and may be served: verified with the six words, or let in on
+    /// an invite link with no words compared yet (`joined_by_link` and not
+    /// `safety_code_verified`, whose `safety_code` and `verified_at` are
+    /// empty).
     Paired,
     /// Paired, but flagged unverified: a *Doesn't match* or a failed or
     /// incomplete re-verification. Its agents are shown as unverified and

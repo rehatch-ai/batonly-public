@@ -3,10 +3,13 @@
   // reads what it needs first (`offer_invite_facts`): C17's `atCopyInvite` decides between the AI key box (C16), the
   // Windows "already lent" box and a copy; sharing that is off is turned on first (Rust's own question), sharing that
   // is starting is waited for, and sharing that isn't working says so with "See why". The link is made and taken once
-  // (`offer_invite_copy`) and goes straight to the clipboard; it is never shown, kept or logged here. If the window
-  // closes during the wait, nothing is copied. Only our words; the holder is named by `personName` (typed name or kind).
+  // (`offer_invite_copy`) and goes straight to the clipboard through the one helper (`lib/clipboard.ts`); it is never
+  // shown, kept or logged here. A failed copy ends that link again (`offer_invite_stop`); if stopping fails too, the
+  // existing still-open line and "End that link" button show (never the link). If the window closes during the wait,
+  // nothing is copied. Only our words; the holder is named by `personName` (typed name or kind).
   import { onDestroy, onMount } from "svelte";
   import { api, type InviteFacts } from "../lib/api";
+  import { copyText } from "../lib/clipboard";
   import { failureFor, type Failure } from "../lib/failure";
   import { atCopyInvite } from "../lib/oneFriend";
   import {
@@ -24,7 +27,7 @@
     TOOK_TOO_LONG,
     TURNING_ON_FIRST,
   } from "../lib/offer";
-  import { SHARING_WATCH, watchUntil, type WatchTimes } from "../lib/shareFlow";
+  import { LEFT_OVER_LINE, SHARING_WATCH, watchUntil, type WatchTimes } from "../lib/shareFlow";
   import { LEFT_AS_IT_WAS, type TurnedOn } from "../lib/shareStart";
   import { NO_LINK_COPIED_SIX_WORDS_ON } from "../lib/sixWords";
   import FailureBox from "./FailureBox.svelte";
@@ -37,7 +40,8 @@
     onNeedsTurnOn,
     facts = () => api.offerInviteFacts(),
     make = () => api.offerInviteCopy(),
-    write = (text: string) => navigator.clipboard.writeText(text),
+    write = copyText,
+    stop = (link: string) => api.offerInviteStop(link),
     turnOn = () => api.sharingTurnOn(false),
     seeWhy = () => api.sharingSeeWhy(),
     times = SHARING_WATCH,
@@ -58,6 +62,8 @@
     facts?: () => Promise<InviteFacts>;
     make?: () => Promise<{ link: string }>;
     write?: (text: string) => Promise<void>;
+    /** Ends the just-made link again when the copy fails; rejects if stopping failed too. */
+    stop?: (link: string) => Promise<void>;
     turnOn?: () => Promise<TurnedOn>;
     seeWhy?: () => Promise<void>;
     times?: WatchTimes;
@@ -81,6 +87,9 @@
   let notWorking = $state(false);
   let paused = $state(false);
   let failure = $state<Failure | null>(null);
+  // A link whose copy failed and whose stop failed too: kept only so "End that link" can retry it, never shown.
+  let openLink = $state<string | null>(null);
+  let ending = $state(false);
   let gone = false;
   let stopWatch: (() => void) | null = null;
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -146,7 +155,19 @@
     try {
       await write(link);
     } catch {
-      if (!gone) line = COPY_FAILED;
+      // The link was already made: end it again right away so no unknown live link stays.
+      try {
+        await stop(link);
+        if (!gone) {
+          line = COPY_FAILED;
+          openLink = null;
+        }
+      } catch {
+        if (!gone) {
+          line = COPY_FAILED;
+          openLink = link;
+        }
+      }
       return;
     }
     if (gone) return;
@@ -162,6 +183,19 @@
       copiedTimer = null;
     });
     line = waited ? ON_AND_COPIED : slow ? LINK_COPIED : null;
+  }
+
+  async function endOpenLink() {
+    if (openLink === null || ending || gone) return;
+    ending = true;
+    try {
+      await stop(openLink);
+      if (!gone) openLink = null;
+    } catch {
+      // Still open: keep the existing line and button so the owner can try again.
+    } finally {
+      ending = false;
+    }
   }
 
   async function press(keySaved = false) {
@@ -260,6 +294,10 @@
 <div class="copy" data-testid="offer-copy">
   <button class="primary" disabled={busy || disabled} onclick={() => void press()} data-testid="offer-copy-invite">{copied ? COPIED : COPY_INVITE}</button>
   {#if line}<p class="muted" role="status" data-testid="offer-copy-line">{line}</p>{/if}
+  {#if openLink !== null}
+    <p role="alert" data-testid="offer-copy-link-open">{LEFT_OVER_LINE}</p>
+    <button class="link" disabled={ending} onclick={() => void endOpenLink()} data-testid="offer-copy-end-link">End that link</button>
+  {/if}
   {#if notWorking}
     <p role="alert" data-testid="offer-copy-not-working">
       {NOT_WORKING}
