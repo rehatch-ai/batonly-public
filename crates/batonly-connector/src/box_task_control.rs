@@ -537,7 +537,10 @@ impl BoxTaskControl {
     /// A policy limit refused the task, an id or path is unsafe, a storage
     /// limit was exceeded, the task already exists or is already running,
     /// or history/X5 I/O failed. Runner failures, timeouts and stops are
-    /// returned as terminal [`TaskRecord`] states, not as errors.
+    /// returned as terminal [`TaskRecord`] states, not as errors. A slot is
+    /// released on an error only when the error is certainly before the
+    /// runner starts; an ambiguous I/O or record error keeps the reserved
+    /// slot and records a failed task (fail closed).
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskControlError> {
         validate_ids(&request.friend_id, &request.task_id)?;
         let effective_timeout = self.check_time_limit(request.timeout)?;
@@ -562,7 +565,32 @@ impl BoxTaskControl {
                 Ok(record)
             }
             Err(err) => {
-                let _ = self.remove_entry(&friend_id, &task_id);
+                // Only errors that are certainly before the runner started
+                // release the daily slot. An I/O or record error may have
+                // happened after execution (for example writing the final
+                // record), so keep the reservation and record a failed task
+                // rather than freeing a slot fail-open.
+                if can_release_slot(&err) {
+                    let _ = self.remove_entry(&friend_id, &task_id);
+                } else {
+                    let completed_at_ms = self.inner.clock.now().unix_millis();
+                    let mut record = self
+                        .inner
+                        .task_run
+                        .read_record(&friend_id, &task_id)
+                        .unwrap_or_else(|_| placeholder.record.clone());
+                    if !record.state.is_terminal() {
+                        record.state = TaskState::Failed;
+                    }
+                    record.error = Some("task run failed after admission".to_owned());
+                    let entry = TaskHistoryEntry {
+                        record,
+                        day: placeholder.day,
+                        admitted_at_ms: placeholder.admitted_at_ms,
+                        completed_at_ms: Some(completed_at_ms),
+                    };
+                    let _ = self.store_entry(&entry);
+                }
                 Err(map_task_error(err))
             }
         }
@@ -851,6 +879,21 @@ fn validate_ids(friend_id: &str, task_id: &str) -> Result<(), TaskControlError> 
     validate_component(task_id).map_err(|()| {
         TaskControlError::InvalidName(format!("task id {task_id:?} is not a safe folder name"))
     })
+}
+
+/// Whether an X5 error can only have happened before the task runner was
+/// started (so the reserved daily slot may be released).
+fn can_release_slot(err: &TaskError) -> bool {
+    matches!(
+        err,
+        TaskError::InvalidName(_)
+            | TaskError::UnsafePath(_)
+            | TaskError::DuplicateAttachment(_)
+            | TaskError::LimitExceeded(_)
+            | TaskError::TaskExists(_)
+            | TaskError::TaskNotFound(_)
+            | TaskError::AlreadyRunning(_)
+    )
 }
 
 fn map_task_error(err: TaskError) -> TaskControlError {
