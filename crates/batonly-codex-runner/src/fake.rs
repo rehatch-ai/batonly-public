@@ -1,5 +1,6 @@
-//! Test fakes for the slice-local X0 interfaces. Compiled only in test builds
-//! (`cfg(test)` or the `test-util` feature); never in a release build.
+//! Test fakes for the slice-local X0 interfaces. Compiled only for tests or
+//! when the explicit `test-util` feature is enabled; a default release build
+//! has none.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
