@@ -54,11 +54,11 @@ use std::path::{Path, PathBuf};
 mod x12a;
 
 pub use x12a::{
-    FRIEND_FILES_MAX_PER_TASK, FRIEND_FILE_MAX_BYTES, FRIEND_FILE_NAME_MAX_BYTES,
-    FRIEND_STORAGE_PER_FRIEND_BYTES, FRIEND_STORAGE_PER_FRIEND_FILES,
-    FRIEND_STORAGE_TOTAL_BYTES, FRIEND_STORAGE_TOTAL_FILES, FRIEND_TASK_FILES_MAX_BYTES,
-    FriendFileLimits, FriendFileRefusal, FriendStorageAccounting, FriendStorageUsage,
-    MemoryFriendStorage, check_friend_file_name, check_storage_room,
+    FRIEND_FILE_MAX_BYTES, FRIEND_FILE_NAME_MAX_BYTES, FRIEND_FILES_MAX_PER_TASK,
+    FRIEND_STORAGE_PER_FRIEND_BYTES, FRIEND_STORAGE_PER_FRIEND_FILES, FRIEND_STORAGE_TOTAL_BYTES,
+    FRIEND_STORAGE_TOTAL_FILES, FRIEND_TASK_FILES_MAX_BYTES, FriendFileLimits, FriendFileRefusal,
+    FriendStorageAccounting, FriendStorageUsage, MemoryFriendStorage, check_friend_file_name,
+    check_storage_room,
 };
 
 /// The folder into which a task's attachments are placed, under the friend
@@ -413,10 +413,10 @@ impl StagedTask {
     ) -> Result<(), FriendFolderError> {
         let mut first_error = None;
         for path in [&self.attachments_dir, &self.results_dir] {
-            if let Err(error) = remove_task_path(path) {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+            if let Err(error) = remove_task_path(path)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
         if !self.released {
@@ -430,6 +430,7 @@ impl StagedTask {
 }
 
 impl FriendFolder {
+    #[allow(clippy::too_many_lines)] // list, check, read, reserve, remove: one ordered collection pass
     fn collect_results_from(
         &self,
         results_dir: &Path,
@@ -494,9 +495,7 @@ impl FriendFolder {
             let actual = x12a::check_friend_file_meta(name, size, &self.limits)?;
             running_total = running_total.saturating_add(actual.size);
             if running_total > self.limits.max_task_bytes {
-                return Err(FriendFolderError::Refused(
-                    FriendFileRefusal::TotalTooLarge,
-                ));
+                return Err(FriendFolderError::Refused(FriendFileRefusal::TotalTooLarge));
             }
             actual_metas.push(actual.clone());
             ordered.push((
@@ -524,10 +523,10 @@ impl FriendFolder {
 
         let mut remove_error = None;
         for (path, _) in &ordered {
-            if let Err(error) = remove_result_file(path) {
-                if remove_error.is_none() {
-                    remove_error = Some(error);
-                }
+            if let Err(error) = remove_result_file(path)
+                && remove_error.is_none()
+            {
+                remove_error = Some(error);
             }
         }
         for size in reserved.iter().rev() {
@@ -768,9 +767,7 @@ fn verify_private_file(path: &Path) -> Result<(), FriendFolderError> {
     {
         use std::os::unix::fs::PermissionsExt as _;
         if metadata.permissions().mode() & 0o111 != 0 {
-            return Err(FriendFolderError::UnsafePath(
-                "a placed file is executable",
-            ));
+            return Err(FriendFolderError::UnsafePath("a placed file is executable"));
         }
     }
     Ok(())
@@ -814,7 +811,8 @@ fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FriendFo
         return Err(FriendFolderError::Refused(FriendFileRefusal::TooLarge));
     }
     let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited
         .read_to_end(&mut bytes)
         .map_err(|e| io_at(path, e))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
@@ -835,6 +833,7 @@ fn check_result_metadata(metadata: &fs::Metadata) -> Result<(), FriendFolderErro
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // keeps the Unix check's signature
 fn check_result_metadata(_metadata: &fs::Metadata) -> Result<(), FriendFolderError> {
     Ok(())
 }
