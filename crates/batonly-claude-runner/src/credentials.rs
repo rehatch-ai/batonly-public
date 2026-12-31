@@ -296,6 +296,7 @@ fn harden_credential_permissions(path: &Path, meta: &fs::Metadata) -> Result<(),
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn harden_credential_permissions(
     _path: &Path,
     _meta: &fs::Metadata,
@@ -319,6 +320,7 @@ fn check_credential_owner(path: &Path, meta: &fs::Metadata) -> Result<(), Creden
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn check_credential_owner(_path: &Path, _meta: &fs::Metadata) -> Result<(), CredentialsError> {
     Ok(())
 }
@@ -330,6 +332,7 @@ fn set_private_permissions(path: &Path) -> Result<(), CredentialsError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn set_private_permissions(_path: &Path) -> Result<(), CredentialsError> {
     Ok(())
 }
