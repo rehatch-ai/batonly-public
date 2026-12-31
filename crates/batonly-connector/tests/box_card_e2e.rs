@@ -476,7 +476,7 @@ fn new_id() -> String {
     batonly_connector::ids::new_id()
 }
 
-fn message(context: &str, parts: Value) -> Value {
+fn message(context: &str, parts: &Value) -> Value {
     json!({"messageId": new_id(), "contextId": context, "role": "ROLE_USER", "parts": parts})
 }
 
@@ -503,7 +503,7 @@ impl Harness {
             "a2a_version": "1.0",
             "extensions": [EXT],
             "rpc": {"jsonrpc": "2.0", "id": new_id(), "method": "SendMessage",
-                    "params": {"message": message(context, json!([
+                    "params": {"message": message(context, &json!([
                         {"text": "Please keep it short for my report."},
                         self.file()
                     ]))}},
@@ -536,7 +536,7 @@ impl Harness {
         panic!("card task {id} never ended");
     }
 
-    fn friend_id(&self) -> String {
+    fn friend_id() -> String {
         common::requester().to_string()
     }
 }
@@ -630,7 +630,7 @@ async fn box_card_e2e_claude_answer_file_probe_and_daily_limit() {
     );
 
     // BoxTaskControl history/usage recorded the card task.
-    let friend = h.friend_id();
+    let friend = Harness::friend_id();
     let usage = h.tasks.usage(&friend).unwrap();
     assert_eq!(usage.used, 1);
     let other_friend = "A".repeat(43);
@@ -674,7 +674,7 @@ async fn box_card_e2e_probe_failure_starts_no_runner_and_uses_no_slot() {
     assert_ne!(blocked.state, TaskState::Completed, "{:?}", blocked.meta);
     assert_eq!(h.gate.before.load(Ordering::SeqCst), 1);
     assert_eq!(h.runner.starts(), 0, "a failed probe ran nothing");
-    let friend = h.friend_id();
+    let friend = Harness::friend_id();
     assert_eq!(h.tasks.usage(&friend).unwrap().used, 0);
     assert!(h.tasks.history(&friend).unwrap().is_empty());
 
@@ -717,7 +717,7 @@ async fn box_card_e2e_time_limit_stops_or_refuses_the_card() {
             "the timed-out box runner was force-killed: {:?}",
             h.runner.kills()
         );
-        let friend = h.friend_id();
+        let friend = Harness::friend_id();
         let history = h.tasks.history(&friend).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -727,7 +727,7 @@ async fn box_card_e2e_time_limit_stops_or_refuses_the_card() {
     } else {
         // Refused by BoxTaskControl before the runner: uses no slot.
         assert_eq!(h.runner.starts(), 0);
-        assert!(h.tasks.history(&h.friend_id()).unwrap().is_empty());
+        assert!(h.tasks.history(&Harness::friend_id()).unwrap().is_empty());
     }
 }
 
