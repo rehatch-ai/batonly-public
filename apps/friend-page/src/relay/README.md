@@ -17,7 +17,7 @@ policy forbids (`test/policy.test.mjs` checks the source).
 | `settings.mjs` | Every fixed value: path, subprotocol, window, waits, the tab lock's name |
 | `allowed.mjs` | Which relay the page may dial: only the one it was built for |
 | `connection.mjs` | `RelayConnection`: sign-in, keepalive, reconnect, catch-up, push, `peers.allow` and `peers.remove`, `blob.put` and `blob.get` (C38), one tab at a time |
-| `files.mjs` | A friend's file to and from the relay's file store (C38): one `PUT`, one `GET` of exactly the size given, only on the build's file store, no redirect, no credentials, 15 minutes at most |
+| `files.mjs` | A friend's file to and from the relay's file store (C38): one `PUT`, one `GET` of exactly the size given, only on the build's file store, no redirect, no credentials, 15 minutes at most. X12b: the upload in a browser uses XMLHttpRequest for bytes-sent progress and abort, still only on the checked store; Node tests use fetch |
 | `backoff.mjs` | The app's reconnect waits (#245) |
 | `errors.mjs` | `RelayError`, with the relay's code |
 
