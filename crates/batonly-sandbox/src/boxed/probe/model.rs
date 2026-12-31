@@ -340,7 +340,7 @@ impl ProbeLayout {
     pub fn new(work_root: PathBuf, real_home: PathBuf, sign_in: PathBuf) -> Self {
         let work_root = resolve_box_path(&work_root).unwrap_or(work_root);
         let real_home = resolve_box_path(&real_home).unwrap_or(real_home);
-        let sign_in = resolve_parent(&sign_in);
+        let sign_in = resolve_parent(sign_in);
         let friend_a = work_root.join("friends").join("friend-a");
         let friend_b = work_root.join("friends").join("friend-b");
         let settings_a = work_root.join("settings").join("friend-a");
@@ -405,16 +405,17 @@ pub struct ProbeRequest {
 
 /// Resolves the parent of `path` and keeps the final component as written,
 /// so a symbolic link at the leaf can still be inspected and refused.
-fn resolve_parent(path: &std::path::Path) -> PathBuf {
+fn resolve_parent(path: PathBuf) -> PathBuf {
     let Some(parent) = path.parent() else {
-        return path.to_path_buf();
+        return path;
     };
-    let Some(name) = path.file_name() else {
-        return path.to_path_buf();
+    let Some(name) = path.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return path;
     };
-    match resolve_box_path(parent) {
+    let parent = parent.to_path_buf();
+    match resolve_box_path(&parent) {
         Ok(resolved) => resolved.join(name),
-        Err(_) => path.to_path_buf(),
+        Err(_) => path,
     }
 }
 
