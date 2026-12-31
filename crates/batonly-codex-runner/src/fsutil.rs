@@ -40,7 +40,9 @@ pub(crate) fn set_dir_mode(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(not(unix))]
-    let _ = path;
+    {
+        fs::metadata(path)?;
+    }
     Ok(())
 }
 
@@ -51,7 +53,9 @@ pub(crate) fn set_file_mode_private(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
-    let _ = path;
+    {
+        fs::metadata(path)?;
+    }
     Ok(())
 }
 
