@@ -80,6 +80,7 @@ export function fileLine(code, w) {
     case 'file.not_text': return w.fileNotText;
     case 'file.name': return w.fileName;
     case 'file.cancelled': return w.fileCancelled;
+    case 'relay.transfer_timeout': return w.fileTimedOut;
     case 'relay.quota_exceeded': return w.fileTooMany;
     case 'relay.not_allowed': return w.fileBrowserOut;
     default: return w.fileNotSent; // the connection, the store, or a file the core let go

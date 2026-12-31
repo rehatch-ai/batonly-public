@@ -101,6 +101,7 @@ function fileSaid(v, got, w, ownerName) {
   if (got === 'slow') return w.fileOpening;
   if (!got || got === 'opening') return '';
   if (got.code === 'relay.not_found') return w.fileGone;
+  if (got.code === 'relay.transfer_timeout') return w.fileTimedOut;
   if (got.code === 'file.decrypt' || got.code === 'file.integrity' || got.code === 'file.malformed') return w.fileDamaged;
   if (got.code) return w.fileCantOpen;
   if (got.text === null) return w.fileNotShown(got.name ?? v.file.name);

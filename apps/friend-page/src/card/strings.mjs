@@ -1,6 +1,6 @@
 // The words on a card in the friend's hand (C34). One place, so Dee's words are changed here and nowhere else.
 // Every line below is quoted from the phase plan (C23, C33, C34, C36, C41) or is Dee's (C38: the friend's file, 15 Dec),
-// except the progress, cancel and cancelled lines, which are plain working words until Dee gives final ones;
+// except the progress, cancel, cancelled and timed-out lines, which are plain working words until Dee gives final ones;
 // the older limits and refusals are kept while the page's effective limit is the relay's 16 KiB text documents (the
 // core accepts 64 MiB of any type, but the relay still caps a page's upload at 16 KiB until the relay-setting slice).
 //
@@ -70,6 +70,8 @@ export function words(ownerName, fileRules = FRIEND_FILE_RULES) {
     fileCancelUpload: 'Cancel',
     fileCancelling: 'Cancelling…',
     fileCancelled: 'Upload cancelled. Pass the card again.',
+    // X12c: the transfer's whole-time or no-progress limit ran out (relay.transfer_timeout); plain working words.
+    fileTimedOut: "Your file took too long to send. Check your internet connection, then pass the card again.",
     filePhoto: `${Agent} can't read photos yet. Choose a text file.`,
     // A PDF or a Word document by its ending: every card that takes a file has "+ Add a note" to paste into.
     filePdf: `${Agent} can't read PDFs yet. Copy the text into your note instead.`,

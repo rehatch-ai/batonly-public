@@ -26,7 +26,7 @@
 // took it (envelope.md § the outbox).
 
 import { download, upload } from '../relay/files.mjs';
-import { BACK_KEPT_MS, ENGINE_RECORD, FILE_ENVELOPES_KEPT, FILE_OPEN_MS, FILE_SEND_MS, FILE_TTL_MS, LIST_TTL_S, PAGE_OPEN_MAX_BYTES } from './settings.mjs';
+import { BACK_KEPT_MS, ENGINE_RECORD, FILE_ENVELOPES_KEPT, FILE_OPEN_MS, FILE_SEND_MS, FILE_STALL_MS, FILE_TTL_MS, LIST_TTL_S, PAGE_OPEN_MAX_BYTES } from './settings.mjs';
 import {
   COMPUTE_EXT, SOMETHING_ELSE_ID, TASK_EXT, TTL, answerBody, blobIdOf, cancelBody, cardsMessage, cardsRefusal, causeOf, changeBody,
   fileParts, isTerminal, listBody, pageTask, passBody, snapshotOf, uuidv7,
@@ -121,6 +121,8 @@ const envelopeId = (text) => {
  * @param {string} [o.fileStore]      the build's file store origin (deploy/targets.mjs): the only place files move
  * @param {typeof fetch} [o.fetch]    tests only: in place of the browser's fetch
  * @param {typeof XMLHttpRequest} [o.xhr] tests only: in place of the browser's XMLHttpRequest for upload progress
+ * @param {{fileSendMs?: number, fileOpenMs?: number, fileStallMs?: number}} [o.timing] tests only: shorten the file
+ *   transfer waits (settings.mjs defaults)
  */
 export function openOwnerChannel(o) {
   const now = o.now ?? Date.now;
@@ -148,6 +150,12 @@ export function openOwnerChannel(o) {
   /** Aborted by stop(): every transfer still running. */
   const halt = new AbortController();
   const transfer = { fileStore: o.fileStore, fetch: o.fetch, xhr: o.xhr };
+  const timing = {
+    fileSendMs: FILE_SEND_MS,
+    fileOpenMs: FILE_OPEN_MS,
+    fileStallMs: FILE_STALL_MS,
+    ...(o.timing ?? {}),
+  };
 
   const owner = () => (st.pair ? { device_id: st.pair.device_id, enc_pk: st.pair.enc_key.enc_pk } : null);
   const ownerName = () => st.pair?.name ?? o.link?.name ?? null;
@@ -502,7 +510,7 @@ export function openOwnerChannel(o) {
       return;
     }
     if (msg.type === 'cancel_upload') {
-      // X12b: stop this pass's upload; its rejection answers as `file.cancelled` and the sealed file stays chosen.
+      // X12b/X12c: stop this pass's upload; its rejection answers as `file.cancelled` and the sealed file stays chosen.
       if (typeof msg.id === 'string') uploading.get(msg.id)?.();
       return;
     }
@@ -686,10 +694,14 @@ export function openOwnerChannel(o) {
     const total = Math.max(0, Number(fileSizeOf(msg.file)) || 0);
     let last = -1;
     const progress = (loaded, whole = total) => {
-      const l = Math.max(0, Math.min(Number(loaded) || 0, Number(whole) || 0));
-      if (l === last) return;
-      last = l;
-      emit({ type: 'file_progress', replyTo, phase: 'sealing', loaded: l, total: Number(whole) || 0 });
+      const t = Number(whole);
+      const totalNow = Number.isFinite(t) && t > 0 ? t : 0;
+      const raw = Number(loaded);
+      const n = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+      const clamped = totalNow > 0 ? Math.min(totalNow, n) : 0;
+      if (clamped <= last) return;
+      last = clamped;
+      emit({ type: 'file_progress', replyTo, phase: 'sealing', loaded: clamped, total: totalNow });
     };
     progress(0);
     let out;
@@ -704,33 +716,40 @@ export function openOwnerChannel(o) {
     emit({ type: 'file_sealed', replyTo, file: out.handle });
   }
 
-  /** Upload a sealed file for the owner's computer: the placeholder its part goes in as. Within FILE_SEND_MS, or
-   *  `relay.transfer` (no connection: the relay request waits for one, so it never waits on nothing).
-   *  X12b: progress for bytes sent, and `cancel_upload` stops it with `file.cancelled`, keeping the sealed file. */
+  /** Upload a sealed file for the owner's computer: the placeholder its part goes in as. Within `timing.fileSendMs`,
+   *  or `relay.transfer_timeout` (the whole-time limit or no bytes sent for `timing.fileStallMs`), or `relay.transfer`
+   *  (no connection: the relay request waits for one, so it never waits on nothing).
+   *  X12b/X12c: progress for bytes sent (clamped and monotonic), and `cancel_upload` stops it with `file.cancelled`,
+   *  keeping the sealed file. Any uploaded blob is deleted when the upload stops, fails or times out. */
   async function sendFile(handle, passId = null) {
     const { ciphertext } = sealed.get(handle);
     const total = ciphertext.byteLength;
-    const ctl = limited(FILE_SEND_MS);
+    const ctl = limited(timing.fileSendMs);
     const cancel = () => ctl.abort(Object.assign(new Error('the upload was cancelled'), { code: 'file.cancelled' }));
     if (passId) uploading.set(passId, cancel);
     let slot = null;
     try {
       slot = await conn.blobPut({ size: total, readers: [st.pair.device_id], expiresAt: now() + FILE_TTL_MS }, { signal: ctl.signal });
-      if (!Number.isSafeInteger(slot?.expires_at) || typeof slot?.blob_id !== 'string') throw Object.assign(new Error('blob.put answer'), { code: 'relay.bad_request' });
+      if (!Number.isSafeInteger(slot?.expires_at) || typeof slot?.blob_id !== 'string' || slot.blob_id === '') {
+        throw Object.assign(new Error('blob.put answer'), { code: 'relay.bad_request' });
+      }
       if (passId) emit({ type: 'file_progress', replyTo: passId, phase: 'uploading', loaded: 0, total });
-      let lastSent = -1;
+      let lastSent = 0;
       const onProgress = passId
         ? (loaded) => {
-            const n = Math.max(0, Math.min(total, Number(loaded) || 0));
-            if (n === lastSent) return;
+            const raw = Number(loaded);
+            const n = Number.isFinite(raw) && raw > 0 ? Math.min(total, raw) : 0;
+            if (n <= lastSent) return;
             lastSent = n;
             emit({ type: 'file_progress', replyTo: passId, phase: 'uploading', loaded: n, total });
           }
         : undefined;
-      await upload(slot, ciphertext, { ...transfer, signal: ctl.signal, onProgress });
+      await upload(slot, ciphertext, {
+        ...transfer, signal: ctl.signal, onProgress, stallMs: timing.fileStallMs,
+      });
       return { handle, blobId: slot.blob_id, expiresAt: slot.expires_at };
     } catch (e) {
-      if (typeof slot?.blob_id === 'string') dropBlob(slot.blob_id);
+      if (typeof slot?.blob_id === 'string' && slot.blob_id !== '') dropBlob(slot.blob_id);
       const reason = ctl.signal.aborted ? ctl.signal.reason : null;
       throw reason ?? e;
     } finally {
@@ -739,10 +758,10 @@ export function openOwnerChannel(o) {
     }
   }
 
-  /** An abort signal that fires after `ms` with `relay.transfer`, or at stop(); `abort(reason)` stops it early. */
-  function limited(ms) {
+  /** An abort signal that fires after `ms` with `relay.transfer_timeout`, or at stop(); `abort(reason)` stops it early. */
+  function limited(ms, code = 'relay.transfer_timeout', detail = 'the file took too long') {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(Object.assign(new Error('the file took too long'), { code: 'relay.transfer' })), ms);
+    const timer = setTimeout(() => ctl.abort(Object.assign(new Error(detail), { code })), ms);
     const onHalt = () => ctl.abort(halt.signal.reason);
     if (halt.signal.aborted) onHalt();
     else halt.signal.addEventListener('abort', onHalt, { once: true });
@@ -794,12 +813,12 @@ export function openOwnerChannel(o) {
     const want = sealedLength(part);
     void (async () => {
       let bytes;
-      const ctl = limited(FILE_OPEN_MS);
+      const ctl = limited(timing.fileOpenMs);
       try {
         const got = await conn.blobGet(blobId, { signal: ctl.signal });
         // The relay's size is checked against the reference before anything is downloaded (relay.md § Blobs).
         if (want === null || got?.size !== want) throw Object.assign(new Error('size'), { code: 'file.integrity' });
-        bytes = await download(got, { ...transfer, signal: ctl.signal });
+        bytes = await download(got, { ...transfer, signal: ctl.signal, stallMs: timing.fileStallMs });
       } catch (e) {
         const reason = ctl.signal.aborted ? ctl.signal.reason : e;
         run(() => reply({ code: codeOf(reason, 'relay.transfer') }));
@@ -855,6 +874,12 @@ export function openOwnerChannel(o) {
     stop() {
       stopped = true;
       halt.abort(Object.assign(new Error('stopped'), { code: 'relay.stopped' }));
+      uploading.clear();
+      sending.clear();
+      for (const handle of sealed.keys()) {
+        try { o.core.call('file_forget', { handle }); } catch { /* already gone */ }
+      }
+      sealed.clear();
       subscribers.clear();
       try { conn?.stop(); } catch { /* already */ }
     },

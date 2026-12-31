@@ -207,10 +207,20 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
       focusKey = 'add-file';
       draw();
     },
-    // X12b: the core is reading the chosen file (0 to 100%), before it answers `fileResult`. No focus is moved.
+    // X12b/X12c: the core is reading the chosen file (0 to 100%), before it answers `fileResult`. Progress is
+    // clamped to the file size and never goes backwards; a total of zero stays at 0%. No focus is moved.
     fileProgress(p) {
       if (!p) return;
-      setFileProgress(draft, { name: String(p.name ?? ''), phase: p.phase ?? 'sealing', loaded: Number(p.loaded) || 0, total: Number(p.total) || 0 });
+      const name = String(p.name ?? '');
+      const prev = draft.fileProgress && draft.fileProgress.name === name ? draft.fileProgress : null;
+      const totalRaw = Number(p.total);
+      const prevTotal = prev && Number.isFinite(prev.total) && prev.total > 0 ? prev.total : 0;
+      const total = Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : prevTotal;
+      const loadedRaw = Number(p.loaded);
+      let loaded = Number.isFinite(loadedRaw) && loadedRaw > 0 ? loadedRaw : 0;
+      loaded = total > 0 ? Math.min(total, loaded) : 0;
+      if (prev && prev.total === total) loaded = Math.max(prev.loaded, loaded);
+      setFileProgress(draft, { name, phase: 'sealing', loaded, total });
       draw();
     },
     // The line under the Pass button changes (a card was passed): only when it changed, so focus and the caret stay.
