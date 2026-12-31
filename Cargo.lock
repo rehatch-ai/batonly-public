@@ -633,13 +633,17 @@ dependencies = [
 name = "batonly-desktop"
 version = "0.9.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "batonly-box-setup",
+ "batonly-box-signin",
  "batonly-client",
  "batonly-connector",
  "batonly-core",
  "batonly-mac-notices",
+ "batonly-network-gate",
  "batonly-relay-client",
+ "batonly-sandbox",
  "batonly-sharing-icon",
  "batonly-update",
  "batonly-winpipe",
