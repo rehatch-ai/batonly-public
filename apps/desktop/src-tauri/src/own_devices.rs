@@ -189,7 +189,7 @@ mod tests {
     fn an_unseen_sign_in_writes_an_empty_provider_list() {
         let d = tempfile::tempdir().unwrap();
         let w = write(d.path(), &[], None, 1).unwrap();
-        assert!(w.providers.is_empty());
+        assert_eq!(w.providers, s(&[]));
         assert_eq!(w.warning_version.as_deref(), Some(WARNING_VERSION));
         assert_eq!(read(d.path()), Some(w));
     }
