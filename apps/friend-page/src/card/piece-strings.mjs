@@ -55,6 +55,8 @@ export function pieceWords(name) {
     fileGone: `This file is no longer here. Ask ${who} to send it another way.`,
     fileDamaged: `This file didn't arrive whole. Ask ${who} to send it another way.`,
     fileCantOpen: `This file can't be opened here. Ask ${who} to send it another way.`,
+    // X12c: the download's whole-time or no-progress limit ran out (relay.transfer_timeout).
+    fileTimedOut: `This file took too long to open. Ask ${who} to send it another way.`,
     // Not text: no "Save" either (the page saves text only).
     fileNotShown: (fileName) => `${fileName ? fileName : 'This file'} can't be shown on this page. Ask ${who} to send it another way.`,
     // Only when opening takes longer than about a second (FILE_OPENING_MS), so the page does not flicker.

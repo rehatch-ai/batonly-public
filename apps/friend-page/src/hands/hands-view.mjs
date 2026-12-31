@@ -700,11 +700,23 @@ export function mountHands(container, {
         noAnswer = null;
       }
       if (msg.type === 'file_progress') {
-        // X12b: the core reading the chosen file, or the sealed file going up for a pass.
+        // X12b/X12c: the core reading the chosen file, or the sealed file going up for a pass. Progress is clamped
+        // to the total, never goes backwards, never returns from uploading to preparing, and is ignored once Cancel
+        // was pressed so "Cancelling…" stays on screen until the channel answers.
         if (fileAsk && msg.replyTo === fileAsk.id) {
           cardView?.fileProgress({ name: fileAsk.name, phase: msg.phase, loaded: msg.loaded, total: msg.total });
-        } else if (current?.state === SENT && upload && msg.replyTo === upload.id) {
-          upload = { ...upload, phase: msg.phase === 'uploading' ? 'uploading' : 'preparing', loaded: Number(msg.loaded) || 0, total: Number(msg.total) || 0 };
+        } else if (current?.state === SENT && upload && msg.replyTo === upload.id && !upload.cancelling) {
+          const phase = msg.phase === 'uploading' ? 'uploading' : 'preparing';
+          if (upload.phase === 'uploading' && phase !== 'uploading') return;
+          const prevTotal = Number.isFinite(upload.total) && upload.total > 0 ? upload.total : 0;
+          const totalRaw = Number(msg.total);
+          const total = Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : prevTotal;
+          const loadedRaw = Number(msg.loaded);
+          let loaded = Number.isFinite(loadedRaw) && loadedRaw > 0 ? loadedRaw : 0;
+          loaded = total > 0 ? Math.min(total, loaded) : 0;
+          if (phase === upload.phase) loaded = Math.max(upload.loaded, loaded);
+          if (phase === upload.phase && loaded === upload.loaded && total === upload.total) return;
+          upload = { ...upload, phase, loaded, total };
           drawUpload();
         }
         return;
@@ -788,11 +800,15 @@ export function mountHands(container, {
     destroy() {
       clearTimeout(noAnswerTimer);
       clearLastPieceTimer();
+      // X12c: a pass still uploading is cancelled first (the channel stops it, deletes any uploaded blob and keeps
+      // no reply for the closed table).
+      if (current?.state === SENT && upload) send({ type: 'cancel_upload', id: upload.id });
       // A file chosen and not passed: the core forgets it (the card's draft goes with the table).
       const h = cardView ? removeFile(cardView.draft) : null;
       if (h) send({ type: 'drop_file', file: h });
       upload = null;
       uploadKey = null;
+      fileAsk = null;
       stage?.destroy();
       extraGlove?.destroy();
       root.remove();
