@@ -171,7 +171,7 @@ impl FriendFileRefusal {
     #[must_use]
     pub fn detail(self) -> &'static str {
         match self {
-            Self::TooLarge => "the file is over 64 MiB",
+            Self::TooLarge => "the file is over the allowed size limit",
             Self::Name => {
                 "the file name is empty, too long, holds a control character, a path separator, or is . or .."
             }
