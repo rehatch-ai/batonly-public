@@ -122,14 +122,18 @@ send Safari's own string). A new name while the piece shows keeps the line, with
   `agreed` comes from `readAgreed(store)`.
 - It reads the stand-in's `task`, `error` and `presence` (`paused`, `ownerName`) and sends `pass_card`, `answer`,
   `ask_change` and `take_back`. C67 maps the real engine onto these.
-- The friend's file (C38, X12b): it sends `seal_file`, `drop_file`, `open_file` and `cancel_upload`, and reads
+- The friend's file (C38, X12b/X12c): it sends `seal_file`, `drop_file`, `open_file` and `cancel_upload`, and reads
   `file_sealed`, `file_refused`, `file_progress` and `file` (engine/owner-channel.mjs). The card shows the effective
   limits: 16 KiB text documents while the page keeps its 16 KiB guard (the core and relay default accept 64 MiB of any
   type, but the page caps wording and pre-check to the relay's current cap), with the file rules passed in from the
   channel gating the wording and the page's early refusal. When the page and connector wiring later allow any type,
   the picker takes any file type. The card shows preparing progress, the table shows upload progress with Cancel while the
-  pass is on its way, and a cancelled or failed upload keeps the file so passing again retries it. A pass refused for
-  its file (`relay.*`, `file.*`) is said under "+ Add a file", not on a slip.
+  pass is on its way; progress is clamped to the total, never goes backwards or back from uploading to preparing, and
+  late progress after Cancel leaves "Cancelling…" in place. A cancelled, failed, timed-out or stalled upload
+  (`file.cancelled`, `relay.transfer`, `relay.transfer_timeout`) keeps the file so passing again retries it; timeout
+  and network failures say so under "+ Add a file". Closing the table during an upload cancels it and lets the chosen
+  file go. A pass refused for its file (`relay.*`, `file.*`) is said under "+ Add a file", not on a slip; an opened
+  file that times out says so in the piece's place.
 - The list reads `presence.paused` and keeps it in `list-kept` (the paused line at the top, across a reload).
 
 ## Tests
