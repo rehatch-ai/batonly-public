@@ -368,6 +368,8 @@ pub trait Skills: Send + Sync {
     }
 }
 
+pub mod probe;
+
 #[cfg(any(test, target_os = "macos"))]
 pub mod profile;
 

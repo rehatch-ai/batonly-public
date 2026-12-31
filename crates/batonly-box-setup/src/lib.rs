@@ -13,21 +13,19 @@
 //! skills: [`SetupSkills`] lists them, changes a switch and builds the folder
 //! holding only the switched-on skills.
 //!
-//! **Interfaces (adapt on rebase).** The agent finder, the shared X0
-//! interfaces (`batonly-sandbox::boxed`), the sharing sign-in folder
-//! (`batonly-box-signin`, whose `BoxSignIn` implements the X0 `SignIn`) and
-//! the X8 skills store (`batonly-connector::box_skills`) are merged. The
-//! desktop adapters do not wire them yet. [`SignInState`] and the names of
-//! [`SignIn`] match X0's (`state`, `start`). This crate keeps the small shapes
-//! behind [`AgentFinder`], [`SetupSkills`] and [`SignIn`] so the flow compiles
-//! and its tests run on their own. No X0-owned file is edited. When the
-//! desktop wiring has the sharing folder's provider/friend/upstream and wraps
-//! the X8 skills store, adapt those implementations behind the slice-local
-//! traits; the shapes here match their names and states.
+//! **Interfaces.** The agent finder, the shared X0 interfaces
+//! (`batonly-sandbox::boxed`), the sharing sign-in folder (`batonly-box-signin`,
+//! whose `BoxSignIn` implements the X0 `SignIn`) and the skills store
+//! (`batonly-connector::box_skills`) are merged. [`SignInState`] and the names
+//! of [`SignIn`] match X0's (`state`, `start`). This crate keeps the small
+//! shapes behind [`AgentFinder`], [`SetupSkills`] and [`SignIn`] so the flow
+//! and its tests stay independent; the desktop adapters wrap the merged
+//! finder, skills store and `BoxSignIn`, keeping sign-in in the sharing folder
+//! and inside the box.
 //!
-//! **No real box.** This crate never launches an agent. A release build's
-//! desktop adapters refuse sign-in with `no_real_box` until the real box
-//! backend is wired in; test fakes exist in debug/test builds only.
+//! **No real box.** This crate never launches an agent. A build or machine
+//! without a real box refuses sign-in with `no_real_box`; test fakes exist in
+//! debug/test builds only.
 
 #[cfg(any(test, debug_assertions))]
 pub mod fake;

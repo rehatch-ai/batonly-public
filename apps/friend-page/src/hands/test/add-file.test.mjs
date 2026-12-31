@@ -36,7 +36,7 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
   assert.equal(w.fileLimits, 'A text document, up to about 5 pages.');
   assert.equal(w.fileTooLong, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
   assert.equal(y.fileTooLong, "This file is too long. Your friend's agent takes a text document of up to about 5 pages. Choose a shorter one.");
-  // Future rules advertised by a later core change the limits wording; the default stays the supported 16 KiB text line.
+  // Future rules advertised by a later core change the limits wording; the default stays the page's 16 KiB text line.
   const future = words('Sam', FUTURE_FILE_RULES_FIXTURE);
   assert.equal(future.fileLimits, 'Any file up to 8 MB.');
   assert.equal(future.fileTooLong, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
@@ -45,6 +45,7 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
   assert.equal(w.fileCancelUpload, 'Cancel');
   assert.equal(w.fileCancelling, 'Cancelling…');
   assert.equal(w.fileCancelled, 'Upload cancelled. Pass the card again.');
+  assert.equal(w.fileTimedOut, "Your file took too long to send. Check your internet connection, then pass the card again.");
   assert.equal(w.filePhoto, "Sam's agent can't read photos yet. Choose a text file.");
   assert.equal(y.filePhoto, "Your friend's agent can't read photos yet. Choose a text file.");
   assert.equal(w.filePdf, "Sam's agent can't read PDFs yet. Copy the text into your note instead.");
@@ -62,7 +63,8 @@ test('every code the channel can give has Dee\'s line; a code nobody named says 
   const want = {
     photo: w.filePhoto, pdf: w.filePdf, word: w.fileWord, 'file.too_large': w.fileTooLong,
     'file.name': w.fileName, 'file.cancelled': w.fileCancelled, 'relay.quota_exceeded': w.fileTooMany,
-    'relay.not_allowed': w.fileBrowserOut, 'relay.transfer': w.fileNotSent, 'relay.rate_limited': w.fileNotSent, 'relay.bad_url': w.fileNotSent,
+    'relay.not_allowed': w.fileBrowserOut, 'relay.transfer': w.fileNotSent, 'relay.transfer_timeout': w.fileTimedOut,
+    'relay.rate_limited': w.fileNotSent, 'relay.bad_url': w.fileNotSent,
     'file.unknown': w.fileNotSent,
   };
   for (const [code, line] of Object.entries(want)) assert.equal(fileLine(code, w), line, code);
@@ -225,6 +227,10 @@ test('the model: which version to open, and each line in the piece\'s place', ()
   assert.equal(line('relay.not_found', null), 'This file is no longer here. Ask your friend to send it another way.');
   for (const c of ['file.decrypt', 'file.integrity', 'file.malformed']) assert.equal(line(c), "This file didn't arrive whole. Ask Sam to send it another way.", c);
   for (const c of ['relay.transfer', 'file.unknown', 'relay.stopped']) assert.equal(line(c), "This file can't be opened here. Ask Sam to send it another way.", c);
+  assert.equal(line('relay.transfer_timeout'), 'This file took too long to open. Ask Sam to send it another way.');
+  const nullName = createPieceDrafts().get(t);
+  openedFile(nullName, 1, { code: 'relay.transfer_timeout' });
+  assert.equal(pieceView(t, nullName, { ownerName: null }).fileLine, 'This file took too long to open. Ask your friend to send it another way.');
   openedFile(d, 1, { name: 'chart.png', mediaType: 'image/png', text: null });
   const notText = pieceView(t, d, { ownerName: 'Sam' });
   assert.equal(notText.fileLine, "chart.png can't be shown on this page. Ask Sam to send it another way.");
@@ -428,14 +434,14 @@ test('attachments are never executed or read by the page: any type, its name and
 });
 
 
-test('with the core advertising 64 MiB, the page still shows and pre-checks the effective 16 KiB text-document limit', () => {
+test('with the core advertising 64 MiB, the page still shows and pre-checks its 16 KiB text-document guard', () => {
   const core = { call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) };
   const rules = fileRulesFromCore(core);
   assert.equal(rules.maxBytes, 16 * 1024);
   assert.equal(rules.anyType, false);
   const s = setup({ fileRules: rules });
   assert.equal(s.q('.file-limits').textContent, 'A text document, up to about 5 pages.');
-  // 63.9 MiB under the core's cap is still over the effective relay limit: refused by the page with the honest line.
+  // 63.9 MiB under the core's cap is still over the page's 16 KiB guard: refused by the page with the honest line.
   let read = false;
   const big = { name: 'long.txt', type: 'text/plain', size: 1024 * 1024, arrayBuffer() { read = true; return new ArrayBuffer(0); } };
   s.choose(big);
@@ -455,4 +461,140 @@ test('with the core advertising 64 MiB, the page still shows and pre-checks the 
   photo.choose({ name: 'photo.png', type: 'image/png', size: 3 });
   assert.deepEqual(photo.sent, []);
   assert.equal(photo.q('.file-said').textContent, "Sam's agent can't read photos yet. Choose a text file.");
+});
+
+
+// ---------------------------------------------------------------- X12c: timeouts, stalls, progress edges, cleanup
+
+test('a pass whose file times out says so under the button, keeps the file, and passing again retries the same handle', () => {
+  const s = setup();
+  s.choose({ name: 'notes.md', type: 'text/markdown' });
+  s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h1' });
+  s.q('.pass').click();
+  const first = s.sent.at(-1);
+  s.h.receive({ type: 'file_progress', replyTo: first.id, phase: 'uploading', loaded: 14, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 25%');
+  s.h.receive({ type: 'error', replyTo: first.id, code: 'relay.transfer_timeout' });
+  assert.equal(s.q('.hands-upload-text'), null, 'progress goes');
+  assert.equal(s.q('.file-name').textContent, 'notes.md', 'the file stays on the card');
+  assert.equal(s.q('.file-said').textContent, "Your file took too long to send. Check your internet connection, then pass the card again.");
+  assert.equal(s.q('.hands-slip-text'), null, 'no slip: the line is under + Add a file');
+  assert.equal(s.h.task(), null);
+  assert.equal(s.sent.filter((m) => m.type === 'seal_file').length, 1);
+  // Retry passes the same handle; the channel answers with the task and progress and file go.
+  s.q('.pass').click();
+  const second = s.sent.at(-1);
+  assert.equal(second.type, 'pass_card');
+  assert.equal(second.file, 'h1');
+  assert.notEqual(second.id, first.id);
+  s.h.receive({ type: 'file_progress', replyTo: second.id, phase: 'uploading', loaded: 56, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 100%');
+  s.h.receive({ type: 'task', task: { id: second.id, cardId: CARD.id, hand: 'agent', state: 'working', versions: [] } });
+  assert.equal(s.q('.hands-upload-text'), null);
+  assert.equal(s.q('.file-chosen'), null);
+});
+
+test('preparing and uploading progress are clamped, stay monotonic, ignore stale phases and keep Cancelling', () => {
+  const s = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
+  s.choose({ name: 'big.pdf', type: 'application/pdf', size: 200 });
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: -10, total: 200 });
+  assert.equal(s.q('.file-progress-text').textContent, 'Preparing… 0%');
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: 50, total: 200 });
+  assert.equal(s.q('.file-progress-bar').getAttribute('value'), '25');
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: 20, total: 200 });
+  assert.equal(s.q('.file-progress-bar').getAttribute('value'), '25', 'sealing progress never goes backwards');
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: 999, total: 200 });
+  assert.equal(s.q('.file-progress-text').textContent, 'Preparing… 100%', 'clamped to the total');
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: NaN, total: 0 });
+  assert.equal(s.q('.file-progress-bar').getAttribute('value'), '100', 'an unusable progress event leaves it where it was');
+  s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h-big' });
+  assert.equal(s.q('.file-progress'), null);
+
+  s.q('.pass').click();
+  const pass = s.sent.at(-1);
+  assert.equal(s.q('.hands-upload-text').textContent, 'Preparing… 0%');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: -5, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 0%');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 28, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 50%');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'preparing', loaded: 50, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 50%', 'a stale preparing event does not go back');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 10, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 50%', 'upload progress never goes backwards');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: NaN, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 50%');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 999, total: 56 });
+  assert.equal(s.q('.hands-upload-bar').getAttribute('value'), '100');
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 100%');
+  // Cancel: the state stays "Cancelling…" and disabled, and late progress changes nothing.
+  s.q('.hands-cancel-upload').click();
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 100%', 'the bar keeps its place while cancelling');
+  assert.equal(s.q('.hands-cancel-upload').textContent, 'Cancelling…');
+  assert.equal(s.q('.hands-cancel-upload').disabled, true);
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 20, total: 56 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 100%');
+  assert.equal(s.q('.hands-cancel-upload').textContent, 'Cancelling…');
+  s.h.receive({ type: 'error', replyTo: pass.id, code: 'file.cancelled' });
+  assert.equal(s.q('.hands-upload-text'), null);
+  assert.equal(s.q('.file-name').textContent, 'big.pdf');
+  assert.equal(s.q('.file-said').textContent, 'Upload cancelled. Pass the card again.');
+});
+
+test('a zero-byte or zero-total transfer shows 0% and cancel still works before uploading bytes', () => {
+  const s = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
+  s.choose({ name: 'empty.bin', type: '', size: 0 });
+  s.h.receive({ type: 'file_progress', replyTo: 't1', phase: 'sealing', loaded: 0, total: 0 });
+  assert.equal(s.q('.file-progress-text').textContent, 'Preparing… 0%');
+  assert.equal(s.q('.file-progress-bar').getAttribute('value'), '0');
+  s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h-empty' });
+  s.q('.pass').click();
+  const pass = s.sent.at(-1);
+  assert.equal(s.q('.hands-upload-text').textContent, 'Preparing… 0%');
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 0, total: 0 });
+  assert.equal(s.q('.hands-upload-text').textContent, 'Uploading… 0%');
+  s.q('.hands-cancel-upload').click();
+  assert.deepEqual(s.sent.at(-1), { type: 'cancel_upload', id: pass.id });
+  assert.equal(s.q('.hands-cancel-upload').textContent, 'Cancelling…');
+  s.h.receive({ type: 'error', replyTo: pass.id, code: 'file.cancelled' });
+  assert.equal(s.q('.hands-upload-text'), null);
+  assert.equal(s.q('.file-said').textContent, 'Upload cancelled. Pass the card again.');
+});
+
+test('closing the table while a pass uploads cancels the upload and lets the chosen file go', () => {
+  const s = setup();
+  s.choose({ name: 'notes.md', type: 'text/markdown' });
+  s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h1' });
+  s.q('.pass').click();
+  const pass = s.sent.at(-1);
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 14, total: 56 });
+  const before = s.sent.length;
+  s.h.destroy();
+  assert.deepEqual(s.sent.slice(before), [
+    { type: 'cancel_upload', id: pass.id },
+    { type: 'drop_file', file: 'h1' },
+  ]);
+  // A late error or progress after close changes nothing and sends nothing more.
+  s.h.receive({ type: 'file_progress', replyTo: pass.id, phase: 'uploading', loaded: 28, total: 56 });
+  s.h.receive({ type: 'error', replyTo: pass.id, code: 'file.cancelled' });
+  assert.equal(s.sent.length, before + 2);
+});
+
+test('a file the page core no longer holds is taken off the card; a timed-out file stays; a piece open timeout has its line', () => {
+  const s = setup();
+  s.choose({ name: 'notes.md', type: 'text/markdown' });
+  s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h1' });
+  s.q('.pass').click();
+  s.h.receive({ type: 'error', replyTo: s.sent.at(-1).id, code: 'file.unknown' });
+  assert.equal(s.q('.file-chosen'), null, 'the handle is gone from the channel');
+  assert.ok(s.q('.add-file'), 'the button is back');
+  assert.equal(s.q('.file-said').textContent, "Your file couldn't be sent. Check your internet connection, then pass the card again.");
+
+  const { container } = createFakeDocument();
+  const h = mountHands(container, {
+    card: CARD, task: fileTask({ name: 'summary.md', mediaType: 'text/markdown', refused: null }), ownerName: 'Sam', store: null,
+    send: () => {}, newId: () => 'x', matchMedia: () => ({ matches: true }),
+  });
+  h.receive({ type: 'file', replyTo: 'p1', version: 1, code: 'relay.transfer_timeout' });
+  assert.equal(container.querySelector('.file-line').textContent, 'This file took too long to open. Ask Sam to send it another way.');
+  assert.equal(container.querySelector('.save'), null);
 });
