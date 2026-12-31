@@ -22,6 +22,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "background_settings",
     "box_setup_accept",
     "box_setup_continue",
+    "box_setup_record",
     "box_setup_sign_in",
     "box_setup_skill",
     "box_setup_state",

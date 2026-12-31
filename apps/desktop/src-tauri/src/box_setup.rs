@@ -82,7 +82,6 @@ impl AgentPrograms {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(any(all(test, unix), target_os = "macos"))]
     #[allow(dead_code)]
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
         self.found
@@ -207,6 +206,15 @@ impl AgentFinder for DesktopAgentFinder {
 
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
         self.found_agents()
+    }
+
+    // The selected program path is exposed to `SetupOnce` through the shared
+    // `AgentFinder::program` interface (added with the box setup record's
+    // `program` field). Kept as an inherent helper so this crate still builds
+    // against the earlier interface until that change lands.
+    #[allow(dead_code)]
+    fn selected_program(&self, kind: AgentKind) -> Option<PathBuf> {
+        self.programs.program(kind)
     }
 }
 
@@ -546,9 +554,71 @@ impl SignIn for DesktopSignIn {
     }
 }
 
+/// The saved completion summary, read without running the finder, skills or
+/// sign-in again. `complete` is true only for a valid completed record for
+/// Claude Code or Codex.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoxSetupRecord {
+    /// Whether setup is complete.
+    pub complete: bool,
+    /// The agent setup finished for (`claude-code` or `codex`), when complete.
+    pub agent: Option<&'static str>,
+    /// The agent's version at completion, when recorded.
+    pub version: Option<String>,
+}
+
+/// The completion record at `state_dir/box-setup.json`, read only. A missing,
+/// unreadable, oversized or invalid record reads as not complete.
+#[must_use]
+pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
+    let none = BoxSetupRecord {
+        complete: false,
+        agent: None,
+        version: None,
+    };
+    let path = state_dir.join(batonly_box_setup::SETUP_RECORD_FILE);
+    let Ok(meta) = fs::metadata(&path) else {
+        return none;
+    };
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return none;
+    }
+    let Ok(text) = fs::read_to_string(&path) else {
+        return none;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return none;
+    };
+    if value.get("completed").and_then(serde_json::Value::as_bool) != Some(true) {
+        return none;
+    }
+    if value.get("version").and_then(serde_json::Value::as_u64)
+        != Some(u64::from(batonly_box_setup::SETUP_RECORD_VERSION))
+    {
+        return none;
+    }
+    let agent = match value.get("agent").and_then(serde_json::Value::as_str) {
+        Some("claude-code") => "claude-code",
+        Some("codex") => "codex",
+        _ => return none,
+    };
+    let version = value
+        .get("agent_version")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .map(str::to_owned);
+    BoxSetupRecord {
+        complete: true,
+        agent: Some(agent),
+        version,
+    }
+}
+
 /// The app's setup flow, managed in Tauri's state.
 pub struct BoxSetupState {
     setup: Arc<SetupOnce>,
+    data_dir: PathBuf,
 }
 
 impl BoxSetupState {
@@ -565,7 +635,14 @@ impl BoxSetupState {
                 Arc::new(DesktopSkills::new(&data_dir)),
                 Arc::new(DesktopSignIn::new(&data_dir, real_home(), programs)),
             )),
+            data_dir,
         }
+    }
+
+    /// The saved completion summary (read only; no finder, skills or sign-in).
+    #[must_use]
+    pub fn record(&self) -> BoxSetupRecord {
+        record_at(&self.data_dir)
     }
 }
 
@@ -588,6 +665,13 @@ fn coded(error: &SetupError) -> IpcError {
 #[tauri::command]
 pub async fn box_setup_state(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
     off_main(&state, SetupOnce::view).await
+}
+
+/// The saved completion summary only (no finder, skills or sign-in calls):
+/// lets "My agent" know setup is complete without the OpenClaw/Hermes check.
+#[tauri::command]
+pub fn box_setup_record(state: State<'_, BoxSetupState>) -> BoxSetupRecord {
+    state.record()
 }
 
 /// Tick or clear the one box accepting the approved sharing-step words.
@@ -666,6 +750,44 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(record_at(&root).complete, false);
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &format!(
+                "{{\"version\":{},\"completed\":false,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\"}}",
+                batonly_box_setup::SETUP_RECORD_VERSION
+            ),
+        );
+        assert_eq!(record_at(&root).complete, false);
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &format!(
+                "{{\"version\":{},\"completed\":true,\"agent\":\"codex\",\"agent_version\":\"0.180.0\"}}",
+                batonly_box_setup::SETUP_RECORD_VERSION
+            ),
+        );
+        assert_eq!(
+            record_at(&root),
+            BoxSetupRecord {
+                complete: true,
+                agent: Some("codex"),
+                version: Some("0.180.0".to_owned()),
+            }
+        );
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &format!(
+                "{{\"version\":{},\"completed\":true,\"agent\":\"other\"}}",
+                batonly_box_setup::SETUP_RECORD_VERSION
+            ),
+        );
+        assert_eq!(record_at(&root).complete, false);
     }
 
     #[test]
