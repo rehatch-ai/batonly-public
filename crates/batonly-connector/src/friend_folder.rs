@@ -478,8 +478,9 @@ impl FriendFolder {
         }
         // The canonical check and the read below are separate operations; a
         // concurrent swap of `results_dir` is bounded by the box being the
-        // primary boundary and every file still being opened without
-        // following a link and re-checked.
+        // primary boundary. Each file is re-checked after opening, and on
+        // Unix it is opened with O_NOFOLLOW; other platforms check with lstat
+        // before a normal open.
         let canonical = fs::canonicalize(results_dir).map_err(|e| io_at(results_dir, e))?;
         if canonical != results_dir || !canonical.starts_with(&self.root) {
             return Err(FriendFolderError::UnsafePath(
@@ -762,8 +763,9 @@ fn verify_private_file(path: &Path) -> Result<(), FriendFolderError> {
     Ok(())
 }
 
-/// Read a regular file inside the friend folder without following a link,
-/// capped at `max_bytes`, refusing a hard-linked file on Unix.
+/// Read a regular file inside the friend folder, refusing a link before
+/// opening and re-checking the opened file, capped at `max_bytes`; Unix also
+/// opens with `O_NOFOLLOW` and refuses a hard-linked file.
 fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FriendFolderError> {
     let metadata = fs::symlink_metadata(path).map_err(|e| io_at(path, e))?;
     if metadata.file_type().is_symlink() {

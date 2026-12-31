@@ -11,7 +11,8 @@
 //! the X0 `SignIn`; the setup flow still needs its provider, friend folder
 //! and box upstream wired here, so the adapter below keeps the seam and
 //! refuses with `no_real_box`. The skills store (X8) is merged but not wired
-//! into this desktop adapter yet; its adapter refuses with `skills_failed`. They never
+//! into this desktop adapter yet; its adapter refuses with `skills_failed`.
+//! They never
 //! launch an agent outside a box and, in particular, a release build with no
 //! real box refuses sign-in with `no_real_box`. No X0-owned file is edited;
 //! replace the two adapter bodies when those pieces are wired and delete this
@@ -93,7 +94,7 @@ pub struct DesktopSkills;
 impl SetupSkills for DesktopSkills {
     fn list(&self, _agent: AgentKind) -> Result<Vec<SkillRow>, SkillsError> {
         Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
+            "the skills store is not wired yet".into(),
         ))
     }
 
@@ -104,13 +105,13 @@ impl SetupSkills for DesktopSkills {
         _on: bool,
     ) -> Result<(), SkillsError> {
         Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
+            "the skills store is not wired yet".into(),
         ))
     }
 
     fn switched_on_folder(&self, _agent: AgentKind) -> Result<std::path::PathBuf, SkillsError> {
         Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
+            "the skills store is not wired yet".into(),
         ))
     }
 }

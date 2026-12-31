@@ -20,9 +20,10 @@
 //! this runner needs. [`x0`] holds clearly marked slice-local stand-ins for
 //! the five X0 interfaces (box launcher, network gate, sign-in, task run
 //! request/result shapes, skills) and [`fake`] holds fakes that compile only
-//! in test builds. The real build uses [`x0::MissingBoxLauncher`], which
-//! refuses to start until a real box launcher is wired in: no agent runs
-//! outside a box and there is no fake in a release build.
+//! for tests or with the explicit `test-util` feature enabled. The real build
+//! uses [`x0::MissingBoxLauncher`], which refuses to start until a real box
+//! launcher is wired in: no agent runs outside a box, and a release build
+//! without that feature has no fake.
 //!
 //! # Token expiry helper
 //!

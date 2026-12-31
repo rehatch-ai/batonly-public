@@ -19,8 +19,9 @@
 //! When the shared interfaces gain command wrapping, context paths and a
 //! gate lease, swap these names for adapters over `batonly_sandbox::boxed`.
 //! The runner only uses the traits below; the fakes in [`crate::fake`] exist
-//! in test builds only. A real build has [`MissingBoxLauncher`], which always
-//! refuses to start: there is no fallback that runs an agent outside a box.
+//! only for tests or with the explicit `test-util` feature enabled. A real
+//! build has [`MissingBoxLauncher`], which always refuses to start: there is
+//! no fallback that runs an agent outside a box.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
