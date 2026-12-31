@@ -586,6 +586,11 @@ mod tests {
         let bin = home.join("bin/claude");
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         fs::create_dir_all(app.join("sharing/claude-code/owner")).unwrap();
         fs::create_dir_all(app.join("switched-on/claude-code")).unwrap();
         fs::write(
