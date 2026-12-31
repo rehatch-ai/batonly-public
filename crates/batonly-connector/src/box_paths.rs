@@ -575,16 +575,13 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let meta = match fs::symlink_metadata(path) {
-                Ok(m) => m,
-                Err(_) => return,
+            let Ok(meta) = fs::symlink_metadata(path) else {
+                return;
             };
             if meta.file_type().is_symlink() {
                 return;
             }
-            let mode = if meta.is_dir() {
-                0o755
-            } else if meta.permissions().mode() & 0o111 != 0 {
+            let mode = if meta.is_dir() || meta.permissions().mode() & 0o111 != 0 {
                 0o755
             } else {
                 0o600
