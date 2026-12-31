@@ -237,6 +237,10 @@
     {:else if now.at === "off"}
       <!-- C52: the one switch: "Sharing is off. …" and "Turn sharing on" (today's "Turn sharing on" screen). -->
       <div data-testid="my-agent-off"><SharingSwitch onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} /></div>
+    {:else if now.at === "unsupported"}
+      <h2 data-testid="my-agent-title">{now.title}</h2>
+      <p data-testid="my-agent-text">{now.text}</p>
+      <button class="primary" onclick={() => void look()} data-testid="my-agent-check">{CHECK_AGAIN}</button>
     {:else if now.at === "not_set_up"}
       <h2 data-testid="my-agent-title">{notSetUpTitle(now.runtime)}</h2>
       <p data-testid="my-agent-text">{notSetUpText(now.runtime)}</p>

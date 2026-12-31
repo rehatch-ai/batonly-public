@@ -371,7 +371,7 @@ describe("the lines under Copy invite link", () => {
     document.body.innerHTML = "";
     await open(fake(base({ runtime: "openclaw", toolProfileRemoved: true, subscriptions: ["openai_codex"] })));
     expect(text("offer-last-line")).toBe(
-      "Friends get only what is switched on. Friends' tasks will use your personal ChatGPT subscription.",
+      "Friends get only what is switched on. A personal subscription is meant for your own use. Sharing on one is your choice.",
     );
     expect(text("offer-changes")).toBe(OPENCLAW_SHARING_CHANGES_WITH_TOOLS);
   });

@@ -8,6 +8,8 @@ const root = document.getElementById("app");
 const CARDS = {
   filled: { id: "trip-plan", title: "Plan a trip", pieceTitle: "Your trip plan", sentence: [{ text: "Plan a " }, { gap: "length", options: ["3-day", "week-long"], value: "3-day" }, { text: " trip." }] },
   empty: { id: "trip-plan", title: "Plan a trip", pieceTitle: "Your trip plan", sentence: [{ text: "Plan a " }, { gap: "length", options: ["3-day", "week-long"], value: "" }, { text: " trip." }] },
+  // One long sentence, no notes: its front is taller than its face at every screen size.
+  tall: { id: "trip-plan", title: "Plan a trip", pieceTitle: "Your trip plan", sentence: [{ text: "Plan a long trip with a stop in every town along the coast, then come back by train and write down what to pack for each day and who to call when the plan changes and how to get home." }, { gap: "length", options: ["3-day", "week-long"], value: "3-day" }, { text: "." }] },
 };
 let hands = null;
 window.sent = [];

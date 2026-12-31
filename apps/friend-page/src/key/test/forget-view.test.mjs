@@ -11,7 +11,7 @@ function setUp({ ownerName = 'Sam', onForget = async () => {} } = {}) {
   doc.body.append(page);
   const list = doc.createElement('ul');
   const line = doc.createElement('p');
-  line.append(doc.createTextNode(`Nothing to install. ${ownerName ?? 'Your friend'} can see what you send. `));
+  line.append(doc.createTextNode(`${ownerName ?? 'Your friend'} can see what you send. `));
   const terms = doc.createElement('a');
   terms.textContent = 'Terms';
   line.append(terms);

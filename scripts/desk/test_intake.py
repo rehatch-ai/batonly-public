@@ -142,6 +142,29 @@ class IntakeTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "own-account")
                 self.assertEqual(result["proposed"], {"comments": [], "labels": []})
 
+    def test_the_builder_app_login_is_an_own_account_beside_the_old_ones(self) -> None:
+        for author in ("batonly-builder[bot]", "batonly-bot"):
+            with self.subTest(author=author):
+                issue = self.plan(issue_event(user={"login": author}))
+                idea = self.plan(idea_event(user={"login": author}))
+                self.assertEqual(issue["reason"], "own-account")
+                self.assertEqual(idea["reason"], "own-account")
+        for author in ("batonly-builder", "batonly-builder[BOT]", "BatOnly-Builder[bot]",
+                       "BATONLY-BUILDER[BOT]", " batonly-builder[bot]"):
+            with self.subTest(lookalike=author):
+                issue = self.plan(issue_event(user={"login": author}))
+                idea = self.plan(idea_event(user={"login": author}))
+                self.assertNotEqual(issue.get("reason"), "own-account")
+                self.assertNotEqual(idea.get("reason"), "own-account")
+        result = self.plan(idea_event(), [marker_comment(author="batonly-builder[bot]", item=9)])
+        self.assertEqual(result["comment_status"], "same-marker")
+        self.assertEqual(result["proposed"]["comments"], [])
+        for author in ("batonly-builder", "batonly-builder[BOT]", "BatOnly-Builder[bot]"):
+            with self.subTest(marker_lookalike=author):
+                result = self.plan(idea_event(), [marker_comment(author=author, item=9)])
+                self.assertNotEqual(result["comment_status"], "same-marker")
+                self.assertEqual(result["comment_status"], "proposed")
+
     def test_blank_fixed_form_requests_only_fixed_missing_names(self) -> None:
         empty = {label: "" for label in intake.ISSUE_FIELDS.values()}
         result = self.plan(issue_event(bug_body(**empty)))

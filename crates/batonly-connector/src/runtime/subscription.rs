@@ -84,7 +84,8 @@ use zeroize::Zeroize;
 pub const SUBSCRIPTION_LOGIN_WARNING: &str = "subscription_login_warning";
 
 /// What `connector doctor` says to do about it.
-pub const SUBSCRIPTION_LOGIN_FIX: &str = "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription";
+pub const SUBSCRIPTION_LOGIN_FIX: &str =
+    "use an API key for that model, or choose to share with your subscription";
 
 /// A personal-subscription login the shared agent's turns can use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -183,7 +184,7 @@ impl SubscriptionLogin {
     #[must_use]
     pub fn message(&self) -> String {
         format!(
-            "the shared agent's model ({}) can use {} ({}), so \"sharer pays\" and starter tasks may run on your personal subscription, whose terms may not allow serving other people; they are still allowed",
+            "the shared agent's model ({}) can use {} ({}), so \"sharer pays\" and starter tasks may run on your personal subscription, which is meant for your own use; sharing on it is your choice; they are still allowed",
             self.runtime_provider,
             self.provider.label(),
             self.evidence
@@ -277,10 +278,10 @@ pub fn log_lines(d: &Detection) -> Vec<String> {
         .collect()
 }
 
-/// Dee's words (C44, Sam's choice B), printed once when a share starts on a
-/// personal-subscription login: the first two sentences of the guide's
-/// paragraph on starting to share.
-pub const SHARE_ON_SUBSCRIPTION: &str = "If your agent is signed in with your own Claude or ChatGPT subscription, your friends' cards will use that account. Anthropic's and OpenAI's rules don't allow other people to use your account, and you could lose it.";
+/// Dee's words (C44, Sam's choice B; updated 31 Dec 2026), printed once when a
+/// share starts on a personal-subscription login: the command line's line.
+pub const SHARE_ON_SUBSCRIPTION: &str =
+    "A personal subscription is meant for your own use. Sharing on one is your choice.";
 
 /// [`SHARE_ON_SUBSCRIPTION`] when the start's check found a login, else
 /// `None` (nothing found, or only "not checked" reasons).

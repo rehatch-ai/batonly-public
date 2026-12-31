@@ -11,7 +11,7 @@ test('the page draws the list and the table in its frame, with main\'s margins',
   const app = read('../../App.svelte');
   assert.match(app, /<div class="page-frame" bind:this=\{host\}><\/div>/);
   const css = read('../../app.css');
-  assert.match(css, /main,\s*\.page-frame \{\s*max-width: 32rem;\s*margin: 0 auto;\s*padding: 2rem 1rem;/);
+  assert.match(css, /main,\s*\.page-frame \{\s*max-width: 32rem;\s*margin: 0 auto;\s*padding: 1rem 1rem 2rem;/);
   // the table's own top margin, in the page's frame and in the tests' main, however deep the table sits
   assert.match(read('../hands.css'), /^:is\(main, \.page-frame\):has\(\.hands\) \{ padding-top: \.5rem; \}/m);
 });

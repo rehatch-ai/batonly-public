@@ -25,7 +25,7 @@ fn a_login_found_gives_dee_s_two_sentences_once() {
     assert_eq!(share_note(&d), Some(SHARE_ON_SUBSCRIPTION));
     assert_eq!(
         SHARE_ON_SUBSCRIPTION,
-        "If your agent is signed in with your own Claude or ChatGPT subscription, your friends' cards will use that account. Anthropic's and OpenAI's rules don't allow other people to use your account, and you could lose it."
+        "A personal subscription is meant for your own use. Sharing on one is your choice."
     );
     assert_eq!(SHARE_ON_SUBSCRIPTION.lines().count(), 1);
 }

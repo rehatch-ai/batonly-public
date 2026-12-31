@@ -83,6 +83,7 @@ export function mountPiece(container, task, { drafts = createPieceDrafts(), owne
       line.textContent = v.versionLine;
     }
     root.append(line);
+    if (v.pieceTitle) root.append(text('h3', 'piece-title', v.pieceTitle));
 
     // 2. The piece: first and largest. All of it, wrapped; no height limit, nothing cut off.
     // #882: each part is the agent's markdown (allow-listed elements and text nodes only) or plain text.
@@ -108,22 +109,23 @@ export function mountPiece(container, task, { drafts = createPieceDrafts(), owne
 
     // 4. "Save" and "Ask for a change" sit under the piece, never above it.
     const buttons = el('div', { class: 'back-buttons' });
-    let saveFailed = null;
+    let saveNote = null;
     if (v.file) {
       const save = el('button', { type: 'button', class: 'save' });
       save.textContent = v.saveLabel;
-      saveFailed = el('p', { class: 'save-failed', role: 'status' });
+      const say = (cls, text) => {
+        if (saveNote) saveNote.remove();
+        saveNote = el('p', { class: cls, role: 'status' }, text);
+        root.append(saveNote);
+      };
       save.addEventListener('click', () => {
-        saveFailed.remove();
-        saveFailed.textContent = '';
-        if (!onSave) { saveToDevice(doc, v.file); return; }
-        const failed = (e) => {
-          saveFailed.textContent = e?.code === 'dialog_open' ? v.saveDialogOpen : v.saveFailed;
-          root.append(saveFailed);
-        };
+        if (saveNote) { saveNote.remove(); saveNote = null; }
+        if (!onSave) { saveToDevice(doc, v.file); say('save-done', v.saveDone); return; }
+        const failed = (e) => say('save-failed', e?.code === 'dialog_open' ? v.saveDialogOpen : v.saveFailed);
         try {
           const done = onSave(v.file);
-          if (done && typeof done.catch === 'function') done.catch(failed);
+          if (done && typeof done.then === 'function') done.then((ok) => { if (ok !== false) say('save-done', v.saveDone); }, failed);
+          else say('save-done', v.saveDone);
         } catch (e) {
           failed(e);
         }

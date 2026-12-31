@@ -251,6 +251,7 @@ export function screen(state, clock = {}) {
     // still here.", above the list until the page is left (it is not kept).
     badLinkLine: state.badLink ? badLinkLine() : '',
     question: nothing ? '' : mine.length ? w.questionMore : w.question,
+    taskLine: nothing ? '' : w.taskLine,
     nothingLine: nothing ? `${w.offersNothing} ${w.askNewLink}` : '',
     rows,
     bottomLine: w.bottomLine,

@@ -304,6 +304,8 @@
   let notSaved = $state(false);
 
   let lines = $state<CheckLine[] | null>(null);
+  // Whether the check's answer says the app sees the shared agent's model uses an API key.
+  let apiKeySeen = $state(false);
   // While the check runs nothing is being turned on: it is said as a check, and Cancel works (G28c-N2).
   let checking = $state(false);
   let closed = false;
@@ -325,14 +327,18 @@
     missingKey = false;
     notSaved = false;
     lines = null;
+    apiKeySeen = false;
     checkFailure = null;
     let stillRunning = false;
     let checkTimedOut = false;
     let failedCode: string | null = null;
     try {
-      lines = await shareSetupApi.check();
+      const result = await shareSetupApi.check();
+      lines = result.lines;
+      apiKeySeen = result.apiKeySeen;
     } catch (e) {
       lines = null;
+      apiKeySeen = false;
       // A check already under way (the window may have stopped waiting for it) is not "no lines": ask again later (G28d-S1).
       const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
       stillRunning = code === "share_check_busy";
@@ -407,8 +413,9 @@
   async function ownThenOn() {
     busy = true;
     notSaved = false;
-    // Sam's choice B (as on the first turn-on): a subscription sign-in not yet answered shows the warning first.
-    if (needsConfirmation(lines, await ownDevicesApi.read())) {
+    // At turn sharing on again: the box shows unless the app sees the agent uses an API key,
+    // including a recorded or unseen sign-in; once ticked it is not asked again unless a new sign-in appears.
+    if (needsConfirmation(lines, await ownDevicesApi.read(), apiKeySeen)) {
       providers = subscriptionProviders(lines);
       step = "own";
       busy = false;

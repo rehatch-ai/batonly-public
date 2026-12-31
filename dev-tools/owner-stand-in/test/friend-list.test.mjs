@@ -40,7 +40,8 @@ test('the link opens the list: the stand-in\'s cards, "Something else", the bott
   assert.equal(one(t.root, 'agent-name').textContent, "Sam's agent");
   assert.equal(one(t.root, 'list-question').textContent, 'What can it do for you?');
   assert.deepEqual(rows(t.root), ['Plan a trip', 'Summarise a document', 'Draft a reply', 'Trip planner', 'Something else']);
-  assert.equal(one(t.root, 'bottom-line-text').textContent, 'Nothing to install. Sam can see what you send.');
+  assert.equal(one(t.root, 'task-line').textContent, "Pick one. Sam's agent does it on Sam's computer, and the result comes back here. Sam and the AI company the agent uses can see what you send.");
+  assert.equal(one(t.root, 'bottom-line-text').textContent, '');
   assert.equal(one(t.root, 'agent-dot').getAttribute('data-state'), 'on');
   t.c.setSomethingElse(false);
   assert.deepEqual(rows(t.root), ['Plan a trip', 'Summarise a document', 'Draft a reply', 'Trip planner']);
@@ -74,7 +75,8 @@ test('the agent goes off while the list shows: the list stays, the line at the t
 test('no owner name: "your friend" in every line, also when the link had one', async () => {
   const t = await open({ ownerName: null });
   assert.equal(one(t.root, 'agent-name').textContent, "Your friend's agent");
-  assert.equal(one(t.root, 'bottom-line-text').textContent, 'Nothing to install. Your friend can see what you send.');
+  assert.equal(one(t.root, 'task-line').textContent, "Pick one. Your friend's agent does it on your friend's computer, and the result comes back here. Your friend and the AI company the agent uses can see what you send.");
+  assert.equal(one(t.root, 'bottom-line-text').textContent, '');
   t.c.setComputerOn(false);
   assert.equal(one(t.root, 'off-line').textContent, "Your friend's agent is off right now.");
   t.h.stop();

@@ -1165,6 +1165,9 @@ jobs:
       # measured 19.9m / 27.5m split into about 24m each without testing any
       # target twice. scripts/ci/test_windows_shards.py checks the union.
       - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test fault4a_agent_runtime --test skill_switch_friends --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+        env:
+          # Same wait backstop as the Linux shards (items 1634, 2086).
+          BATONLY_E2E_WAIT_SECS: '300'
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - run: cargo test --locked -p batonly-client --lib
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
@@ -1172,6 +1175,7 @@ jobs:
         if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.packages != ''
         shell: pwsh
         env:
+          BATONLY_E2E_WAIT_SECS: '300'
           BATONLY_TEST_PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
           $cargoArgs = @('test', '--locked')
@@ -1349,6 +1353,9 @@ jobs:
       # in run 52313613194) plus every target except the connector's part 1
       # targets and batonly-client's library target, balancing the run.
       - run: cargo test --locked -p batonly-connector --test daemon_e2e
+        env:
+          # Same wait backstop as the Linux shards (items 1634, 2086).
+          BATONLY_E2E_WAIT_SECS: '300'
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - run: cargo test --locked --workspace --exclude batonly-connector --exclude batonly-client
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
@@ -2030,7 +2037,7 @@ jobs:
   # whenever the desktop UI job does. C30 adds the core's wasm build and its
   # browser tests to this job. The three terms pages (C75: /terms,
   # /beta-terms, /privacy) are built from their draft here and checked in the
-  # three browsers. The batonly.ai redirects in the three browsers (C42).
+  # three browsers. The batonly.ai/pair redirect in the three browsers (C42).
   # Nothing here deploys: that is friend-page-deploy.yml (the test address)
   # and friend-page-release.yml (the real one), both started by hand.
   friend-page:
@@ -2136,8 +2143,8 @@ jobs:
       - run: pnpm test:terms
         env:
           TMPDIR: ${{ runner.temp }}
-      # The batonly.ai redirects (C42): an invite's fragment survives the 302 to the page's address, and the
-      # terms addresses land on their pages, in the three browsers; neither server sees the fragment. No build.
+      # The batonly.ai/pair redirect (C42): an invite's fragment survives the 302 to the page's address, and the
+      # main site serves its own terms pages, in the three browsers; neither server sees the fragment. No build.
       - run: pnpm test:redirect
         env:
           TMPDIR: ${{ runner.temp }}

@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use batonly_client::model::TaskState;
+use batonly_client::model::{Caps, TaskState, TaskView};
 use batonly_client::requester::{Requester, RequesterError, SendTask};
 use batonly_client::store::Store;
 use batonly_connector::daemon::reverify::Stage;
@@ -125,6 +125,60 @@ const fn wait_secs(env: Option<&str>, default: u64) -> u64 {
         i += 1;
     }
     if n == 0 { default } else { n }
+}
+
+/// Whether A has B's wall-clock caps and start, from any event that carried
+/// them. The wait must not require `WORKING`: a loaded runner can delay
+/// requester sync past B's 3 s ceiling, so the first state A sees is already
+/// `FAILED`, while B's caps and the start are kept.
+fn saw_bs_wall_clock(t: &TaskView) -> bool {
+    t.b_caps.is_some() && t.wall_clock_started_at.is_some()
+}
+
+#[test]
+fn saw_bs_wall_clock_needs_caps_and_start_not_working() {
+    let view = |state: Option<TaskState>, caps: bool, start: bool| -> TaskView {
+        let mut t: TaskView = serde_json::from_value(json!({
+            "local_id": "l1", "task_id": null, "context_id": "c1",
+            "agent_key": "peer/agent", "agent_name": "agent", "peer_name": "B",
+            "skill_id": null, "mode": 1, "caps": {}, "title": "t", "prompt": "p",
+            "attachments": [], "delivery": "sending", "state": null,
+            "reason": null, "waiting_on": null, "status_message": null,
+            "resubmittable": null, "artifacts": [], "usage": null, "timeline": [],
+            "results_dir": null, "created_at": "2026-11-18T00:00:00Z",
+            "updated_at": "2026-11-18T00:00:00Z", "version": 0,
+            "status": "sending", "status_label": ""
+        }))
+        .unwrap();
+        t.state = state;
+        if caps {
+            t.b_caps = Some(Caps {
+                wall_clock_s: Some(3),
+                ..Caps::default()
+            });
+        }
+        if start {
+            t.wall_clock_started_at = Some("2026-11-18T00:00:00Z".into());
+        }
+        t
+    };
+    assert!(!saw_bs_wall_clock(&view(None, false, false)), "neither");
+    assert!(
+        !saw_bs_wall_clock(&view(Some(TaskState::Working), true, false)),
+        "no start yet"
+    );
+    assert!(
+        !saw_bs_wall_clock(&view(Some(TaskState::Working), false, true)),
+        "no caps yet"
+    );
+    assert!(
+        saw_bs_wall_clock(&view(Some(TaskState::Working), true, true)),
+        "WORKING with caps and start"
+    );
+    assert!(
+        saw_bs_wall_clock(&view(Some(TaskState::Failed), true, true)),
+        "FAILED after WORKING keeps both"
+    );
 }
 
 #[test]
@@ -4068,11 +4122,11 @@ async fn a_sees_bs_wall_clock_ceiling_under_a_grant_without_one() {
         None,
         "unknown before B answers"
     );
-    a.until("WORKING with B's caps", |r| {
+    a.until("B's wall-clock caps and start", |r| {
         r.store()
             .task(&local)
             .unwrap()
-            .is_some_and(|t| t.state == Some(TaskState::Working) && t.b_caps.is_some())
+            .is_some_and(|t| saw_bs_wall_clock(&t))
     })
     .await;
     let t = a.req.store().task(&local).unwrap().unwrap();
@@ -14483,8 +14537,16 @@ mod own_rotation_b {
     // ends at once, and the next start honours what is left of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_stop_during_the_wipe_backoff_ends_at_once_and_the_wait_is_kept() {
+        use batonly_connector::clock::ManualClock;
         let mut r = env("rot-backoff").await;
-        let daemon = start(&r).await;
+        // The wait is a wall-clock time in the record. A manual clock keeps
+        // the test from racing a fixed sleep against the daemon's ticks on a
+        // loaded runner: no second try is due until the clock reaches the
+        // recorded deadline.
+        let clock = ManualClock::new(common::test_now());
+        let daemon = Daemon::start(options_on(&r, Arc::new(clock.clone()))).unwrap();
+        assert!(daemon.wait_ready(T).await, "daemon reconciled");
+        assert!(daemon.wait_connected(T).await, "daemon connected");
         let h = daemon.handle();
         begin_and_send(&h).await;
         r.faults.hold_point("rotation_session_closed");
@@ -14499,20 +14561,40 @@ mod own_rotation_b {
         r.faults.release_point("rotation_session_closed");
         until_b("the first try failed", || markers(&h).wipe_tries == 1).await;
         until_b("the wait is recorded", || markers(&h).wipe_retry_at > 0).await;
-        // No second try inside the first wait.
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        let retry_at = markers(&h).wipe_retry_at;
+        // No second try inside the first wait: part of it passes and the
+        // clock stays before the recorded deadline.
+        clock.set(Timestamp::from_unix_millis(retry_at - 400));
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(markers(&h).wipe_tries, 1);
         let began = std::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(5), daemon.shutdown())
             .await
             .expect("a stop during the backoff ends at once");
         assert!(began.elapsed() < Duration::from_secs(5));
-        let again = start_quiet(&r).await;
-        until_b("the other tries ran after the waits", || {
-            markers(&again.handle()).promoted
+        let again = Daemon::start(options_on(&r, Arc::new(clock.clone()))).unwrap();
+        assert!(again.wait_ready(T).await, "daemon reconciled");
+        let h2 = again.handle();
+        // The restart keeps what is left of the wait: no try before it, not
+        // even a millisecond before the recorded deadline.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(markers(&h2).wipe_tries, 1);
+        clock.set(Timestamp::from_unix_millis(retry_at - 1));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(markers(&h2).wipe_tries, 1);
+        clock.set(Timestamp::from_unix_millis(retry_at));
+        until_b("the second try failed", || {
+            let m = markers(&h2);
+            m.wipe_tries == 2 && m.wipe_retry_at > retry_at
         })
         .await;
-        let m = markers(&again.handle());
+        let second_retry_at = markers(&h2).wipe_retry_at;
+        clock.set(Timestamp::from_unix_millis(second_retry_at));
+        until_b("the other tries ran after the waits", || {
+            markers(&h2).promoted
+        })
+        .await;
+        let m = markers(&h2);
         assert!(m.wipe_failed && m.wipe_tries == 3, "{m:?}");
         again.shutdown().await;
     }
@@ -18463,18 +18545,29 @@ async fn a_revoked_link_friend_is_never_granted_again() {
         h.wire().meta(&noted).unwrap().is_some()
     })
     .await;
-    // As if the process stopped between the grant and the accept: neither
-    // the record's mark nor the pin-side note was written (the record
-    // first, so no pass in between writes the note again).
+    // As if the process had stopped between the grant and the accept:
+    // neither the record's mark nor the pin-side note was written. Stop it
+    // first, so no cleanup pass can read the old mark while the files are
+    // being made to look like that crash state, then start it again.
+    drop(s);
+    drop(h);
+    daemon.shutdown().await;
     invite_store(&b_dir)
         .update(&id2, |r| {
             r.holder_admitted = false;
             Ok(())
         })
         .unwrap();
-    h.wire()
-        .delete_meta(&format!("invite_admitted/{}", tablet.device()))
+    let wire = batonly_connector::daemon::wire::WireStore::open(
+        &batonly_connector::daemon::connector_dir(&b_dir).join("wire.sqlite"),
+    )
+    .unwrap();
+    wire.delete_meta(&format!("invite_admitted/{}", tablet.device()))
         .unwrap();
+    drop(wire);
+    let daemon = start_sharer(&b_dir, &relay, None).await;
+    let h = daemon.handle();
+    let mut s = Socket::open(&b_dir).await;
     let rf = batonly_connector::invites::link_ref(&link2.to_link()).unwrap();
     s.ok("invite.stop", json!({"link_ref": rf})).await;
     until_b("the unfinished admission undone", || {

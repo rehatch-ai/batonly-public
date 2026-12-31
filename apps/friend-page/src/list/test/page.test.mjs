@@ -51,7 +51,7 @@ test('a first open: finish any Forget, store the link, then take it out of the a
   assert.deepEqual(t.channel.sent, [{ type: 'hello' }]);
   assert.equal(t.channel.opened[0].link.secret, payload().secret);
   assert.equal(t.channel.opened[0].relayUrl, 'wss://relay.batonly.ai/v1/ws');
-  assert.equal(sentence(t.root), "Connecting to Sam's agent. This usually takes less than a minute.", 'the joining line before anything is known');
+  assert.equal(sentence(t.root), "Connecting to Sam's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.", 'the joining line before anything is known');
   t.channel.emit(ON);
   t.channel.emit(CARDS_MSG);
   assert.deepEqual(rows(t.root), ['Plan a trip', 'Summarise a document', 'Something else']);
@@ -152,7 +152,7 @@ test('the owner\'s computer answered and no list came (#861): CARDS_LATE_MS late
   const h = await t.start();
   t.channel.emit(ON);
   t.clock.advance(CARDS_LATE_MS - 1);
-  assert.equal(sentence(t.root), "Connecting to Sam's agent. This usually takes less than a minute.");
+  assert.equal(sentence(t.root), "Connecting to Sam's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.");
   t.clock.advance(1);
   assert.equal(sentence(t.root), late);
   h.stop();
@@ -337,7 +337,8 @@ test('no name in the link or from the owner: "your friend" everywhere on the lis
   t.channel.emit({ ...OFF, ownerName: null });
   assert.equal(one(t.root, 'agent-name').textContent, "Your friend's agent");
   assert.equal(one(t.root, 'off-line').textContent, "Your friend's agent is off right now.");
-  assert.equal(one(t.root, 'bottom-line-text').textContent, 'Nothing to install. Your friend can see what you send.');
+  assert.equal(one(t.root, 'bottom-line-text').textContent, '');
+  assert.equal(one(t.root, 'task-line').textContent, "Pick one. Your friend's agent does it on your friend's computer, and the result comes back here. Your friend and the AI company the agent uses can see what you send.");
   h.stop();
 });
 

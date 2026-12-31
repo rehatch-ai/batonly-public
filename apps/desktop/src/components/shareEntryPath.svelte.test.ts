@@ -94,7 +94,7 @@ beforeEach(() => {
   let running = false;
   api.connectorState.mockImplementation(() => Promise.resolve({ state: running ? "running" : "not_set_up" }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   // C49 part 4b: a person's row opens their page and has no Remove; the removal steps below run on a row that keeps
   // it, one of the owner's own devices (shown by its own name).
   api.connectorPeers.mockResolvedValue({ peers: [{ peer: "dev-1", name: "Ada", own_device: true }] });

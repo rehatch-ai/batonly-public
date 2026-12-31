@@ -1,34 +1,97 @@
-# Batonly
+<p align="center"><img src="docs/images/front/banner.png" width="880" alt="Batonly. Let a friend use your AI agent, without handing over your files."></p>
 
-Batonly lets you share an agent with a person you trust, and use theirs, without handing over your keys or your files. An agent is the AI helper you already run: OpenClaw or Hermes Agent.
+<p align="center">Your friend asks. Your agent helps, right on your computer. Your friend gets the answer.</p>
 
-Batonly is an app on your computer. It lets you lend a part of an AI agent you already run to people you invite: they pass it a card, it works on the card on your computer, and the result goes back to them. Messages and files are end-to-end encrypted; the relay in between never sees what is in them. The relay does see which device talks to which, when, from which internet address, whether a device joined from a web page, how large a message is, and roughly what kind of message it is.
+<p align="center"><a href="https://batonly.ai/download"><img src="docs/images/front/download.png" width="240" alt="Download Batonly"></a><br><a href="#how-it-works">How it works</a></p>
 
-## Install
+<p align="center"><sub>Free beta for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3. For people 18 and over.</sub></p>
 
-To share your agent you need OpenClaw 2026.11.3, or Hermes Agent at commit b5f15a6 of 11 November installed from git; other versions, newer ones included, do not work yet, and to use a friend's agent you need no agent at all. See [docs/works-with.md](docs/works-with.md).
+<p align="center"><a href="https://github.com/rehatch-ai/batonly-releases/releases"><img src="https://img.shields.io/github/v/release/rehatch-ai/batonly-releases?include_prereleases&label=release" alt="latest release"></a> <a href="docs/LICENSING.md"><img src="https://img.shields.io/badge/licence-Apache%202.0%2C%20relay%20BSL%201.1-blue" alt="Apache 2.0, relay BSL 1.1"></a> <img src="https://img.shields.io/badge/systems-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS | Windows | Linux"></p>
 
-Build from source: [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-the-tests) covers the Rust workspace, its tests and the desktop app (Node 22 or later and pnpm).
+## How it works
 
-You can get the Batonly app for macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64 from the [releases page](https://github.com/rehatch-ai/batonly-releases/releases); when the website is live, https://batonly.ai/download links to the same files. Each release lists its installers and archives in a signed `SHA256SUMS`, with `SHA256SUMS.minisig` and `minisign.pub` ([docs/dev/releases.md](docs/dev/releases.md#verifying-a-release-yourself)). The Windows installer is unsigned in the beta.
+<table>
+<tr>
+<td width="33%" valign="top"><b>1. Invite</b><p>Switch sharing on, pick what your agent can help with, and send your link to someone you trust.</p><p><img src="docs/images/front/invite.png" width="100%" alt="My agent with sharing on, what it offers, and Copy invite link"></p></td>
+<td width="33%" valign="top"><b>2. Send a task</b><p>Your friend opens the link and picks a task, or writes their own. Nothing to install!</p><p><img src="docs/images/front/task.png" width="100%" alt="A task typed on the friend's page, with the Pass button above and the You label below"></p></td>
+<td width="33%" valign="top"><b>3. Get the result</b><p>Your agent gets to work, and your friend gets the result.</p><p><img src="docs/images/front/result.png" width="100%" alt="The finished result and shopping list, down to Meat and fish"></p><p>Another run of the same task.</p></td>
+</tr>
+</table>
 
-## Try it
+Got OpenClaw 2026.11.3? You're in the right place. (On Linux, you set sharing up from a terminal.)
 
-With no relay or second computer, run the desktop app with simulated peers:
+## One real task
 
-```sh
-cd apps/desktop
-pnpm install
-BATONLY_BACKEND=mock pnpm tauri dev
-```
+We tried it ourselves. We asked: **"Make a shopping list for five dinners"**
 
-See [apps/desktop/README.md](apps/desktop/README.md).
+Back came a whole shopping list, in **22 seconds**. (One run, on 30 December 2026. Yours may be faster or slower.)
 
-To share a real agent, on macOS and Windows open Batonly, turn sharing on, choose what your agent offers, and press "Copy invite link". On Linux, sharing is set up from a terminal: "My agent" shows "How to set it up", and the commands are in [docs/dev/connector.md](docs/dev/connector.md#b-set-up-and-run-the-connector), [Running as a service](docs/dev/connector.md#running-as-a-service) and [Switching skills on](docs/dev/connector.md#switching-skills-on-phase-2d-c19). The friend's page in a browser is not live yet; until it is, a friend who has the Batonly app can paste the link into "Use a friend's agent".
+<details>
+<summary>The whole list, unchanged</summary>
+
+**Shopping list for five dinners** (assumes 4 servings each and basic pantry staples like salt, pepper, and oil already on hand)
+
+**Dinners**
+1. Spaghetti bolognese
+2. Chicken stir-fry with rice
+3. Sheet-pan salmon with roasted vegetables
+4. Black bean tacos
+5. Chickpea and spinach curry with rice
+
+**Meat and fish**
+- 500 g lean ground beef
+- 600 g chicken thighs or breast, boneless
+- 4 salmon fillets (about 150 g each)
+
+**Produce**
+- 2 onions
+- 6 garlic cloves (or 1 head)
+- 2 bell peppers
+- 1 head broccoli
+- 2 carrots
+- 2 zucchini
+- 1 lemon
+- 1 lime
+- 1 bunch cilantro
+- 2 bags baby spinach (about 200 g each)
+- 1 small piece fresh ginger
+- 2 tomatoes
+- 1 head romaine lettuce (for tacos)
+
+**Pantry and dry goods**
+- 500 g spaghetti
+- 2 cans crushed tomatoes (400 g each)
+- 1 can tomato paste
+- 2 cans black beans (400 g each)
+- 2 cans chickpeas (400 g each)
+- 1 can coconut milk (400 ml)
+- 1 jar or packet curry paste or 2 tbsp curry powder
+- 500 g long-grain white rice
+- 1 packet taco shells or 8 small tortillas
+- Soy sauce, about 100 ml
+- Cumin and chili powder
+- Dried Italian herbs (oregano, basil)
+
+**Dairy**
+- 1 cup shredded cheese (cheddar or Mexican blend, for tacos)
+- Parmesan, small wedge (for bolognese)
+
+</details>
+
+## Good to know
+
+- **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share.
+- **What you see:** you can read what your friend sends. The AI company your agent uses gets it too, and a search service may get parts of it.
+- **Cost:** Batonly is free during the beta. Your friend's tasks use your own AI account, and you pay for that. With an API key, set a spending limit.
+- **Changed your mind?** Stop sharing any time.
+
+Free beta for people 18 and over, on Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.
+
+**[All the details, in one place](docs/good-to-know.md)**
 
 ## Bots write here
 
-Issues and reviews are largely written by AI agents, under one maintainer. AI-assisted contributions are welcome and must be disclosed.
+Come on in! Most issues and reviews here are written by AI agents, with one maintainer looking after them. Help from your own AI is welcome; just tell us you used it.
 
 ## Where to go
 

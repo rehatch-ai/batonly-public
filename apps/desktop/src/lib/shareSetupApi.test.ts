@@ -11,7 +11,7 @@ const mocked = vi.hoisted(() => ({
 }));
 vi.mock("./api", () => ({ api: mocked }));
 
-import { checkLines, detectView, shareSetupApi } from "./shareSetupApi";
+import { checkLines, checkResult, detectView, shareSetupApi } from "./shareSetupApi";
 import { shareFlowApi } from "./shareFlowApi";
 import { setupErrorText } from "./shareSetup";
 import { flowErrorText } from "./shareFlow";
@@ -56,6 +56,20 @@ describe("what this computer has", () => {
     expect(v.hermesFound).toEqual([
       { folder: "/Users/alex/hermes-pinned/bin", version: "v1", verdict: "reviewed" },
       { folder: "/opt/homebrew/bin", version: null, verdict: "not_allowed_anyone" },
+    ]);
+  });
+  it("carries each version problem from share_detect (A0b, #68)", () => {
+    const v = detectView({
+      openclaw: { config: "found", program: true, version: "2026.12.24", verdict: "not_supported", version_problem: "openclaw_too_new" },
+      hermes: { version: null, verdict: "not_supported", version_problem: "hermes_unreadable" },
+      hermes_found: [{ folder: "/Users/alex/bin", version: null, verdict: "unknown", version_problem: "hermes_unreadable" }],
+    });
+    expect(v.found).toEqual([
+      { runtime: "openclaw", version: "2026.12.24", verdict: "not_supported", versionProblem: "openclaw_too_new" },
+      { runtime: "hermes", version: null, verdict: "not_supported", versionProblem: "hermes_unreadable" },
+    ]);
+    expect(v.hermesFound).toEqual([
+      { folder: "/Users/alex/bin", version: null, verdict: "unknown", versionProblem: "hermes_unreadable" },
     ]);
   });
   it("asks share_detect", async () => {
@@ -135,9 +149,10 @@ describe("the check", () => {
     const lines = checkLines({ ok: true, checks: [{ check: "Hermes model", status: "warn", code: "model_key_not_set" }] });
     expect(lines).toEqual([{ code: "model_key_not_set", status: "fail", params: {} }]);
   });
-  it("asks share_check", async () => {
-    mocked.shareCheck.mockResolvedValue({ ok: true, checks: [] });
-    await expect(shareSetupApi.check()).resolves.toEqual([]);
+  it("asks share_check and passes whether an API key is seen", async () => {
+    mocked.shareCheck.mockResolvedValue({ ok: true, checks: [], apiKeySeen: true });
+    await expect(shareSetupApi.check()).resolves.toEqual({ lines: [], apiKeySeen: true });
+    expect(checkResult({ ok: true, checks: [] })).toEqual({ lines: [], apiKeySeen: false });
   });
 });
 

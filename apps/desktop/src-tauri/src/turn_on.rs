@@ -270,13 +270,13 @@ fn stopped(why: Value) -> Value {
 ///
 /// A taken ID refuses first. A new setup asks, creates, checks; a set-up
 /// place checks first, so that its subscription warning (G21) comes before
-/// the question. When the check shows a subscription sign-in not yet
-/// confirmed (`stop`, [`stop_for`]), the answer is `{on: false, own:
-/// {providers}}` and NOTHING is installed; the window shows the subscription warning and
-/// presses again, and that press asks again (Steerer's ruling A). The
-/// install runs only after a yes in the same call and a check that
-/// passed. `{on: true}`, or `{on: false, check}` with the check's answer
-/// when it did not pass.
+/// the question. When the check calls for the warning and its tick box
+/// (`stop`, [`stop_for`]), the answer is `{on: false, own: {providers}}`
+/// and NOTHING is installed; the window shows the subscription warning,
+/// whose "Continue" waits for the tick and presses again, and that press
+/// asks again (Steerer's ruling A). The install runs only after a yes in
+/// the same call and a check that passed. `{on: true}`, or `{on: false,
+/// check}` with the check's answer when it did not pass.
 pub(crate) async fn turn_on<A, AF, C, CF, K, KF, O, I, IF>(
     facts: Facts,
     ask: A,
@@ -375,37 +375,53 @@ pub(crate) fn subscription_providers(checked: &Value) -> Vec<String> {
 }
 
 /// Why turning sharing on stops before the install, from the check (G21,
-/// Sam's choice B): `{own: {providers}}` when the program shared is
-/// OpenClaw and [`own_due`], i.e. a subscription sign-in whose provider is
-/// not yet in the record. The window shows Dee's warning ("Your friends'
-/// cards will use your own account"), whose "Continue" presses again, and
-/// that press asks again (Steerer's ruling A). Never for Hermes: its
-/// shared agent runs only on the owner's key (`openrouter` or `custom`,
-/// no credential pool), so a friend's card can't use a sign-in there.
+/// Sam's choice B; updated 31 Dec 2026): `{own: {providers}}` when the
+/// program shared is OpenClaw, the app cannot see that its model uses an
+/// API key, and [`own_due`] says the warning and tick box are due. The
+/// window shows the warning (title "Your friends' cards will use your own
+/// account", the one text, the tick box), whose "Continue" waits for the
+/// tick, presses again, and that press asks again (Steerer's ruling A).
+/// Never for Hermes: its shared agent runs only on the owner's key
+/// (`openrouter` or `custom`, no credential pool), so a friend's card can't
+/// use a sign-in there.
 pub(crate) fn stop_for(
     openclaw: bool,
     checked: &Value,
-    recorded: Option<&[String]>,
+    recorded: Option<&crate::own_devices::Record>,
+    api_key_seen: bool,
 ) -> Option<Value> {
     if !openclaw {
         return None;
     }
-    own_due(checked, recorded).map(|p| json!({"own": {"providers": p}}))
+    own_due(checked, recorded, api_key_seen).map(|p| json!({"own": {"providers": p}}))
 }
 
 /// The check's code for a subscription sign-in (G21).
 pub(crate) const SUBSCRIPTION_CODE: &str = "subscription_login_warning";
 
-/// Whether the subscription warning is due (G21, as the app's
-/// `needsConfirmation`): a subscription sign-in whose providers are not
-/// all in the record. The providers to confirm, or `None`.
-pub(crate) fn own_due(checked: &Value, recorded: Option<&[String]>) -> Option<Vec<String>> {
-    let now = subscription_providers(checked);
-    if now.is_empty() || recorded.is_some_and(|r| now.iter().all(|p| r.contains(p))) {
-        None
-    } else {
-        Some(now)
+/// Whether the subscription warning is due (G21, updated 31 Dec 2026, as
+/// the app's `needsConfirmation`): never when the app sees the agent uses
+/// an API key; otherwise unless the current wording version was accepted
+/// and no new sign-in appears. A recorded or unseen sign-in is included:
+/// an old record (without the wording version) asks again, and an empty
+/// provider list (a sign-in the app cannot see, or none seen) is due when
+/// no current acceptance is recorded. The providers to show, or `None`.
+pub(crate) fn own_due(
+    checked: &Value,
+    recorded: Option<&crate::own_devices::Record>,
+    api_key_seen: bool,
+) -> Option<Vec<String>> {
+    if api_key_seen {
+        return None;
     }
+    let now = subscription_providers(checked);
+    if recorded.is_some_and(|r| {
+        r.warning_version.as_deref() == Some(crate::own_devices::WARNING_VERSION)
+            && now.iter().all(|p| r.providers.contains(p))
+    }) {
+        return None;
+    }
+    Some(now)
 }
 
 /// The providers the last answer asked the owner to confirm, for the
@@ -475,9 +491,12 @@ pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
     if let Some(r) = runtime {
         e.params
             .insert("runtime".to_owned(), Value::String(r.to_owned()));
-        if r == "openclaw" {
-            say_not_found(&mut e, detected, RuntimeChoice::Openclaw);
-        }
+        let choice = if r == "openclaw" {
+            RuntimeChoice::Openclaw
+        } else {
+            RuntimeChoice::Hermes
+        };
+        say_not_found(&mut e, detected, choice);
     }
     e
 }
@@ -507,7 +526,12 @@ pub fn sharing_show_check<R: tauri::Runtime>(webview: tauri::Webview<R>) -> Resu
 /// `{why: "program_not_found"}`, so the page says "Batonly can't find
 /// OpenClaw" rather than "OpenClaw isn't set up yet". Hermes has no such
 /// state: it is reported only once its program is found.
+///
+/// A0b (#68): for a version Batonly does not support, `{version_problem}`
+/// (and `{version}`, when read) go with it, so the page shows Dee's words
+/// for that version in place of "isn't set up yet".
 fn say_not_found(e: &mut DecideError, detected: &Value, r: RuntimeChoice) {
+    let key = name(r);
     let not_found = r == RuntimeChoice::Openclaw
         && detected
             .pointer("/openclaw/problem")
@@ -518,6 +542,17 @@ fn say_not_found(e: &mut DecideError, detected: &Value, r: RuntimeChoice) {
             "why".to_owned(),
             Value::String("program_not_found".to_owned()),
         );
+    }
+    let Some(entry) = detected.get(key).filter(|v| !v.is_null()) else {
+        return;
+    };
+    if let Some(p) = share_setup::version_problem_for(key, entry) {
+        e.params
+            .insert("version_problem".to_owned(), Value::String(p.to_owned()));
+        if let Some(v) = entry.get("version").and_then(Value::as_str) {
+            e.params
+                .insert("version".to_owned(), Value::String(v.to_owned()));
+        }
     }
 }
 
@@ -676,13 +711,28 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
                 .inspect_err(|e| step(&e.code))
         },
         |checked| {
-            let mut recorded = crate::own_devices::read(&dir).map(|r| r.providers);
+            let api_key_seen = checked
+                .get("apiKeySeen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut recorded = crate::own_devices::read(&dir);
             if let Some(c) = &confirmed {
-                recorded
-                    .get_or_insert_with(Vec::new)
-                    .extend(c.iter().cloned());
+                let mut providers = recorded
+                    .as_ref()
+                    .map(|r| r.providers.clone())
+                    .unwrap_or_default();
+                providers.extend(c.iter().cloned());
+                providers.sort();
+                providers.dedup();
+                recorded = Some(crate::own_devices::Record {
+                    providers,
+                    confirmed_at: crate::own_devices::now(),
+                    agent_version: None,
+                    app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    warning_version: Some(crate::own_devices::WARNING_VERSION.to_owned()),
+                });
             }
-            let why = stop_for(openclaw, checked, recorded.as_deref());
+            let why = stop_for(openclaw, checked, recorded.as_ref(), api_key_seen);
             if let Some(p) = why
                 .as_ref()
                 .and_then(|w| w.pointer("/own/providers"))

@@ -209,6 +209,64 @@ fn init_refuses_a_remote_gateway_url_and_a_bad_agent_id() {
     }
 }
 
+/// `batonly connector --data-dir <data> init ...` with an extra program
+/// folder first on PATH (for a stand-in `openclaw`), and a temp HOME.
+#[cfg(unix)]
+fn batonly_with_bin(data: &Path, bin: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_batonly"))
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", home)
+        .args(["connector", "--data-dir"])
+        .arg(data)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// A0b (#68): `connector init` checks the version of the runtime found
+/// before writing anything, and says Dee's terminal words. Nothing is
+/// written when the version is not supported.
+#[cfg(unix)]
+#[test]
+fn init_refuses_an_unsupported_openclaw_before_writing_anything() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let oc = bin.join("openclaw");
+    std::fs::write(
+        &oc,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'OpenClaw 2026.12.24 (x)'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (version, want_words) in [
+        (
+            "2026.12.24",
+            "Can't share OpenClaw 2026.12.24 yet. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend's agent in the Batonly app.",
+        ),
+        (
+            "2026.3.13",
+            "OpenClaw 2026.3.13 is too old to share. Batonly works with OpenClaw 2026.11.3. To install it: npm install -g openclaw@2026.11.3  Then run this command again.",
+        ),
+    ] {
+        std::fs::write(
+            &oc,
+            format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'OpenClaw {version} (x)'; exit 0; fi\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = d.path().join(format!("data-{version}"));
+        let o = batonly_with_bin(&data, &bin, d.path(), &["init", "--agent", "research"]);
+        assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+        let out = text(&o);
+        assert!(out.contains(want_words), "{out}");
+        assert!(!out.contains("openclaw_version_"), "{out}");
+        assert!(!toml_of(&data).exists(), "nothing was written: {out}");
+    }
+}
+
 #[test]
 fn doctor_without_a_config_points_at_init() {
     let d = tempfile::tempdir().unwrap();
