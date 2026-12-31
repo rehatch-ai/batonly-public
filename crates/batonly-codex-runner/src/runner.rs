@@ -492,7 +492,9 @@ impl CodexRunner {
         remove_if_exists(&last_message)
             .map_err(|e| RunnerError::io("removing old last-message file", e))?;
 
-        let gate = self.acquire_gate_lease()?;
+        let gate = self
+            .acquire_gate_lease()
+            .map_err(|e| RunnerError::Gate(e.to_string()))?;
         let gate_port = gate.port();
         let run_result = self
             .run_inside(
