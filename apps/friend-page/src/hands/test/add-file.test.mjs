@@ -36,7 +36,7 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
   assert.equal(w.fileLimits, 'A text document, up to about 5 pages.');
   assert.equal(w.fileTooLong, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
   assert.equal(y.fileTooLong, "This file is too long. Your friend's agent takes a text document of up to about 5 pages. Choose a shorter one.");
-  // Future rules advertised by a later core change the limits wording; the default stays the supported 16 KiB text line.
+  // Future rules advertised by a later core change the limits wording; the default stays the page's 16 KiB text line.
   const future = words('Sam', FUTURE_FILE_RULES_FIXTURE);
   assert.equal(future.fileLimits, 'Any file up to 8 MB.');
   assert.equal(future.fileTooLong, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
@@ -430,14 +430,14 @@ test('attachments are never executed or read by the page: any type, its name and
 });
 
 
-test('with the core advertising 64 MiB, the page still shows and pre-checks the effective 16 KiB text-document limit', () => {
+test('with the core advertising 64 MiB, the page still shows and pre-checks its 16 KiB text-document guard', () => {
   const core = { call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) };
   const rules = fileRulesFromCore(core);
   assert.equal(rules.maxBytes, 16 * 1024);
   assert.equal(rules.anyType, false);
   const s = setup({ fileRules: rules });
   assert.equal(s.q('.file-limits').textContent, 'A text document, up to about 5 pages.');
-  // 63.9 MiB under the core's cap is still over the effective relay limit: refused by the page with the honest line.
+  // 63.9 MiB under the core's cap is still over the page's 16 KiB guard: refused by the page with the honest line.
   let read = false;
   const big = { name: 'long.txt', type: 'text/plain', size: 1024 * 1024, arrayBuffer() { read = true; return new ArrayBuffer(0); } };
   s.choose(big);

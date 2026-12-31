@@ -54,9 +54,11 @@ storage limits (`FRIEND_FILES_MAX_PER_TASK`, `FRIEND_TASK_FILES_MAX_BYTES`,
 `FriendFileSealer`/`FriendFileOpener` wrappers that enforce the cap while the
 blob layer authenticates every chunk and checks the size and SHA-256.
 
-The relay's current `[browser] file_max_bytes` setting is still 16 KiB and
-the page's picker still asks for text files; the relay setting, page upload
-and connector folder changes come separately and build on these constants.
+The relay's `[browser] file_max_bytes` setting now defaults to the same
+64 MiB cap, and its total blob storage cap defaults to 10 GiB; the page's
+picker still asks for text files and keeps its 16 KiB early guard, and the
+connector folder still accepts only UTF-8 text at up to 16 KiB per card,
+until those separate changes land.
 The limits are exposed in `info` (`friend_file_max_bytes`,
 `friend_files_max_per_task`, `friend_task_files_max_bytes`, and the storage
 values).
