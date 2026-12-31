@@ -1,0 +1,259 @@
+//! Pluggable agent provider description for a sharing sign-in folder.
+//!
+//! A provider names the agent, the profile id used in the folder path, the
+//! real settings/sign-in paths that must never overlap the sharing root, the
+//! marker files that mean signed in, and the one-time sign-in URL. It must
+//! never hand a sign-in value back to Batonly.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::folder::{ensure_private_dir, validate_component};
+use crate::x0_stub::Agent;
+use crate::SignInError;
+
+/// What the provider reports about its sharing folder, without any token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProviderState {
+    /// No sign-in is present in the sharing folder.
+    SignedOut,
+    /// A sign-in is present. Only labels and timestamps, never a token.
+    SignedIn {
+        /// Account label, if the provider gives one.
+        account: Option<String>,
+        /// Expiry timestamp from the provider, if it has one.
+        expires_at_ms: Option<u64>,
+    },
+}
+
+/// One agent's provider contract.
+pub trait SignInProvider: Send + Sync {
+    /// Which agent this provider signs in.
+    fn agent(&self) -> Agent;
+
+    /// A path-safe profile id, for example `claude-code` or `codex`.
+    fn profile_id(&self) -> &str;
+
+    /// Real settings and sign-in paths that the sharing root must not touch.
+    fn real_settings_paths(&self) -> Vec<PathBuf>;
+
+    /// Prepares provider-owned folders inside `home`. Must not touch anything
+    /// outside `home` and must not write a sign-in value.
+    ///
+    /// # Errors
+    /// Returns [`SignInError`] when preparation fails or a path is unsafe.
+    fn prepare(&self, home: &Path) -> Result<(), SignInError>;
+
+    /// Reports state by looking at the sharing folder. Must never read the
+    /// sign-in value's contents and must return no token.
+    ///
+    /// # Errors
+    /// Returns [`SignInError`] when the folder cannot be inspected or is
+    /// unsafe (for example a marker symbolic link).
+    fn probe(&self, home: &Path) -> Result<ProviderState, SignInError>;
+
+    /// The URL or instruction text for the one-time sign-in started inside
+    /// the box.
+    fn sign_in_url(&self) -> String;
+}
+
+/// A provider that only checks whether configured marker files exist.
+///
+/// It never reads a marker file's contents. The marker paths are configured
+/// by the caller, so no agent profile path is hardcoded here.
+#[derive(Clone, Debug)]
+pub struct FileSignInProvider {
+    agent: Agent,
+    profile_id: String,
+    real_paths: Vec<PathBuf>,
+    marker: PathBuf,
+    account: Option<String>,
+    sign_in_url: String,
+}
+
+impl FileSignInProvider {
+    /// Builds a provider for one agent profile.
+    ///
+    /// `marker` is relative to the sharing home and is checked for existence
+    /// only. `profile_id` must be a safe folder name.
+    ///
+    /// # Errors
+    /// Returns [`SignInError::Invalid`] for an unsafe profile id, marker path
+    /// or empty URL, or for an empty real settings path.
+    pub fn new(
+        agent: Agent,
+        profile_id: impl Into<String>,
+        real_paths: Vec<PathBuf>,
+        marker: impl Into<PathBuf>,
+        sign_in_url: impl Into<String>,
+    ) -> Result<Self, SignInError> {
+        let profile_id = profile_id.into();
+        validate_component(&profile_id, "provider profile")?;
+        let marker = marker.into();
+        validate_relative_marker(&marker)?;
+        let sign_in_url = sign_in_url.into();
+        if sign_in_url.is_empty() {
+            return Err(SignInError::Invalid("sign-in URL is empty".into()));
+        }
+        if real_paths.iter().any(|p| p.as_os_str().is_empty()) {
+            return Err(SignInError::Invalid(
+                "a real settings path is empty".into(),
+            ));
+        }
+        Ok(Self {
+            agent,
+            profile_id,
+            real_paths,
+            marker,
+            account: None,
+            sign_in_url,
+        })
+    }
+
+    /// Sets the account label reported while signed in.
+    #[must_use]
+    pub fn with_account(mut self, account: impl Into<String>) -> Self {
+        self.account = Some(account.into());
+        self
+    }
+
+    /// The relative marker file checked for signed-in state.
+    #[must_use]
+    pub fn marker(&self) -> &Path {
+        &self.marker
+    }
+}
+
+impl SignInProvider for FileSignInProvider {
+    fn agent(&self) -> Agent {
+        self.agent
+    }
+
+    fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    fn real_settings_paths(&self) -> Vec<PathBuf> {
+        self.real_paths.clone()
+    }
+
+    fn prepare(&self, home: &Path) -> Result<(), SignInError> {
+        ensure_plain_dir(home)?;
+        if let Some(parent) = self.marker.parent() {
+            let mut current = home.to_path_buf();
+            for component in parent.components() {
+                let Component::Normal(name) = component else {
+                    return Err(SignInError::Invalid(
+                        "provider marker path is not relative".into(),
+                    ));
+                };
+                current.push(name);
+                ensure_private_dir(&current)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn probe(&self, home: &Path) -> Result<ProviderState, SignInError> {
+        let mut current = home.to_path_buf();
+        let parent = self.marker.parent().unwrap_or_else(|| Path::new(""));
+        for component in parent.components() {
+            let Component::Normal(name) = component else {
+                return Err(SignInError::Invalid(
+                    "provider marker path is not relative".into(),
+                ));
+            };
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(SignInError::Provider(
+                            "the sign-in marker folder is not a plain directory".into(),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(ProviderState::SignedOut);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let marker = home.join(&self.marker);
+        match fs::symlink_metadata(&marker) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(SignInError::Provider(
+                        "the sign-in marker must not be a symbolic link".into(),
+                    ));
+                }
+                if meta.is_file() {
+                    Ok(ProviderState::SignedIn {
+                        account: self.account.clone(),
+                        expires_at_ms: None,
+                    })
+                } else {
+                    Ok(ProviderState::SignedOut)
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ProviderState::SignedOut),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn sign_in_url(&self) -> String {
+        self.sign_in_url.clone()
+    }
+}
+
+fn ensure_plain_dir(path: &Path) -> Result<(), SignInError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(SignInError::Invalid(
+                    "sign-in home is not a plain directory".into(),
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn validate_relative_marker(marker: &Path) -> Result<(), SignInError> {
+    let mut saw_normal = false;
+    for component in marker.components() {
+        match component {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            _ => {
+                return Err(SignInError::Invalid(
+                    "provider marker path must stay inside the sharing home".into(),
+                ));
+            }
+        }
+    }
+    if !saw_normal {
+        return Err(SignInError::Invalid(
+            "provider marker path is empty".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_must_be_relative_and_inside_home() {
+        assert!(validate_relative_marker(Path::new("auth.json")).is_ok());
+        assert!(validate_relative_marker(Path::new(".config/auth.json")).is_ok());
+        assert!(validate_relative_marker(Path::new("/abs/auth.json")).is_err());
+        assert!(validate_relative_marker(Path::new("../auth.json")).is_err());
+        assert!(validate_relative_marker(Path::new(".")).is_err());
+    }
+}
