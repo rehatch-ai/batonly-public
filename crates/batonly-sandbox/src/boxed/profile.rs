@@ -203,18 +203,20 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
 
     let codex_root = request.real_home.join(".codex");
     let program_in_codex = request.agent_program.starts_with(&codex_root);
-    if program_in_codex {
-        let covered = request.agent == ProfileAgent::Codex
-            && codex_program_dir
-                .as_ref()
-                .is_some_and(|dir| request.agent_program.starts_with(dir));
-        if !covered {
-            return Err(BoxError::Invalid(format!(
-                "agent program {} is inside the denied real Codex settings; pass its program folder as codex_program_dir",
-                request.agent_program.display()
-            )));
-        }
-    } else {
+    let covered_in_codex = program_in_codex
+        && request.agent == ProfileAgent::Codex
+        && codex_program_dir
+            .as_ref()
+            .is_some_and(|dir| request.agent_program.starts_with(dir));
+    if program_in_codex && !covered_in_codex {
+        return Err(BoxError::Invalid(format!(
+            "agent program {} is inside the denied real Codex settings; pass its program folder as codex_program_dir",
+            request.agent_program.display()
+        )));
+    }
+    // A Codex shell-installer program inside its explicitly named program
+    // folder is allowed; every other sensitive folder still refuses it.
+    if !covered_in_codex {
         reject_inside_sensitive(&request.real_home, &request.agent_program, "agent program")?;
     }
 
@@ -898,6 +900,38 @@ mod tests {
             "(allow file-ioctl\n    (literal \"/dev/null\")\n    (literal \"/dev/tty\")\n)"
         ));
         assert!(profile.contains("(regex #\"^/dev/ttys[0-9]+$\")"));
+    }
+
+    #[test]
+    fn codex_shell_installer_program_is_allowed_only_with_its_explicit_program_folder() {
+        let mut req = request(ProfileAgent::Codex);
+        req.agent_program = "/Users/ada/.codex/packages/standalone/current/bin/codex".into();
+        // Without the explicit program folder the program path is refused.
+        assert!(render_profile(&req).is_err());
+        req.codex_program_dir = Some("/Users/ada/.codex/packages/standalone".into());
+        let profile = render_profile(&req).unwrap();
+        assert!(
+            profile
+                .contains("(literal \"/Users/ada/.codex/packages/standalone/current/bin/codex\")")
+        );
+        assert!(profile.contains(
+            "(allow file-read*\n    (subpath \"/Users/ada/.codex/packages/standalone\")"
+        ));
+        assert!(profile.contains(
+            "(allow process-exec\n    (subpath \"/Users/ada/.codex/packages/standalone\")"
+        ));
+        // The rest of ~/.codex stays denied: settings, history and sign-in
+        // are never covered by the program-folder allowance.
+        let read_deny = block(&profile, "(deny file-read*", "(deny file-write*");
+        assert!(read_deny.contains("(subpath \"/Users/ada/.codex\")"));
+        let codex_allow = block(
+            &profile,
+            ";; Codex shell-installer program folder only",
+            "(deny network*)",
+        );
+        assert!(!codex_allow.contains("auth.json"));
+        assert!(!codex_allow.contains("config.toml"));
+        assert!(!codex_allow.contains("sessions"));
     }
 
     #[test]

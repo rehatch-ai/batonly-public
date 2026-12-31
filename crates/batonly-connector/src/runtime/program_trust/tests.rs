@@ -3714,3 +3714,314 @@ mod claude_check {
         }
     }
 }
+
+/// Codex program trust: shell-installer binaries under ~/.codex's program
+/// folders, npm Node scripts with `@openai/codex`, ownership/permissions,
+/// symlink escapes, hashing and the trust-before-version order. Nothing is
+/// run and the rest of ~/.codex (settings, history, sign-in) is never read.
+#[cfg(unix)]
+mod codex_check {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use super::super::claude::{self, Candidate};
+    use super::super::*;
+    use super::Fake;
+
+    fn tree() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    fn write_file(p: &Path, bytes: &[u8], mode: u32) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    /// npm's global layout for Codex: `bin/codex` -> `@openai/codex` Node
+    /// script, with Node beside it and a dependency in the package tree.
+    fn npm(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let home = dir.join("home");
+        let prefix = home.join(".npm-global");
+        let pkg = prefix.join("lib/node_modules/@openai/codex");
+        write_file(
+            &pkg.join("package.json"),
+            br#"{"name":"@openai/codex","version":"0.180.0"}"#,
+            0o644,
+        );
+        let script = pkg.join("bin/codex.js");
+        write_file(&script, b"#!/usr/bin/env node\n// codex\n", 0o755);
+        write_file(
+            &pkg.join("node_modules/dep/index.js"),
+            b"module.exports=1;",
+            0o644,
+        );
+        let node = prefix.join("bin/node");
+        write_file(&node, b"#!/bin/sh\nexit 0\n", 0o755);
+        let bin = prefix.join("bin/codex");
+        link(
+            Path::new("../lib/node_modules/@openai/codex/bin/codex.js"),
+            &bin,
+        );
+        (home, pkg, script, node, bin)
+    }
+
+    fn check(bin: &Path, host: &Fake, max_entries: usize) -> AgentTrust {
+        check_codex_limited(bin, host, max_entries, MAX_WALK_TIME)
+    }
+
+    #[test]
+    fn shell_installer_program_folders_are_trusted_without_opening_the_rest() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let home = root.join("home");
+        // Older shell-installer layout: ~/.codex/bin/codex.
+        let legacy = home.join(".codex/bin/codex");
+        write_file(&legacy, b"\x7fELF\x02\x01\x01\0codex binary", 0o755);
+        // Planted settings, history and sign-in beside it: unreadable, and
+        // never opened or walked by the trust check.
+        for (rel, bytes) in [
+            (".codex/auth.json", b"secret token".as_slice()),
+            (".codex/config.toml", b"model = \"x\"".as_slice()),
+            (".codex/sessions/old.jsonl", b"history".as_slice()),
+        ] {
+            write_file(&home.join(rel), bytes, 0o000);
+        }
+        let t = check(&legacy, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.kind, Kind::Codex);
+        assert_eq!(t.shape, claude::Shape::NativeBinary);
+        let h = t.hash.as_ref().expect("hash");
+        assert_eq!(h.program, legacy);
+        assert_eq!(h.sha256.len(), 64);
+        // The current shell-installer layout:
+        // ~/.codex/packages/standalone/current/bin/codex -> releases/<v>.
+        let release = home.join(".codex/packages/standalone/releases/0.180.0");
+        let real = release.join("bin/codex");
+        write_file(&real, b"\x7fELF\x02\x01\x01\0codex binary", 0o755);
+        std::fs::create_dir_all(home.join(".codex/packages/standalone")).unwrap();
+        link(
+            Path::new("releases/0.180.0"),
+            &home.join(".codex/packages/standalone/current"),
+        );
+        let current = home.join(".codex/packages/standalone/current/bin/codex");
+        let t = check(&current, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(
+            t.hash.as_ref().unwrap().program,
+            std::fs::canonicalize(&real).unwrap()
+        );
+        // The launcher link in ~/.local/bin is accepted too (its real
+        // program is under ~/.codex/packages/standalone).
+        let launcher = home.join(".local/bin/codex");
+        link(&current, &launcher);
+        let t = check(&launcher, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.kind, Kind::Codex);
+    }
+
+    #[test]
+    fn symlinks_to_codex_settings_or_outside_are_refused() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let home = root.join("home");
+        // A program path whose target is the owner's sign-in or config is
+        // refused as can't tell, never trusted or hashed.
+        let secret = home.join(".codex/auth.json");
+        write_file(&secret, b"\x7fELF\x02\x01\x01\0not a program", 0o755);
+        let via_bin = home.join(".codex/bin/codex");
+        link(&secret, &via_bin);
+        let t = check(&via_bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.findings[0].problem, Problem::CannotTell);
+        assert_eq!(t.report.findings[0].role, Role::Program);
+        assert!(t.hash.is_none());
+        let config = home.join(".codex/config.toml");
+        write_file(&config, b"\x7fELF\x02\x01\x01\0not a program", 0o755);
+        let launcher = home.join(".local/bin/codex");
+        link(&config, &launcher);
+        assert!(!check(&launcher, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+
+        // Anything else under ~/.codex is not a program path either.
+        let sessions = home.join(".codex/sessions/run/codex");
+        write_file(&sessions, b"\x7fELF\x02\x01\x01\0not a program", 0o755);
+        assert!(!check(&sessions, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+
+        // A link from a shell-installer path to an untrusted open folder is
+        // refused for anyone able to change it.
+        let outside = root.join("outside");
+        let target = outside.join("codex");
+        write_file(&target, b"\x7fELF\x02\x01\x01\0evil", 0o755);
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let escape = home.join(".codex/bin/codex-escape");
+        link(&target, &escape);
+        // `check_codex_limited` is called directly on the escaped path: the
+        // path is not in a program folder, so it is refused as can't tell.
+        let t = check(&escape, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+
+        // A foreign account's program is refused as other-account.
+        let other = Fake {
+            owner: Some(4242),
+            ..Fake::default()
+        };
+        let good = home.join(".codex/bin/codex-good");
+        write_file(&good, b"\x7fELF\x02\x01\x01\0codex", 0o755);
+        let t = check(&good, &other, MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::OtherAccount);
+    }
+
+    #[test]
+    fn npm_node_script_is_trusted_and_a_wrong_package_is_refused() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (home, pkg, script, node, bin) = npm(&root);
+        let marker = root.join("executed-marker");
+        write_file(
+            &node,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()).as_bytes(),
+            0o755,
+        );
+        write_file(&home.join(".codex/auth.json"), b"secret", 0o000);
+        write_file(&home.join(".codex/config.toml"), b"model = \"x\"", 0o000);
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.kind, Kind::Codex);
+        assert_eq!(t.shape, claude::Shape::EnvNode);
+        assert_eq!(t.node.as_deref(), Some(node.as_path()));
+        assert_eq!(t.package.as_deref(), Some(pkg.as_path()));
+        let h = t.hash.as_ref().expect("hash");
+        assert_eq!(h.program, std::fs::canonicalize(&script).unwrap());
+        assert!(h.node_sha256.as_ref().is_some_and(|s| s.len() == 64));
+        assert!(!marker.exists(), "the trust check ran Node");
+        // A dependency anyone can change is found by the package walk.
+        write_file(
+            &pkg.join("node_modules/dep/index.js"),
+            b"module.exports=2;",
+            0o666,
+        );
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        assert_eq!(t.report.worst().unwrap().role, Role::InstallFolder);
+        // A Codex launcher pointing at Claude Code's package is not Codex.
+        write_file(
+            &pkg.join("node_modules/dep/index.js"),
+            b"module.exports=1;",
+            0o644,
+        );
+        write_file(
+            &pkg.join("package.json"),
+            br#"{"name":"@anthropic-ai/claude-code"}"#,
+            0o644,
+        );
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::CannotTell);
+        assert_eq!(t.report.worst().unwrap().role, Role::InstallFolder);
+        // Too large a package tree is refused with its own reason.
+        write_file(
+            &pkg.join("package.json"),
+            br#"{"name":"@openai/codex"}"#,
+            0o644,
+        );
+        for i in 0..40 {
+            write_file(&pkg.join(format!("lib/m{i}.js")), b"x", 0o644);
+        }
+        let t = check(&bin, &Fake::default(), 10);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::TooLarge);
+        assert!(t.hash.is_none());
+    }
+
+    #[test]
+    fn homebrew_link_and_hash_recheck_before_a_card() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let real = root.join("opt/homebrew/Cellar/codex/0.180.0/bin/codex");
+        write_file(&real, b"\x7fELF\x02\x01\x01\0codex brew", 0o755);
+        let bin = root.join("opt/homebrew/bin/codex");
+        link(&real, &bin);
+        let _closed = stand_in::set(&root, Arc::new(stand_in::Closed));
+        let mut t = check_codex(&bin, &scratch, MAX_WALK_TIME);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.kind, Kind::Codex);
+        let old_hash = t.hash.clone().unwrap();
+        assert!(t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.hash.as_ref(), Some(&old_hash));
+        // Same bytes: no recheck. Changed bytes: rechecked with Codex rules.
+        write_file(&real, b"\x7fELF\x02\x01\x01\0changed safely", 0o755);
+        assert!(t.before_card(&scratch, MAX_WALK_TIME));
+        let new_hash = t.hash.clone().unwrap();
+        assert_ne!(new_hash.sha256, old_hash.sha256);
+        // Changed to bytes anyone can change: refused before it serves.
+        write_file(&real, b"\x7fELF\x02\x01\x01\0changed badly", 0o666);
+        assert!(!t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        assert!(t.hash.is_none());
+        // Removed before the card: refused as missing.
+        std::fs::remove_file(&real).unwrap();
+        assert!(!t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Missing);
+    }
+
+    #[test]
+    fn codex_trust_and_version_are_checked_in_the_right_order_without_running() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (_home, _pkg, _script, _node, bin) = npm(&root);
+        let r = judge_codex_candidate(
+            Candidate {
+                program: &bin,
+                version_ok: true,
+            },
+            &scratch,
+            MAX_WALK_TIME,
+        );
+        assert_eq!(r.verdict, CandidateVerdict::Allowed);
+        assert!(r.trust.allows_new());
+        assert_eq!(r.trust.kind, Kind::Codex);
+        let r = judge_codex_candidate(
+            Candidate {
+                program: &bin,
+                version_ok: false,
+            },
+            &scratch,
+            MAX_WALK_TIME,
+        );
+        assert_eq!(r.verdict, CandidateVerdict::VersionNotAccepted);
+        // Trust refused: version is not considered, nothing is run.
+        let marker = root.join("version-read-marker");
+        let bad = root.join("bad/codex");
+        write_file(
+            &bad,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()).as_bytes(),
+            0o777,
+        );
+        for version_ok in [true, false] {
+            let r = judge_codex_candidate(
+                Candidate {
+                    program: &bad,
+                    version_ok,
+                },
+                &scratch,
+                MAX_WALK_TIME,
+            );
+            assert_eq!(r.verdict, CandidateVerdict::TrustRefused, "{version_ok}");
+            assert!(!marker.exists());
+        }
+    }
+}

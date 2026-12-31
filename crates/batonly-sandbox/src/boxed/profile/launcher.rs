@@ -249,6 +249,7 @@ impl MacBoxLauncher {
         }
         request.agent_program = resolve_agent_program(
             &request.real_home,
+            request.agent,
             &request.agent_program,
             request.codex_program_dir.as_deref(),
         )?;
@@ -258,6 +259,7 @@ impl MacBoxLauncher {
         render_profile(&request)?;
         validate_agent_program(
             &request.real_home,
+            request.agent,
             &request.agent_program,
             request.codex_program_dir.as_deref(),
         )?;
@@ -947,15 +949,17 @@ fn resolve_launcher_leaf(path: &Path, label: &str) -> Result<PathBuf, BoxError> 
 
 fn resolve_agent_program(
     real_home: &Path,
+    agent: ProfileAgent,
     program: &Path,
     allowed_codex_dir: Option<&Path>,
 ) -> Result<PathBuf, BoxError> {
-    validate_agent_program(real_home, program, allowed_codex_dir)?;
+    validate_agent_program(real_home, agent, program, allowed_codex_dir)?;
     resolve_launcher_leaf(program, "agent program")
 }
 
 fn validate_agent_program(
     real_home: &Path,
+    agent: ProfileAgent,
     program: &Path,
     allowed_codex_dir: Option<&Path>,
 ) -> Result<(), BoxError> {
@@ -976,13 +980,16 @@ fn validate_agent_program(
         )));
     }
     let canonical = fs::canonicalize(program)?;
-    if let Some(dir) = allowed_codex_dir
-        && let Ok(dir) = fs::canonicalize(dir)
-        && canonical.starts_with(&dir)
-    {
-        return Ok(());
+    // Codex installed by its shell installer is allowed only inside the one
+    // explicit program folder under ~/.codex; every other sensitive folder
+    // still refuses it.
+    let covered_by_codex_program_dir = agent == ProfileAgent::Codex
+        && allowed_codex_dir
+            .and_then(|dir| fs::canonicalize(dir).ok())
+            .is_some_and(|dir| canonical.starts_with(&dir));
+    if !covered_by_codex_program_dir {
+        reject_inside_sensitive(real_home, &canonical, "agent program")?;
     }
-    reject_inside_sensitive(real_home, &canonical, "agent program")?;
     Ok(())
 }
 
