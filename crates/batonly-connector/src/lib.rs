@@ -66,6 +66,7 @@ pub mod control_client;
 pub mod daemon;
 pub mod disclosure;
 pub mod discovery;
+pub mod friend_folder;
 pub mod friends_key;
 pub mod identity_handle;
 pub mod ids;
