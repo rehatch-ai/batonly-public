@@ -9472,7 +9472,7 @@ pub fn check_copies_served(cfg: &ConnectorConfig) -> Result<(), String> {
         RuntimeConfig::Fake { .. } => "fake",
         RuntimeConfig::Openclaw { .. } => "openclaw",
         RuntimeConfig::Hermes { .. } => "hermes",
-        RuntimeConfig::Boxed {} => "box",
+        RuntimeConfig::Boxed {} => "boxed",
     };
     if let Some(why) = copies_blocker(&cfg.runtime) {
         return Err(format!(

@@ -207,6 +207,10 @@ impl AgentFinder for DesktopAgentFinder {
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
         self.found_agents()
     }
+
+    fn program(&self, kind: AgentKind) -> Option<PathBuf> {
+        self.programs.program(kind)
+    }
 }
 
 type EnvLookup = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;

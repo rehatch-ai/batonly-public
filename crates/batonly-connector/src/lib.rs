@@ -57,6 +57,7 @@ pub mod approval_view;
 pub mod audit;
 pub mod blob;
 pub mod box_live;
+pub mod box_paths;
 pub mod box_runtime;
 pub mod box_probe;
 pub mod box_skills;

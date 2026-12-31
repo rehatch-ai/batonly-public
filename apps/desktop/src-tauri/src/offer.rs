@@ -128,6 +128,7 @@ pub(crate) fn setup_of(dir: &std::path::Path) -> Result<Setup, IpcError> {
             ("hermes", model.as_ref().is_some_and(|m| m.friends))
         }
         RuntimeConfig::Openclaw { .. } => ("openclaw", false),
+        RuntimeConfig::Boxed {} => ("boxed", false),
         RuntimeConfig::Fake { .. } => return Err(not()),
     };
     let tool_profile_removed =

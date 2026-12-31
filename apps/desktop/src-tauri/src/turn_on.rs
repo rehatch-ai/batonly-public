@@ -113,6 +113,9 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
             .get("openclaw")
             .is_some_and(|o| o.get("program") == Some(&Value::Bool(true)) && ok(o)),
         RuntimeChoice::Hermes => detected.get("hermes").is_some_and(ok),
+        RuntimeChoice::Boxed => detected
+            .get("boxed")
+            .is_some_and(|b| b.is_object() && b.get("agent").is_some_and(Value::is_string)),
     }
 }
 
@@ -120,9 +123,13 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
 /// one in the fixed order, OpenClaw then Hermes (as `PROGRAM_ORDER` and
 /// `canShare` in the app).
 pub(crate) fn pick(detected: &Value) -> Option<RuntimeChoice> {
-    [RuntimeChoice::Openclaw, RuntimeChoice::Hermes]
-        .into_iter()
-        .find(|r| ready(detected, *r))
+    [
+        RuntimeChoice::Boxed,
+        RuntimeChoice::Openclaw,
+        RuntimeChoice::Hermes,
+    ]
+    .into_iter()
+    .find(|r| ready(detected, *r))
 }
 
 /// The program a first turn-on sets up (C44 part 2b, Steerer's ruling B):
@@ -161,6 +168,7 @@ fn name(r: RuntimeChoice) -> &'static str {
     match r {
         RuntimeChoice::Openclaw => "openclaw",
         RuntimeChoice::Hermes => "hermes",
+        RuntimeChoice::Boxed => "boxed",
     }
 }
 
@@ -171,6 +179,9 @@ fn name(r: RuntimeChoice) -> &'static str {
 /// OpenClaw when neither is ready), `other` the one its link chooses.
 /// Null with one program found or none: no line and no link.
 pub(crate) fn programs(detected: &Value) -> Value {
+    if detected.get("boxed").is_some_and(|v| !v.is_null()) {
+        return Value::Null;
+    }
     let found = |k: &str| detected.get(k).is_some_and(|v| !v.is_null());
     if !(found("openclaw") && found("hermes")) {
         return Value::Null;
@@ -179,6 +190,7 @@ pub(crate) fn programs(detected: &Value) -> Value {
     let other = match shares {
         RuntimeChoice::Openclaw => RuntimeChoice::Hermes,
         RuntimeChoice::Hermes => RuntimeChoice::Openclaw,
+        RuntimeChoice::Boxed => RuntimeChoice::Openclaw,
     };
     json!({"shares": name(shares), "other": name(other)})
 }
@@ -475,10 +487,10 @@ pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
     if let Some(r) = runtime {
         e.params
             .insert("runtime".to_owned(), Value::String(r.to_owned()));
-        let choice = if r == "openclaw" {
-            RuntimeChoice::Openclaw
-        } else {
-            RuntimeChoice::Hermes
+        let choice = match r {
+            "openclaw" => RuntimeChoice::Openclaw,
+            "boxed" => RuntimeChoice::Boxed,
+            _ => RuntimeChoice::Hermes,
         };
         say_not_found(&mut e, detected, choice);
     }

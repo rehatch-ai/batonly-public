@@ -880,19 +880,7 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
             "for tests only",
         )),
         RuntimeConfig::Boxed {} => {
-            let connector_data = o
-                .data_dir
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| o.data_dir.clone());
-            // `o.data_dir` is the connector's folder; the box data root is
-            // resolved from it (default provider folder reads the app's).
-            let connector_data = if super::config_path(&o.data_dir).exists() {
-                o.data_dir.clone()
-            } else {
-                connector_data
-            };
-            let root = crate::box_paths::resolve_box_root(&connector_data);
+            let root = crate::box_paths::resolve_box_root(&o.data_dir);
             let paths = crate::box_paths::BoxPaths::new(root);
             match paths.load_setup() {
                 Ok(setup) => {

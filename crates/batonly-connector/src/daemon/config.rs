@@ -3014,10 +3014,46 @@ pub async fn build_runtime_for_mode3(
             }
             if mode2.is_some() {
                 return Err(ConfigError(
-                    "[mode2] is not available with [runtime] kind = \"box\"".into(),
+                    "[mode2] is not available with [runtime] kind = \"boxed\"".into(),
                 ));
             }
-            let request = crate::box_runtime::request_for_config(connector_dir)?;
+            let connector_data_dir = connector_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| connector_dir.to_path_buf());
+            let box_root = crate::box_paths::resolve_box_root(&connector_data_dir);
+            let setup = crate::box_paths::BoxPaths::new(&box_root)
+                .load_setup()
+                .map_err(|e| {
+                    ConfigError(format!(
+                        "[runtime] kind = \"boxed\": {}",
+                        e.code()
+                    ))
+                })?;
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .filter(|h| h.is_absolute())
+                .ok_or_else(|| {
+                    ConfigError(
+                        "[runtime] kind = \"boxed\": the user home folder is unavailable".into(),
+                    )
+                })?;
+            let real_home = batonly_sandbox::boxed::resolve_box_path(&home).map_err(|_| {
+                ConfigError(
+                    "[runtime] kind = \"boxed\": the user home folder is unavailable".into(),
+                )
+            })?;
+            let agent = crate::box_runtime::BoxAgent::from_id(setup.agent.id()).ok_or_else(|| {
+                ConfigError("[runtime] kind = \"boxed\": box_agent_unsupported".into())
+            })?;
+            let request = crate::box_runtime::BoxRuntimeRequest {
+                connector_data_dir,
+                box_data_dir: box_root,
+                real_home,
+                agent,
+                program: setup.program,
+            };
             let adapter = crate::box_runtime::build_box_runtime(&request)?;
             Ok(plain(adapter))
         }
