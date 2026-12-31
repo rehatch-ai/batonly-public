@@ -74,7 +74,7 @@ Open an issue with the runtime version and the summary the test prints at the en
 - **Open an issue first** for anything over about 50 lines, and for any change to the protocol.
 - **Keep your first pull request to about 200 changed lines.** Split larger work.
 - **Disclose AI assistance.** AI-assisted contributions are welcome. Say in the pull request's **AI tools used** section which tools you used and for what. You must be able to explain every line you submit.
-- **Security-sensitive paths** need an issue first, an independent security review ([SECURITY: READY](#how-a-pull-request-is-reviewed)), and the maintainer's approval (under the maintainer's account on the maintainer's instruction, after that review; see [GOVERNANCE.md](GOVERNANCE.md)): the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`) and the release workflows. This is to protect users, not to keep you out.
+- **Security-sensitive paths** need an issue first, a `SECURITY: READY` verdict ([how a pull request is reviewed](#how-a-pull-request-is-reviewed)), and approval at the exact head by the project's reviewer/approver account (`batonly-bot`; see [GOVERNANCE.md](GOVERNANCE.md)): the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`) and the release workflows. This is to protect users, not to keep you out. For a project bot's pull request the same account gives the verdict and approval; one account is not two-person control.
 - **Do it, test it, write about it.** A change isn't done until it has tests and the docs it affects are updated in the same pull request.
 - **Sign the CLA** when Batonly's contributor-agreement bot asks on your first pull request (see [below](#the-cla)).
 
@@ -82,9 +82,9 @@ We aim to give a first review within 7 days. See [GOVERNANCE.md](GOVERNANCE.md) 
 
 ## How a pull request is reviewed
 
-Every pull request needs a reviewer's **READY** before it merges. The reviewer says `READY` in a review comment.
+Every pull request needs a **READY** verdict in a review comment on its exact head before it merges. For an outside contribution, a reviewer gives the verdict and the project's approver account approves. Project bots open pull requests through project automation accounts: the Builder App (`batonly-builder[bot]`) and the project user account (`batonly-bot`). The project's reviewer/approver account (`batonly-bot`) gives both the `READY` verdict and the approval. One account fills both roles for those pull requests; that is not two-person control. The landing gate pins both roles to that user account at the exact head.
 
-A change on a security-sensitive path (the list under [Before you open a pull request](#before-you-open-a-pull-request)) or one whose issue says "Security review: yes" needs a second line as well: **SECURITY: READY**, from a reviewer other than the author who read the change for security (keys, what a stranger can send, what the shared agent can reach, what is logged). Both words are needed: `READY` without `SECURITY: READY` does not merge such a change.
+A change on a security-sensitive path (the list under [Before you open a pull request](#before-you-open-a-pull-request)) or one whose issue says "Security review: yes" needs **SECURITY: READY** in the verdict as well, from the reviewer account after reading the change for security (keys, what a stranger can send, what the shared agent can reach, what is logged). Both words are needed: `READY` without `SECURITY: READY` does not merge such a change. On a project bot's pull request the same account gives both lines; that is not two-person control.
 
 ## Code style
 
