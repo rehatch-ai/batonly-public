@@ -113,6 +113,29 @@ describe("where My agent stands", () => {
   it("says no agent when no program is found", async () => {
     expect(await readMyAgent(reads({}))).toEqual({ at: "none" });
   });
+  it("treats a completed box setup as ready to share without checking OpenClaw or Hermes", async () => {
+    const r = reads({});
+    r.boxReady = vi.fn(async () => true);
+    expect(await readMyAgent(r)).toEqual({ at: "box" });
+    expect(r.boxReady).toHaveBeenCalledTimes(1);
+    expect(r.detect).not.toHaveBeenCalled();
+  });
+  it("a box setup not complete still goes through the existing detection", async () => {
+    const r = reads({ found: view([ready("openclaw")]) });
+    r.boxReady = vi.fn(async () => false);
+    expect(await readMyAgent(r)).toEqual({ at: "new", runtime: "openclaw" });
+    expect(r.detect).toHaveBeenCalledTimes(1);
+  });
+  it("a completed box setup with sharing off is still off, and with sharing running is ready", async () => {
+    const off = reads({ off: true });
+    off.boxReady = vi.fn(async () => true);
+    expect(await readMyAgent(off)).toEqual({ at: "off" });
+    expect(off.boxReady).not.toHaveBeenCalled();
+    const on = reads({ running: true });
+    on.boxReady = vi.fn(async () => true);
+    expect(await readMyAgent(on)).toEqual({ at: "ready" });
+    expect(on.boxReady).not.toHaveBeenCalled();
+  });
   it("is the one C50 screen, with 'Check again', when a read fails", async () => {
     const s = await readMyAgent(reads({ found: Object.assign(new Error("x"), { code: "share_detect_busy" }) }));
     expect(s.at).toBe("failed");

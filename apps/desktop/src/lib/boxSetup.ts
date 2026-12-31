@@ -39,6 +39,13 @@ export type BoxSetupCompleted = {
   words_version: number;
 };
 
+/** The saved completion summary (`box_setup_record`): read only, no finder or sign-in calls. */
+export type BoxSetupRecord = {
+  complete: boolean;
+  agent: "claude-code" | "codex" | null;
+  version: string | null;
+};
+
 export type BoxSetupView = {
   complete: boolean;
   agent: BoxSetupAgent | null;

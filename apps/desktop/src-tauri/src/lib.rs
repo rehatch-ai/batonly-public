@@ -2091,6 +2091,7 @@ pub fn run() {
             background_settings,
             box_setup::box_setup_accept,
             box_setup::box_setup_continue,
+            box_setup::box_setup_record,
             box_setup::box_setup_sign_in,
             box_setup::box_setup_skill,
             box_setup::box_setup_state,

@@ -41,6 +41,7 @@
     reads = {
       running: shareFlowApi.showsSharing,
       setUpOff: shareFlowApi.canSetUpAgain,
+      boxReady: () => api.boxSetupRecord().then((r) => r.complete === true),
       detect: shareSetupApi.detect,
     },
     anybody = async () => {
@@ -225,7 +226,7 @@
   <section class="my-agent" data-testid="my-agent">
     {#if now === null}
       {#if slow}<p class="muted" role="status" data-testid="my-agent-looking">{LOOKING}</p>{/if}
-    {:else if now.at === "ready" || now.at === "new"}
+    {:else if now.at === "ready" || now.at === "new" || now.at === "box"}
       <!-- C52: the one switch, where sharing runs (or can't be told); a turn-off reads this page again. -->
       {#if now.at === "ready"}<SharingSwitch onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} />{/if}
       {#if !hasCards}<p data-testid="my-agent-no-cards">{NO_CARDS}</p>{/if}

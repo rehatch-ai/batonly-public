@@ -82,7 +82,6 @@ impl AgentPrograms {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(any(all(test, unix), target_os = "macos"))]
     #[allow(dead_code)]
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
         self.found
@@ -546,9 +545,82 @@ impl SignIn for DesktopSignIn {
     }
 }
 
+/// The saved completion summary, read without running the finder, skills or
+/// sign-in again. `complete` is true only for a valid completed record for
+/// Claude Code or Codex.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoxSetupRecord {
+    /// Whether setup is complete.
+    pub complete: bool,
+    /// The agent setup finished for (`claude-code` or `codex`), when complete.
+    pub agent: Option<&'static str>,
+    /// The agent's version at completion, when recorded.
+    pub version: Option<String>,
+}
+
+/// The completion record at `state_dir/box-setup.json`, read only. A missing,
+/// unreadable, oversized or invalid record reads as not complete.
+#[must_use]
+pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
+    let none = BoxSetupRecord {
+        complete: false,
+        agent: None,
+        version: None,
+    };
+    let path = state_dir.join(batonly_box_setup::SETUP_RECORD_FILE);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return none;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
+        return none;
+    }
+    let Ok(text) = fs::read_to_string(&path) else {
+        return none;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return none;
+    };
+    if value.get("completed").and_then(serde_json::Value::as_bool) != Some(true) {
+        return none;
+    }
+    if value.get("version").and_then(serde_json::Value::as_u64)
+        != Some(u64::from(batonly_box_setup::SETUP_RECORD_VERSION))
+    {
+        return none;
+    }
+    if value
+        .get("words_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(batonly_box_setup::SHARING_STEP_WORDS_VERSION))
+        || value.get("words").and_then(serde_json::Value::as_str)
+            != Some(batonly_box_setup::SHARING_STEP_WORDS)
+        || value.get("tick").and_then(serde_json::Value::as_str)
+            != Some(batonly_box_setup::SHARING_STEP_TICK)
+    {
+        return none;
+    }
+    let agent = match value.get("agent").and_then(serde_json::Value::as_str) {
+        Some("claude-code") => "claude-code",
+        Some("codex") => "codex",
+        _ => return none,
+    };
+    let version = value
+        .get("agent_version")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .map(str::to_owned);
+    BoxSetupRecord {
+        complete: true,
+        agent: Some(agent),
+        version,
+    }
+}
+
 /// The app's setup flow, managed in Tauri's state.
 pub struct BoxSetupState {
     setup: Arc<SetupOnce>,
+    data_dir: PathBuf,
 }
 
 impl BoxSetupState {
@@ -565,7 +637,14 @@ impl BoxSetupState {
                 Arc::new(DesktopSkills::new(&data_dir)),
                 Arc::new(DesktopSignIn::new(&data_dir, real_home(), programs)),
             )),
+            data_dir,
         }
+    }
+
+    /// The saved completion summary (read only; no finder, skills or sign-in).
+    #[must_use]
+    pub fn record(&self) -> BoxSetupRecord {
+        record_at(&self.data_dir)
     }
 }
 
@@ -588,6 +667,15 @@ fn coded(error: &SetupError) -> IpcError {
 #[tauri::command]
 pub async fn box_setup_state(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
     off_main(&state, SetupOnce::view).await
+}
+
+/// The saved completion summary only (no finder, skills or sign-in calls):
+/// lets "My agent" know setup is complete without the OpenClaw/Hermes check.
+// Tauri commands receive owned arguments by design.
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn box_setup_record(state: State<'_, BoxSetupState>) -> BoxSetupRecord {
+    state.record()
 }
 
 /// Tick or clear the one box accepting the approved sharing-step words.
@@ -666,6 +754,61 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        assert!(!record_at(&root).complete);
+        let record = |completed: bool, agent: &str, words: &str| {
+            format!(
+                "{{\"version\":{},\"completed\":{},\"agent\":\"{agent}\",\"agent_version\":\"0.180.0\",\"words_version\":{},\"words\":\"{words}\",\"tick\":\"{}\"}}",
+                batonly_box_setup::SETUP_RECORD_VERSION,
+                completed,
+                batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+                batonly_box_setup::SHARING_STEP_TICK
+            )
+        };
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record(false, "claude-code", batonly_box_setup::SHARING_STEP_WORDS),
+        );
+        assert!(!record_at(&root).complete);
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record(true, "codex", batonly_box_setup::SHARING_STEP_WORDS),
+        );
+        assert_eq!(
+            record_at(&root),
+            BoxSetupRecord {
+                complete: true,
+                agent: Some("codex"),
+                version: Some("0.180.0".to_owned()),
+            }
+        );
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record(true, "codex", "stale words"),
+        );
+        assert!(!record_at(&root).complete);
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record(true, "other", batonly_box_setup::SHARING_STEP_WORDS),
+        );
+        assert!(!record_at(&root).complete);
+        #[cfg(unix)]
+        {
+            let target = root.join("real-box-setup.json");
+            write_file(
+                &target,
+                &record(true, "codex", batonly_box_setup::SHARING_STEP_WORDS),
+            );
+            let link = root.join(SETUP_RECORD_FILE);
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(!record_at(&root).complete);
+        }
     }
 
     #[test]
