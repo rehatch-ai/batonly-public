@@ -107,6 +107,9 @@ fn setup_is_off_by_default_and_only_switched_on_skills_are_copied() {
     assert!(!raw.contains(h.sign_in.token()));
 }
 
+// Phase 3 box setup is supported on macOS and Linux only; Windows is not a
+// supported box host (`/opt/...` is not an absolute program path there).
+#[cfg(unix)]
 #[test]
 fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);

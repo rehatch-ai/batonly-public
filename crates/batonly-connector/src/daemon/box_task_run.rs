@@ -1204,6 +1204,9 @@ mod tests {
             self.kills.lock().unwrap().clone()
         }
 
+        // Used by the Unix card-path happy-path test below; Windows is not
+        // a supported Phase 3 box host.
+        #[cfg(unix)]
         fn inputs(&self) -> Vec<(String, Vec<u8>)> {
             self.inputs.lock().unwrap().clone()
         }
@@ -1340,6 +1343,9 @@ mod tests {
         }
     }
 
+    // Phase 3 box task runs are supported on macOS and Linux only; Windows
+    // is not a supported box host (its relative result paths use `\\`).
+    #[cfg(unix)]
     #[tokio::test]
     async fn happy_path_copies_attachments_in_and_results_out() {
         let root = tempfile::tempdir().unwrap();

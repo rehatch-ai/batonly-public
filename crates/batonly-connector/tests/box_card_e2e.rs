@@ -60,7 +60,8 @@ use batonly_connector::shared_skills::{
 use batonly_connector::store::TaskStore;
 use batonly_core::a2a::{A2aRequest, JsonRpcResponse, TaskState};
 use batonly_core::blob::BlobRef;
-use batonly_core::types::{DeviceId, Uuid7};
+use batonly_core::grant::SkillPolicy;
+use batonly_core::types::{DeviceId, Mode, Uuid7};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -68,6 +69,7 @@ const EXT: &str = "https://batonly.ai/ext/task/v1";
 const GRANT: &str = "019a7a3e-4000-7000-8000-000000000001";
 const AGENT: &str = "research";
 const SKILL: &str = "summarise";
+const SKILL_BOX: &str = "x15-note-report";
 const FRIEND_NOTE: &str = "BATONLY-E2E friend note: bring the blue folder.";
 const BOX_ANSWER: &str = "BATONLY-E2E box answer: summarized the note.";
 const BOX_FILE: &str = "BATONLY-E2E report file bytes\n";
@@ -396,6 +398,7 @@ struct Harness {
     runner: Arc<FakeBoxRunner>,
     gate: Arc<TestProbeGate>,
     tasks: Arc<BoxTasks>,
+    skill: &'static str,
     #[allow(dead_code)]
     fixture: BoxFixture,
     #[allow(dead_code)]
@@ -490,6 +493,142 @@ fn harness(agent: BoxAgent, scripts: Vec<Script>, policy: TaskPolicy) -> Harness
         runner,
         gate,
         tasks,
+        skill: SKILL,
+        fixture,
+        app_dir,
+    }
+}
+
+/// A card-path harness whose skill is the Phase 3 box setup's switched-on
+/// skill (`x15-note-report`, no `card.md` file) synced from the canonical
+/// box data folder into the connector's owner-skills store. Its card's file
+/// switch comes from that sync, not a manual test setting.
+fn harness_box_skill(scripts: Vec<Script>, policy: TaskPolicy) -> Harness {
+    let fixture = BoxFixture::new(BoxAgent::ClaudeCode);
+    let skill_dir = fixture
+        .box_data
+        .join("switched-on/claude-code")
+        .join(SKILL_BOX);
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: x15-note-report\ndescription: Read an attached note and write a one-line report\n---\nRead the attached note and write report.txt with a one-line summary of it. Then say in your answer what you wrote.\n",
+    )
+    .unwrap();
+    let switches = fixture.box_data.join("skills-switches");
+    fs::create_dir_all(&switches).unwrap();
+    fs::write(
+        switches.join("claude-code.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "agent": "claude-code",
+            "enabled": [SKILL_BOX]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for dir in [&switches, &skill_dir] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for file in [
+            switches.join("claude-code.json"),
+            skill_dir.join("SKILL.md"),
+        ] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    let cdir = fixture.connector_data.join("connector");
+    let text = "[runtime]\nkind = \"boxed\"\n\n[[agents]]\nid = \"research\"\nname = \"Research\"\ndescription = \"\"\nskills = [{ id = \"general\", name = \"General\", description = \"Any task: the agent may use every tool it has\" }]\n";
+    fs::write(cdir.join("connector.toml"), text).unwrap();
+    let mut cfg = ConnectorConfig::parse(text).unwrap();
+    let setup = batonly_connector::daemon::owner_skills_at_start_with_box(
+        &mut cfg,
+        &cdir,
+        Some(&fixture.box_data),
+    )
+    .expect("boxed owner setup");
+    assert!(
+        setup
+            .roots
+            .iter()
+            .any(|r| r.kind == o::RootKind::BoxSwitchedOn)
+    );
+    assert!(cfg.agents[0].skills.iter().any(|s| s.id == SKILL_BOX));
+    let view = o::view(&cdir, AGENT).unwrap();
+    assert!(view.on.contains(SKILL_BOX));
+    let settings = view.cards.clone().unwrap();
+    assert!(settings.get(SKILL_BOX).unwrap().files);
+
+    let mut offer = common::offer();
+    offer.skills = [SKILL_BOX.to_owned()].into_iter().collect();
+    offer.mode3_skills = [SKILL_BOX.to_owned()].into_iter().collect();
+    offer.modes = [Mode::BHosts].into_iter().collect();
+    offer.skill_labels = [(
+        SKILL_BOX.to_owned(),
+        batonly_connector::cards::Label {
+            name: "X15 note report".into(),
+        },
+    )]
+    .into();
+    offer.owner_dir = Some(cdir.clone());
+
+    let runner = FakeBoxRunner::new(scripts);
+    let gate = Arc::new(TestProbeGate::default());
+    let tasks = box_tasks(&fixture, Arc::clone(&runner), Arc::clone(&gate), policy);
+    let adapter = adapter_for(&fixture, BoxAgent::ClaudeCode, Arc::clone(&tasks));
+    assert_eq!(adapter.info().kind, "boxed");
+    let app_dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(common::now().plus_seconds(-3600));
+    clock.set(common::now());
+    let blobs = Arc::new(MemoryBlobStore::new());
+    let orch = Orchestrator::new(Deps {
+        store: TaskStore::open(&app_dir.path().join("tasks.db")).unwrap(),
+        adapter,
+        outbox: Arc::new(MemoryOutbox::new()),
+        blobs: blobs.clone(),
+        proxy: Arc::new(NoProxy),
+        hook: Arc::new(AskRequester),
+        clock: Arc::new(clock),
+        offers: [(AGENT.to_owned(), offer)].into(),
+        config: Config {
+            ready_wait: Duration::from_secs(2),
+            ready_poll: Duration::from_millis(1),
+            cancel_timeout: Duration::from_secs(1),
+            ..Config::default()
+        },
+        unverified: Arc::new(|_: &DeviceId| false),
+    });
+    let mut grant = common::grant();
+    grant.agents[0]
+        .skills
+        .insert(SKILL_BOX.to_owned(), SkillPolicy::Auto);
+    orch.store().put_grant(&grant).unwrap();
+    let hook = Arc::new(Hook::default());
+    let label = batonly_connector::cards::Label {
+        name: "X15 note report".into(),
+    };
+    let card = batonly_connector::cards::cards_of(&settings, [(SKILL_BOX, &label)])
+        .remove(SKILL_BOX)
+        .unwrap();
+    hook.records.lock().unwrap().insert(
+        format!("{GRANT}/{AGENT}/{SKILL_BOX}"),
+        SentenceRecord {
+            card_revision: 2,
+            sentence: card.sentence.fingerprint(),
+        },
+    );
+    orch.set_cards_hook(hook);
+    Harness {
+        orch,
+        blobs,
+        runner,
+        gate,
+        tasks,
+        skill: SKILL_BOX,
         fixture,
         app_dir,
     }
@@ -503,15 +642,17 @@ fn message(context: &str, parts: &Value) -> Value {
     json!({"messageId": new_id(), "contextId": context, "role": "ROLE_USER", "parts": parts})
 }
 
-fn first_pass() -> Value {
-    json!({
-        "grant_id": GRANT,
-        "grant_revision": 3,
-        "agent_id": AGENT,
-        "mode": 1,
-        "skill_id": SKILL,
-        "card": {"gaps": ["what you need"], "card_revision": 2}
-    })
+impl Harness {
+    fn first_pass(&self) -> Value {
+        json!({
+            "grant_id": GRANT,
+            "grant_revision": 3,
+            "agent_id": AGENT,
+            "mode": 1,
+            "skill_id": self.skill,
+            "card": {"gaps": ["what you need"], "card_revision": 2}
+        })
+    }
 }
 
 impl Harness {
@@ -530,7 +671,7 @@ impl Harness {
                         {"text": "Please keep it short for my report."},
                         self.file()
                     ]))}},
-            "task": first_pass()
+            "task": self.first_pass()
         }))
         .unwrap();
         self.orch
@@ -800,4 +941,66 @@ fn frozen_config_kind_and_box_setup_record_names() {
     let setup = paths.load_setup().unwrap();
     assert_eq!(setup.agent.id(), "claude-code");
     assert_eq!(setup.program, fixture.program);
+}
+
+#[tokio::test]
+async fn box_card_e2e_switched_on_box_skill_takes_a_file_and_returns_its_report() {
+    let h = harness_box_skill(
+        vec![Script::AnswerAndFile],
+        TaskPolicy {
+            daily_task_limit: Some(1),
+            max_task_duration: Duration::from_mins(5),
+        },
+    );
+    let response = h.send_card("019a7a3e-7e00-7000-8000-0000000000f1").await;
+    let card = h
+        .settle(&response)
+        .await
+        .expect("the switched-on box skill card created a task");
+    assert_eq!(card.state, TaskState::Completed, "{:?}", card.meta);
+
+    // The card's one file (attached by the friend through the existing A2A
+    // file part) reached the box runner; the skill's card is the synced box
+    // skill, not "Something else".
+    assert_eq!(h.gate.before.load(Ordering::SeqCst), 1);
+    let records = h.runner.records();
+    assert_eq!(records.len(), 1);
+    assert!(
+        records[0].text.contains("what you need")
+            && records[0]
+                .text
+                .contains("Please keep it short for my report."),
+        "runner text: {:?}",
+        records[0].text
+    );
+    assert_eq!(records[0].agent.as_deref(), Some("claude-code"));
+    assert_eq!(
+        records[0].input_files.get("notes.txt").map(Vec::as_slice),
+        Some(FRIEND_NOTE.as_bytes())
+    );
+
+    // Answer text + report.txt file come back as the existing card artifacts.
+    let text = result_text(&card);
+    assert!(text.contains(BOX_ANSWER), "answer text: {text:?}");
+    let file_part = card
+        .artifacts
+        .iter()
+        .flat_map(|a| a.parts.iter())
+        .find(|p| p.filename.as_deref() == Some("report.txt"))
+        .or_else(|| {
+            card.artifacts
+                .iter()
+                .flat_map(|a| a.parts.iter())
+                .find(|p| BlobRef::from_part(p).is_some())
+        })
+        .expect("one result file artifact");
+    assert_eq!(file_part.filename.as_deref(), Some("report.txt"));
+    let blob = BlobRef::from_part(file_part).expect("a blob file part");
+    assert_eq!(
+        h.blobs.contents(&blob.id).as_deref(),
+        Some(BOX_FILE.as_bytes())
+    );
+    let friend = Harness::friend_id();
+    assert_eq!(h.tasks.usage(&friend).unwrap().used, 1);
+    assert_eq!(h.tasks.usage(&"A".repeat(43)).unwrap().used, 0);
 }

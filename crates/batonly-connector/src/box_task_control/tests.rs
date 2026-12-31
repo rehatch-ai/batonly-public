@@ -11,6 +11,9 @@ use crate::daemon::box_task_run::{Attachment, RunRequest, RunnerExit, TaskRunner
 
 const DAY: i64 = 20_000;
 
+// The Phase 3 box host is supported on macOS and Linux, not Windows;
+// Windows is kept building this test module without these Unix-only cases.
+#[cfg_attr(windows, allow(dead_code))]
 enum Script {
     Output { path: String, bytes: Vec<u8> },
     Exit(i32),
@@ -368,6 +371,9 @@ async fn daily_limit_resets_at_utc_midnight_and_is_per_friend() {
     assert_eq!(entries[1].day, DAY);
 }
 
+// Phase 3 box task runs are supported on macOS and Linux only; Windows is
+// not a supported box host (the task-run path separators differ there).
+#[cfg(unix)]
 #[tokio::test]
 async fn history_keeps_the_x5_record_shape_and_survives_restart() {
     let fx = fixture(
