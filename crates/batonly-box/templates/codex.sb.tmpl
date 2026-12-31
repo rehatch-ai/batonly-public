@@ -1,0 +1,195 @@
+;; Batonly box: Codex sandbox profile (macOS sandbox-exec / Seatbelt)
+;;
+;; DEFAULT: DENY EVERYTHING. The agent runs with tools on and its own sandbox
+;; and approval prompts off (boxes cannot nest); this outer profile is the
+;; boundary.
+;;
+;; ALLOWED (only what is listed):
+;;   - processes + system runtime files needed to run the CLI and its shell tools
+;;   - this agent's installation executable/runtime (rendered below)
+;;   - read/write: ONE friend folder, THAT friend's separate settings home, and
+;;     the sharing-only sign-in folder (needed for OAuth refresh)
+;;   - read-only: switched-on skills (allow-list rendered below)
+;;   - network-outbound: ONLY loopback port __GATE_PORT__ (our one-port gate),
+;;     reached as 127.0.0.1 / localhost; no DNS, no LAN, no other localhost
+;;   - a few harmless local mach services (logger/opendirectory/cfprefs)
+;;
+;; DENIED explicitly / by default:
+;;   - DNS: mDNSResponder / dnssd mach services and every socket except the gate
+;;   - Keychain/Security: securityd, SecurityServer, trustd mach services
+;;   - real settings/sign-in/history: ~/.claude, ~/.codex, ~/.ssh, keychains,
+;;     Claude/Codex support dirs, Library, Desktop, Documents, Downloads
+;;   - all network other than the gate port: direct connections, LAN/home
+;;     network hosts, other localhost ports, inbound connections, unix sockets
+;;   - launching apps: open, osascript, launchctl binaries are denied, app
+;;     bundles are not executable, LaunchServices/Dock/WindowServer are denied
+;;   - file writes outside the friend folder, its settings home, sign-in folder
+;;
+(version 1)
+(deny default)
+
+;; ---------------------------------------------------------------------------
+;; Processes. Tools inside the box may spawn normal system/shell utilities, but
+;; launching apps and launchctl is explicitly denied below.
+;; ---------------------------------------------------------------------------
+(allow process-fork)
+(allow process-exec
+    (subpath "/bin")
+    (subpath "/sbin")
+    (subpath "/usr/bin")
+    (subpath "/usr/sbin")
+    (subpath "/usr/libexec")
+    (subpath "/usr/local")
+    (subpath "/opt/homebrew")
+    (subpath "/Library/Developer/CommandLineTools")
+    (subpath "/Library/Frameworks/Python.framework")
+    __AGENT_EXEC_RULES__
+)
+(allow signal (target self))
+
+;; Explicitly deny app launchers even though /usr/bin is executable above.
+(deny process-exec
+    (literal "/usr/bin/open")
+    (literal "/usr/bin/osascript")
+    (literal "/bin/launchctl")
+    (literal "/usr/bin/launchctl")
+    (literal "/usr/bin/ssh")
+    (literal "/usr/bin/scp")
+    (literal "/usr/bin/sftp")
+    (literal "/usr/bin/pbcopy")
+    (literal "/usr/bin/pbpaste")
+    (subpath "/Applications")
+    (subpath "/System/Applications")
+)
+
+;; ---------------------------------------------------------------------------
+;; File reads. System runtime + this agent's installation + one friend's
+;; sandboxed user data + switched-on skills only. Everything else is denied.
+;; ---------------------------------------------------------------------------
+(allow file-read*
+    (literal "/dev/null")
+    (literal "/dev/zero")
+    (literal "/dev/random")
+    (literal "/dev/urandom")
+    (literal "/dev/tty")
+    (subpath "/dev/fd")
+    (subpath "/usr")
+    (subpath "/bin")
+    (subpath "/sbin")
+    (subpath "/System")
+    (subpath "/Library/Apple")
+    (subpath "/Library/Developer/CommandLineTools")
+    (subpath "/Library/Frameworks/Python.framework")
+    (subpath "/private/var/db/dyld")
+    (subpath "/private/var/db/timezone")
+    (subpath "/private/etc/ssl")
+    (literal "/private/etc/passwd")
+    (literal "/private/etc/group")
+    (literal "/private/etc/hosts")
+    (literal "/private/etc/localtime")
+    (subpath "/opt/homebrew")
+    (subpath "/usr/local")
+    __AGENT_READ_RULES__
+    (subpath "__FRIEND_DIR__")
+    (subpath "__SETTINGS_DIR__")
+    (subpath "__SIGNIN_DIR__")
+    __SKILL_READ_RULES__
+)
+
+;; Only ancestors of the allowed paths may be stat'ed (needed for path lookup);
+;; this does NOT grant read-data or listing of the real home or other folders.
+(allow file-read-metadata
+    __ANCESTOR_METADATA_RULES__
+)
+
+;; ---------------------------------------------------------------------------
+;; File writes: only the friend's folder, that friend's settings home and the
+;; sharing sign-in folder (credential refresh). Skills stay read-only.
+;; ---------------------------------------------------------------------------
+(allow file-write*
+    (subpath "__FRIEND_DIR__")
+    (subpath "__SETTINGS_DIR__")
+    (subpath "__SIGNIN_DIR__")
+    (literal "/dev/null")
+    (literal "/dev/tty")
+)
+(allow file-ioctl
+    (literal "/dev/null")
+    (literal "/dev/tty")
+)
+
+;; Defense-in-depth explicit denials (these are outside the allowed paths
+;; anyway, but keep them named so a read of the profile shows the intent).
+(deny file-read*
+    (literal "__REAL_HOME__/.claude.json")
+    (subpath "__REAL_HOME__/.claude")
+    (literal "__REAL_HOME__/.codex.json")
+    (subpath "__REAL_HOME__/.codex")
+    (subpath "__REAL_HOME__/.ssh")
+    (subpath "__REAL_HOME__/Library")
+    (subpath "__REAL_HOME__/Library/Keychains")
+    (subpath "__REAL_HOME__/Library/Application Support/Claude")
+    (subpath "__REAL_HOME__/Library/Application Support/Codex")
+    (subpath "__REAL_HOME__/Library/LaunchAgents")
+    (subpath "__REAL_HOME__/Desktop")
+    (subpath "__REAL_HOME__/Documents")
+    (subpath "__REAL_HOME__/Downloads")
+)
+(deny file-write*
+    (literal "__REAL_HOME__/.claude.json")
+    (subpath "__REAL_HOME__/.claude")
+    (literal "__REAL_HOME__/.codex.json")
+    (subpath "__REAL_HOME__/.codex")
+    (subpath "__REAL_HOME__/.ssh")
+    (subpath "__REAL_HOME__/Library")
+    (subpath "__REAL_HOME__/Library/Keychains")
+    (subpath "__REAL_HOME__/Library/Application Support/Claude")
+    (subpath "__REAL_HOME__/Library/Application Support/Codex")
+    (subpath "__REAL_HOME__/Library/LaunchAgents")
+    (subpath "__REAL_HOME__/Desktop")
+    (subpath "__REAL_HOME__/Documents")
+    (subpath "__REAL_HOME__/Downloads")
+)
+
+;; ---------------------------------------------------------------------------
+;; Network: default deny. ONLY the local gate port is reachable.
+;; No DNS service, no direct provider IP connections, no LAN, no other port.
+;; ---------------------------------------------------------------------------
+(deny network*)
+(allow network-outbound
+    (remote ip "localhost:__GATE_PORT__")
+)
+
+;; ---------------------------------------------------------------------------
+;; Mach services. Default deny. DNS and Keychain/Security are explicitly
+;; denied; only basic process/logging/preferences lookups are allowed.
+;; ---------------------------------------------------------------------------
+(allow mach-lookup
+    (global-name "com.apple.system.logger")
+    (global-name "com.apple.system.opendirectoryd.libinfo")
+    (global-name "com.apple.bsd.dirhelper")
+    (global-name "com.apple.cfprefsd.agent")
+    (global-name "com.apple.cfprefsd.xpc.daemon")
+)
+__KEYCHAIN_DENY_RULES__
+(deny mach-lookup
+    (global-name "com.apple.mDNSResponder")
+    (global-name "com.apple.mDNSResponder.reloaded")
+    (global-name "com.apple.dnssd.service")
+    (global-name "com.apple.dnssd.service.dns")
+    (global-name "com.apple.launchservicesd")
+    (global-name "com.apple.LaunchServices.daemon")
+    (global-name "com.apple.xpc.launchd")
+    (global-name "com.apple.xpc.launchd.domain.user")
+    (global-name "com.apple.dock.server")
+    (global-name "com.apple.WindowServer.active")
+    (global-name "com.apple.system.notification_center")
+    (global-name "com.apple.pasteboard.1")
+    (global-name "com.apple.pasteboard")
+    (global-name "com.apple.pbs")
+    (global-name "com.apple.pbserver")
+    (global-name "com.apple.Pasteboard")
+)
+
+;; Basic system queries used by Node/Rust runtimes.
+(allow sysctl-read)

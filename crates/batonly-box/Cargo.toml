@@ -1,0 +1,26 @@
+[package]
+name = "batonly-box"
+description = "macOS sandbox-exec box profiles and launcher for phase 3 agents (slice X1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# Test-only constructors for a fake sandbox-exec script. The release guard
+# still refuses any TestFake capability when debug assertions are off.
+test-util = []
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+batonly-box = { path = ".", features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
