@@ -271,6 +271,24 @@ impl BoxTasks {
             .map_err(BoxTaskError::Control)
     }
 
+    /// Read one stored result file of a finished task by its safe relative
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// The task service is unavailable, an id or path is unsafe, or the file
+    /// cannot be read.
+    pub fn read_result_file(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+        relative: &str,
+    ) -> Result<Vec<u8>, BoxTaskError> {
+        self.control
+            .read_result_file(friend_id, task_id, relative)
+            .map_err(BoxTaskError::Control)
+    }
+
     /// List a friend's history newest first.
     ///
     /// # Errors
@@ -367,9 +385,26 @@ pub(super) fn parse_start_request(body: &Value) -> Result<TaskRequest, BoxTaskEr
             attachments
         }
     };
+    let text = body
+        .get("text")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let agent = match body.get("agent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(agent)) if !agent.trim().is_empty() => Some(agent.clone()),
+        Some(_) => {
+            return Err(BoxTaskError::BadRequest(
+                "agent must be claude-code or codex when given",
+            ));
+        }
+    };
     Ok(TaskRequest {
         friend_id: friend_id.to_owned(),
         task_id: task_id.to_owned(),
+        text,
+        agent,
         attachments,
         timeout,
     })

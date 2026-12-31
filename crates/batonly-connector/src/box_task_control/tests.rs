@@ -164,6 +164,8 @@ fn request(friend_id: &str, task_id: &str, timeout: Duration) -> TaskRequest {
     TaskRequest {
         friend_id: friend_id.to_string(),
         task_id: task_id.to_string(),
+        text: String::new(),
+        agent: None,
         attachments: Vec::new(),
         timeout,
     }
