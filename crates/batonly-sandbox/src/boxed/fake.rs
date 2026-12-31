@@ -144,6 +144,40 @@ impl FakeBoxLauncher {
     }
 }
 
+impl FakeBoxLauncher {
+    fn prepare_recorded(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(request);
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(command.clone());
+        if let Some(reason) = &self.prepare_fails {
+            return Err(BoxError::Failed(reason.clone()));
+        }
+        if let Some((program, prefix)) = &self.wrapper {
+            let mut args: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+            args.push(command.program.into_os_string());
+            args.extend(command.args);
+            return Ok(PreparedBox {
+                command: CommandSpec {
+                    program: program.clone(),
+                    args,
+                    env: command.env,
+                    cwd: command.cwd,
+                },
+            });
+        }
+        Ok(PreparedBox { command })
+    }
+}
+
 impl Default for FakeBoxLauncher {
     fn default() -> Self {
         Self::new()
@@ -184,31 +218,15 @@ impl BoxLauncher for FakeBoxLauncher {
     }
 
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
-        self.requests
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(request);
-        self.prepared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(command.clone());
-        if let Some(reason) = &self.prepare_fails {
-            return Err(BoxError::Failed(reason.clone()));
-        }
-        if let Some((program, prefix)) = &self.wrapper {
-            let mut args: Vec<OsString> = prefix.iter().map(OsString::from).collect();
-            args.push(command.program.into_os_string());
-            args.extend(command.args);
-            return Ok(PreparedBox {
-                command: CommandSpec {
-                    program: program.clone(),
-                    args,
-                    env: command.env,
-                    cwd: command.cwd,
-                },
-            });
-        }
-        Ok(PreparedBox { command })
+        self.prepare_recorded(request, command)
+    }
+
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        self.prepare_recorded(request, command)
     }
 
     fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {

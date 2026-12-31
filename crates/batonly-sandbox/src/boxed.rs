@@ -52,6 +52,14 @@ pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
     "statsig.anthropic.com",
 ];
 
+/// The exact shell program the built-in product probe may run inside a box.
+///
+/// The probe's isolation checks need `/bin/sh -c <command>` inside the same
+/// agent profile as a task, while an ordinary friend task still accepts only
+/// the boxed agent program. This constant is used by [`BoxLauncher::prepare_probe`]
+/// and the connector probe adapter so both name the same path.
+pub const PROBE_SHELL_PROGRAM: &str = "/bin/sh";
+
 /// Provider hosts Codex may reach through the gate.
 ///
 /// The exact hosts from the box allowlist; no wildcards. Add a host only
@@ -383,6 +391,29 @@ pub trait BoxLauncher: Send + Sync {
         Err(BoxError::NoRealBox)
     }
 
+    /// Wrap a built-in product probe shell command in the box for `request`.
+    ///
+    /// This is the narrow probe-only path: implementations must accept only
+    /// the exact [`PROBE_SHELL_PROGRAM`] with the `-c` command form under the
+    /// same profile, folders and limits as [`Self::prepare`], and must refuse
+    /// any other program. Friend tasks and other callers always use
+    /// [`Self::prepare`], which keeps the boxed agent program restriction.
+    /// The default refuses fail closed.
+    ///
+    /// # Errors
+    ///
+    /// [`BoxError::NoRealBox`] when no real box backend is available,
+    /// [`BoxError::Invalid`] for a program or argument form outside the probe
+    /// shell or for bad inputs/limits, or a backend error.
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        let _ = (request, command);
+        Err(BoxError::NoRealBox)
+    }
+
     /// Runs the agent CLI's interactive sign-in flow inside a box under a
     /// sign-in profile, attached to the owner's terminal so they can type the
     /// code or passkey. No output or sign-in value is captured or returned.
@@ -491,6 +522,15 @@ impl BoxLauncher for NoRealBoxLauncher {
     }
 
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        let _ = (request, command);
+        Err(BoxError::NoRealBox)
+    }
+
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
         let _ = (request, command);
         Err(BoxError::NoRealBox)
     }

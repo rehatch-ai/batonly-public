@@ -186,6 +186,15 @@ impl BoxLauncher for LiveBoxLauncher {
         let launcher = self.pick(&request.agent.name)?;
         launcher.prepare(request, command)
     }
+
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        let launcher = self.pick(&request.agent.name)?;
+        launcher.prepare_probe(request, command)
+    }
 }
 
 /// The probe gate entry for both agents: pre-first-task and post-update.

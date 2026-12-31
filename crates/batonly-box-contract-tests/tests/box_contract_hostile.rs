@@ -717,6 +717,11 @@ mod signin {
         // A parallel child forked while the lock was held can keep the
         // inherited lock descriptor briefly after the owner removed its lease.
         // That transient holder must not surface as Busy to the next caller.
+        // Release the transient lock from this thread only after the caller
+        // starts, rather than on a wall-clock sleep in a separate thread: on
+        // a loaded runner that thread can be scheduled after the lock's short
+        // no-lease grace has already passed, which would make this a test
+        // timing race instead of testing the retry.
         let transient = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -725,16 +730,23 @@ mod signin {
             .open(&lock_path)
             .unwrap();
         acquire_test_lock(&transient);
-        let holder = std::thread::spawn(move || {
+        let refused = std::thread::scope(|scope| {
+            let (started, waiting) = std::sync::mpsc::channel();
+            let manager = &manager;
+            let caller = scope.spawn(move || {
+                let _ = started.send(());
+                manager.start_sign_in()
+            });
+            waiting.recv().expect("caller thread started");
             std::thread::sleep(Duration::from_millis(20));
             drop(transient);
+            caller.join().expect("caller thread")
         });
-        let refused = manager.start_sign_in().unwrap_err();
+        let refused = refused.unwrap_err();
         assert!(
             matches!(refused, SignInError::Box(BoxError::NoRealBox)),
             "{refused:?}"
         );
-        holder.join().unwrap();
 
         // A real writer holds both the OS lock and its lease record: Busy.
         let real_lock = fs::OpenOptions::new()

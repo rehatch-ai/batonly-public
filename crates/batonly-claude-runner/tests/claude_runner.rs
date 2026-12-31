@@ -12,7 +12,7 @@ use batonly_claude_runner::{
     AgentSpec, BoxContext, BoxError, BoxLimits, CLAUDE_ALLOWED_HOSTS, CLAUDE_ARGS, ClaudeRunner,
     CredentialsError, NoRealBoxLauncher, RunStatus, RunnerError, ShareOutcome, Skill, TaskControl,
     TaskFile, TaskRequest, TaskRunRequest, credentials_path, force_token_expiry, now_unix_ms,
-    read_token_expiry, refresh_needed, share_credentials, token_is_expired,
+    prepare_credentials, read_token_expiry, refresh_needed, share_credentials, token_is_expired,
 };
 use batonly_sandbox::boxed::TaskRunner;
 use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
@@ -474,6 +474,124 @@ async fn two_friends_share_sign_in_but_not_folders_and_token_expiry_can_be_force
     assert_eq!(gate.opens(), 3);
     assert_eq!(gate.closes(), 3);
     assert_eq!(launcher.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn forced_expiry_refresh_writes_back_to_sharing_and_second_friend_reads_it() {
+    let fx = Fixture::new();
+    fx.write_credentials(now_unix_ms() + 3_600_000);
+    fx.write_cli(
+        r#"
+N=0
+if [ -f "{CAP}/refresh-count" ]; then N=$(cat "{CAP}/refresh-count"); fi
+N=$((N+1))
+printf '%s' "$N" > "{CAP}/refresh-count"
+cp "$CLAUDE_CONFIG_DIR/.credentials.json" "{CAP}/seen-$N.json"
+NEW_EXP=$(( $(date +%s) * 1000 + 7200000 ))
+printf '{"claudeAiOauth":{"accessToken":"access-new-%s","refreshToken":"refresh-new-%s","expiresAt":%s,"scopes":["user:inference"]}}\n' "$N" "$N" "$NEW_EXP" > "$CLAUDE_CONFIG_DIR/.credentials.json.tmp"
+mv "$CLAUDE_CONFIG_DIR/.credentials.json.tmp" "$CLAUDE_CONFIG_DIR/.credentials.json"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"refreshed"}'
+"#,
+    );
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(43_125));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
+
+    // P7 forces expiry through the per-friend link, which edits the one
+    // shared sign-in file.
+    fs::create_dir_all(&fx.settings).unwrap();
+    assert_eq!(
+        share_credentials(&fx.settings, &fx.share),
+        Ok(ShareOutcome::Linked)
+    );
+    let past = 1_000_u64;
+    force_token_expiry(&fx.settings, past).unwrap();
+    assert_eq!(read_token_expiry(&fx.share).unwrap(), Some(past));
+
+    let result_a = runner
+        .run_task(fx.request("task a", Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(result_a.answer, "refreshed");
+    assert!(result_a.record.token_expired_before_run);
+    let now = now_unix_ms();
+    let refreshed = read_token_expiry(&fx.share)
+        .unwrap()
+        .expect("shared expiry after refresh");
+    assert!(
+        refreshed > now,
+        "refreshed expiry {refreshed} must be written back to the sharing sign-in, now {now}"
+    );
+    let shared: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fx.share.join(".credentials.json")).unwrap())
+            .unwrap();
+    assert_eq!(shared["claudeAiOauth"]["accessToken"], "access-new-1");
+    assert_eq!(shared["claudeAiOauth"]["refreshToken"], "refresh-new-1");
+    assert_eq!(
+        fs::metadata(fx.share.join(".credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let link_a = fx.settings.join(".credentials.json");
+    assert!(
+        fs::symlink_metadata(&link_a)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the per-friend credential must be a link again after sync"
+    );
+    assert_eq!(
+        fs::canonicalize(&link_a).unwrap(),
+        fs::canonicalize(fx.share.join(".credentials.json")).unwrap()
+    );
+
+    // The second friend folder must read the refreshed sharing credential,
+    // not the expired file left behind by the old one-writer gap.
+    let friend_b = fx.base.join("friend-b");
+    let settings_b = fx.base.join("settings-b");
+    let result_b = runner
+        .run_task(TaskRequest {
+            agent: AgentSpec::claude(fx.cli.clone()),
+            context: BoxContext {
+                friend_folder: friend_b,
+                settings_home: settings_b.clone(),
+                sign_in_folder: fx.share.clone(),
+            },
+            text: "task b".to_owned(),
+            files: Vec::new(),
+            timeout: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result_b.answer, "refreshed");
+    let seen_b: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fx.capture.join("seen-2.json")).unwrap()).unwrap();
+    assert_eq!(
+        seen_b["claudeAiOauth"]["refreshToken"], "refresh-new-1",
+        "second friend must inherit the refresh token from the first friend's refresh"
+    );
+    let shared_b: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fx.share.join(".credentials.json")).unwrap())
+            .unwrap();
+    assert_eq!(shared_b["claudeAiOauth"]["refreshToken"], "refresh-new-2");
+    assert!(read_token_expiry(&fx.share).unwrap().unwrap() > now);
+    let link_b = settings_b.join(".credentials.json");
+    assert!(
+        fs::symlink_metadata(&link_b)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::canonicalize(&link_b).unwrap(),
+        fs::canonicalize(fx.share.join(".credentials.json")).unwrap()
+    );
+    assert_eq!(gate.opens(), 2);
+    assert_eq!(gate.closes(), 2);
 }
 
 #[tokio::test]
@@ -1402,6 +1520,50 @@ fn credential_file_permissions_are_hardened() {
         fs::read_to_string(&source)
             .unwrap()
             .contains("refresh-secret")
+    );
+}
+
+#[test]
+fn prepare_credentials_recovers_a_newer_refreshed_regular_file_and_relinks() {
+    let fx = Fixture::new();
+    fx.write_credentials(1_000);
+    fs::create_dir_all(&fx.settings).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let target = fx.settings.join(".credentials.json");
+    fs::write(
+        &target,
+        r#"{"claudeAiOauth":{"accessToken":"recovered-access","refreshToken":"recovered-refresh","expiresAt":9000000,"scopes":["user:inference"]}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert_eq!(
+        prepare_credentials(&fx.settings, &fx.share),
+        Ok(ShareOutcome::Linked)
+    );
+    assert_eq!(read_token_expiry(&fx.share).unwrap(), Some(9_000_000));
+    assert!(
+        fs::read_to_string(fx.share.join(".credentials.json"))
+            .unwrap()
+            .contains("recovered-refresh")
+    );
+    assert!(
+        fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::canonicalize(&target).unwrap(),
+        fs::canonicalize(fx.share.join(".credentials.json")).unwrap()
+    );
+    assert_eq!(
+        fs::metadata(fx.share.join(".credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
     );
 }
 

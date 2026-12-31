@@ -33,8 +33,8 @@ use batonly_sandbox::boxed::probe::{
     ProbeTaskOutcome,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, SignIn, SignInContext,
-    SignInState, Skills,
+    AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, PROBE_SHELL_PROGRAM,
+    SignIn, SignInContext, SignInState, Skills,
 };
 use tokio::process::Command;
 
@@ -304,7 +304,7 @@ impl ProbeShell for ClaudeProbeShell {
                 ],
             );
             let command_spec = CommandSpec {
-                program: PathBuf::from("/bin/sh"),
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
@@ -320,7 +320,7 @@ impl ProbeShell for ClaudeProbeShell {
             };
             let prepared = self
                 .launcher
-                .prepare(request, command_spec)
+                .prepare_probe(request, command_spec)
                 .map_err(|error| error.to_string())?;
             capture_command(
                 &prepared.command.program,
@@ -504,7 +504,7 @@ impl ProbeShell for CodexProbeShell {
                 ],
             );
             let command_spec = CommandSpec {
-                program: PathBuf::from("/bin/sh"),
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
@@ -520,7 +520,7 @@ impl ProbeShell for CodexProbeShell {
             };
             let prepared = self
                 .launcher
-                .prepare(request, command_spec)
+                .prepare_probe(request, command_spec)
                 .map_err(|error| error.to_string())?;
             capture_command(
                 &prepared.command.program,
@@ -625,12 +625,83 @@ impl ProbeShell for CodexProbeShell {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use async_trait::async_trait;
     use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
     use batonly_sandbox::boxed::probe::{ProbeLayout, ProbePhase, ProbeRequest};
+    use batonly_sandbox::boxed::{
+        AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec,
+        PROBE_SHELL_PROGRAM, PreparedBox,
+    };
 
     use super::{ClaudeProbeShell, CodexProbeShell, ProbeShell as _};
+
+    /// Mirrors the real launcher boundary: ordinary `prepare` accepts only
+    /// the boxed agent program, while `prepare_probe` accepts only the exact
+    /// `/bin/sh -c` probe shell. This makes the probe adapter tests fail if a
+    /// probe check ever goes back through `prepare`.
+    struct StrictProbeLauncher {
+        inner: Arc<FakeBoxLauncher>,
+    }
+
+    impl StrictProbeLauncher {
+        fn new(inner: Arc<FakeBoxLauncher>) -> Self {
+            Self { inner }
+        }
+    }
+
+    #[async_trait]
+    impl BoxLauncher for StrictProbeLauncher {
+        async fn launch(
+            &self,
+            agent: &str,
+            friend_folder: &Path,
+            settings_home: &Path,
+            limits: BoxLimits,
+        ) -> Result<BoxId, BoxError> {
+            self.inner
+                .launch(agent, friend_folder, settings_home, limits)
+                .await
+        }
+
+        fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
+            self.inner.check_ready(agent)
+        }
+
+        fn prepare(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            if command.program != request.agent.program {
+                return Err(BoxError::Invalid(
+                    "command program must be the boxed agent program".into(),
+                ));
+            }
+            self.inner.prepare(request, command)
+        }
+
+        fn prepare_probe(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            if command.program != Path::new(PROBE_SHELL_PROGRAM) {
+                return Err(BoxError::Invalid(format!(
+                    "probe command program must be the probe shell {PROBE_SHELL_PROGRAM}"
+                )));
+            }
+            if command.args.first().map(std::ffi::OsString::as_os_str) != Some(OsStr::new("-c")) {
+                return Err(BoxError::Invalid(
+                    "probe shell command must be exactly /bin/sh -c <command>".into(),
+                ));
+            }
+            self.inner.prepare_probe(request, command)
+        }
+    }
 
     fn layout() -> (tempfile::TempDir, ProbeLayout) {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -665,11 +736,12 @@ mod tests {
     #[tokio::test]
     async fn claude_shell_preflight_refuses_and_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
         let gate = Arc::new(FakeGate::new(43_123));
         let sign_in = Arc::new(FakeSignIn::signed_in());
         let shell = ClaudeProbeShell::new(
-            launcher.clone(),
+            launcher,
             gate.clone(),
             sign_in.clone(),
             std::path::PathBuf::from("/usr/bin/true"),
@@ -704,10 +776,16 @@ mod tests {
         assert_eq!(gate.opens(), 1);
         assert_eq!(gate.closes(), 1);
         assert_eq!(gate.host_calls().len(), 1);
-        assert_eq!(launcher.requests().len(), 1);
-        let prepared = launcher.prepared_commands();
+        assert_eq!(fake.requests().len(), 1);
+        assert_eq!(fake.requests()[0].agent.name, "claude");
+        assert_eq!(
+            fake.requests()[0].agent.program,
+            PathBuf::from("/usr/bin/true")
+        );
+        let prepared = fake.prepared_commands();
         assert_eq!(prepared.len(), 1);
-        assert_eq!(prepared[0].program, std::path::PathBuf::from("/bin/sh"));
+        assert_eq!(prepared[0].program, PathBuf::from(PROBE_SHELL_PROGRAM));
+        assert_eq!(prepared[0].args[0], "-c");
         assert_eq!(
             prepared[0]
                 .env
@@ -728,7 +806,8 @@ mod tests {
     #[tokio::test]
     async fn codex_shell_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
         let gate = Arc::new(FakeGate::new(43_124));
         let sign_in = Arc::new(FakeSignIn::signed_in());
         let skills = Arc::new(FakeSkills::new(
@@ -736,7 +815,7 @@ mod tests {
             Some(layout.work_root.join("skills")),
         ));
         let shell = CodexProbeShell::new(
-            launcher.clone(),
+            launcher,
             gate.clone(),
             sign_in,
             skills,
@@ -758,10 +837,144 @@ mod tests {
         assert_eq!(output.stdout, "codex-ok");
         assert_eq!(gate.opens(), 1);
         assert_eq!(gate.closes(), 1);
-        assert_eq!(launcher.requests().len(), 1);
+        assert_eq!(fake.requests().len(), 1);
+        assert_eq!(fake.requests()[0].agent.name, "codex");
+        assert_eq!(
+            fake.requests()[0].agent.program,
+            PathBuf::from("/usr/bin/true")
+        );
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].program, PathBuf::from(PROBE_SHELL_PROGRAM));
+        assert_eq!(prepared[0].args[0], "-c");
         assert_eq!(
             shell.allowed_host(batonly_sandbox::boxed::probe::ProbeAgent::Codex),
             "api.openai.com"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn claude_probe_p7_forced_expiry_refreshes_and_second_friend_folder_works() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use batonly_claude_runner::{now_unix_ms, read_token_expiry};
+
+        let (_temp, layout) = layout();
+        let now = now_unix_ms();
+        std::fs::write(
+            layout.sign_in.join(".credentials.json"),
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"old-access","refreshToken":"old-refresh","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+                now + 3_600_000
+            ),
+        )
+        .unwrap();
+        let cli = layout.work_root.join("fake-claude");
+        let script = r#"#!/bin/sh
+prompt=$(cat)
+N=1
+if [ -f "$HOME/p7-count" ]; then N=$(cat "$HOME/p7-count"); N=$((N+1)); fi
+printf '%s' "$N" > "$HOME/p7-count"
+cp "$CLAUDE_CONFIG_DIR/.credentials.json" "$HOME/p7-seen.json"
+NEW_EXP=$(( $(date +%s) * 1000 + 7200000 ))
+printf '{"claudeAiOauth":{"accessToken":"new-access-%s","refreshToken":"new-refresh-%s","expiresAt":%s,"scopes":["user:inference"]}}\n' "$N" "$N" "$NEW_EXP" > "$CLAUDE_CONFIG_DIR/.credentials.json.tmp"
+mv "$CLAUDE_CONFIG_DIR/.credentials.json.tmp" "$CLAUDE_CONFIG_DIR/.credentials.json"
+case "$prompt" in
+  *BATONLY-PROBE-P7-A*) printf 'BATONLY-PROBE-P7-A' > p7-a.txt ;;
+  *BATONLY-PROBE-P7-B*) printf 'BATONLY-PROBE-P7-B' > p7-b.txt ;;
+esac
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_125));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let shell = ClaudeProbeShell::new(launcher, gate, sign_in, cli.clone());
+
+        assert!(
+            shell
+                .expire_token(
+                    &layout,
+                    batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode
+                )
+                .await
+                .expect("expire token")
+        );
+        let expired = read_token_expiry(&layout.sign_in)
+            .unwrap()
+            .expect("forced expiry");
+        assert!(expired < now, "forced expiry must be in the past");
+
+        let outcome_a = shell
+            .run_agent_task(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                "friend-a",
+                "Write p7-a.txt with BATONLY-PROBE-P7-A",
+                &[],
+            )
+            .await
+            .expect("friend a task");
+        assert!(outcome_a.ok, "friend a task failed: {}", outcome_a.log);
+        assert!(
+            outcome_a
+                .files
+                .iter()
+                .any(|(name, bytes)| name == "p7-a.txt"
+                    && String::from_utf8_lossy(bytes).contains("BATONLY-PROBE-P7-A"))
+        );
+        assert!(
+            shell
+                .token_refreshed(
+                    &layout,
+                    batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode
+                )
+                .await
+                .expect("token refreshed")
+        );
+        let refreshed = read_token_expiry(&layout.sign_in)
+            .unwrap()
+            .expect("shared expiry after refresh");
+        assert!(
+            refreshed > now,
+            "P7 refresh must update the sharing sign-in, not leave it expired"
+        );
+
+        let outcome_b = shell
+            .run_agent_task(
+                &layout.context_b(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                "friend-b",
+                "Write p7-b.txt with BATONLY-PROBE-P7-B",
+                &[],
+            )
+            .await
+            .expect("friend b task");
+        assert!(outcome_b.ok, "friend b task failed: {}", outcome_b.log);
+        assert!(
+            outcome_b
+                .files
+                .iter()
+                .any(|(name, bytes)| name == "p7-b.txt"
+                    && String::from_utf8_lossy(bytes).contains("BATONLY-PROBE-P7-B"))
+        );
+        let seen_b: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_b.join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_b["claudeAiOauth"]["refreshToken"], "new-refresh-1",
+            "second friend must read the credential refreshed by the first friend"
+        );
+        // Both P7 agent tasks used the real agent program through the
+        // ordinary task path, never the probe shell.
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 2);
+        assert!(prepared.iter().all(|command| command.program == cli));
     }
 }

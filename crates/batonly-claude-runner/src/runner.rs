@@ -18,7 +18,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::credentials::{
-    ShareOutcome, credentials_path, now_unix_ms, read_token_expiry, share_credentials,
+    ShareOutcome, credentials_path, now_unix_ms, prepare_credentials, read_token_expiry,
+    sync_credentials_after,
 };
 use crate::parse::{ParsedOutput, parse_stream_json};
 use batonly_sandbox::boxed::{
@@ -449,6 +450,8 @@ impl Drop for GateLease {
 struct RunContext {
     agent_name: String,
     friend_folder: PathBuf,
+    settings_home: PathBuf,
+    sign_in_folder: PathBuf,
     started: Instant,
     timeout: Duration,
     token_expires_at_ms: Option<u64>,
@@ -567,7 +570,7 @@ impl ClaudeRunner {
         write_input_files(context, &request.files)?;
         let skills_folder = self.prepare_skills(&context.settings_home)?;
 
-        let shared = share_credentials(&context.settings_home, &context.sign_in_folder)
+        let shared = prepare_credentials(&context.settings_home, &context.sign_in_folder)
             .map_err(|e| RunnerError::Credentials(e.to_string()))?;
         let sign_in_context = SignInContext {
             friend_folder: context.friend_folder.clone(),
@@ -693,6 +696,8 @@ impl ClaudeRunner {
         let context = RunContext {
             agent_name: request.agent.name.clone(),
             friend_folder: context.friend_folder.clone(),
+            settings_home: context.settings_home.clone(),
+            sign_in_folder: context.sign_in_folder.clone(),
             started,
             timeout: effective_timeout,
             token_expires_at_ms,
@@ -1268,6 +1273,13 @@ async fn wait_inner(
         },
     };
 
+    // A refreshed token must go back to the one sharing sign-in file before
+    // the next friend (or next task) reads it, even when the CLI failed to
+    // parse its own output. A failed sync is only returned when the task
+    // itself completed; a failed run reports its own error.
+    let credential_result =
+        sync_credentials_after(&inner.context.settings_home, &inner.context.sign_in_folder);
+
     if let Err(error) = gate_close {
         return Err(RunnerError::Gate(error.to_string()));
     }
@@ -1340,6 +1352,9 @@ async fn wait_inner(
                     error: None,
                 },
             );
+            if let Err(error) = credential_result {
+                return Err(RunnerError::Credentials(error.to_string()));
+            }
             Ok(TaskResult {
                 answer: parsed.answer,
                 files,
