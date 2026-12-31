@@ -3561,16 +3561,16 @@ mod claude_check {
 
     #[test]
     fn wrong_owner_and_untrusted_locations_are_refused() {
-        let d = tree();
-        let root = std::fs::canonicalize(d.path()).unwrap();
+        let dir = tree();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let (_home, _real, bin) = official(&root);
         let other = Fake {
             owner: Some(4242),
             ..Fake::default()
         };
-        let t = check(&bin, &other, MAX_WALK_ENTRIES);
-        assert!(!t.allows_new());
-        assert_eq!(t.report.worst().unwrap().problem, Problem::OtherAccount);
+        let trust = check(&bin, &other, MAX_WALK_ENTRIES);
+        assert!(!trust.allows_new());
+        assert_eq!(trust.report.worst().unwrap().problem, Problem::OtherAccount);
         // Root is trusted.
         let root_owner = Fake {
             owner: Some(0),
@@ -3582,22 +3582,25 @@ mod claude_check {
         let in_open = open.join("claude");
         write_file(&in_open, b"\x7fELF\x02\x01\x01\0", 0o755);
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let t = check(&in_open, &Fake::default(), MAX_WALK_ENTRIES);
-        assert!(!t.allows_new());
-        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        let trust = check(&in_open, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!trust.allows_new());
+        assert_eq!(trust.report.worst().unwrap().problem, Problem::Anyone);
         // A group with other members is grey (refused for a new find).
-        let g = tree();
-        let gr = std::fs::canonicalize(g.path()).unwrap();
-        let (_h, r, b) = official(&gr);
-        std::fs::set_permissions(r.parent().unwrap(), std::fs::Permissions::from_mode(0o775))
-            .unwrap();
+        let group_dir = tree();
+        let group_root = std::fs::canonicalize(group_dir.path()).unwrap();
+        let (_group_home, group_real, group_bin) = official(&group_root);
+        std::fs::set_permissions(
+            group_real.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o775),
+        )
+        .unwrap();
         let strict = Fake {
             group: Some(false),
             ..Fake::default()
         };
-        let t = check(&b, &strict, MAX_WALK_ENTRIES);
-        assert!(!t.allows_new());
-        assert_eq!(t.report.worst().unwrap().problem, Problem::Group);
+        let trust = check(&group_bin, &strict, MAX_WALK_ENTRIES);
+        assert!(!trust.allows_new());
+        assert_eq!(trust.report.worst().unwrap().problem, Problem::Group);
     }
 
     #[test]
