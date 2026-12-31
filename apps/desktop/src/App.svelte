@@ -27,6 +27,7 @@
   import GrantNoticeList from "./components/GrantNoticeList.svelte";
   import AgentNoticeList from "./components/AgentNoticeList.svelte";
   import MyAgentPage from "./components/MyAgentPage.svelte";
+  import BoxSetup from "./components/BoxSetup.svelte";
   import SideList, { type MainView } from "./components/SideList.svelte";
   import { allEmpty, ownerGroups, type ActivityLike, type ApprovalLike } from "./lib/ownerCards";
   import { handUnreadable, type OwnerHand } from "./lib/handUnreadable";
@@ -871,6 +872,8 @@
           <PersonPage {row} onCheck={(again) => openCheck(row.peer, again)} onChanged={() => void refreshOwnerPeers()} />
         {/key}
       {/if}
+    {:else if view === "box-setup"}
+      <div class="box-setup-page" data-testid="box-setup-page"><BoxSetup /></div>
     {:else}
       <!-- C53: "Use a friend's agent" is the friend's page in the app; the old Inbox and "New task" are no longer the
            way in. -->
@@ -1116,6 +1119,10 @@
     display: grid;
     grid-template-columns: minmax(180px, 220px) 1fr;
     min-height: 0;
+  }
+  .box-setup-page {
+    padding: 16px 20px;
+    overflow-y: auto;
   }
   .update-banner {
     display: flex;

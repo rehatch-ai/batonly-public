@@ -95,6 +95,8 @@ pub struct BoxLimits {
     pub max_input_files: usize,
     /// Maximum size of one input file.
     pub max_input_file_bytes: usize,
+    /// Maximum total size of all input files for one task.
+    pub max_total_input_bytes: usize,
     /// Maximum number of result files returned from the friend folder.
     pub max_output_files: usize,
     /// Maximum size of one result file.
@@ -110,6 +112,7 @@ impl Default for BoxLimits {
             max_output_bytes: 4 * 1024 * 1024,
             max_input_files: 32,
             max_input_file_bytes: 16 * 1024 * 1024,
+            max_total_input_bytes: 64 * 1024 * 1024,
             max_output_files: 64,
             max_output_file_bytes: 16 * 1024 * 1024,
             max_total_output_bytes: 64 * 1024 * 1024,

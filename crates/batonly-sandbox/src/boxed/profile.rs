@@ -693,7 +693,7 @@ fn add_ancestors(path: &Path, ancestors: &mut BTreeSet<PathBuf>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::boxed::{BoxLauncher, BoxLimits};
