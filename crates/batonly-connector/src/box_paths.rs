@@ -571,6 +571,37 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn tighten_fixture(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let meta = match fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(_) => return,
+            };
+            if meta.file_type().is_symlink() {
+                return;
+            }
+            let mode = if meta.is_dir() {
+                0o755
+            } else if meta.permissions().mode() & 0o111 != 0 {
+                0o755
+            } else {
+                0o600
+            };
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+            if meta.is_dir()
+                && let Ok(entries) = fs::read_dir(path)
+            {
+                for entry in entries.flatten() {
+                    tighten_fixture(&entry.path());
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+    }
+
     fn setup_json(program: &str) -> String {
         format!(
             "{{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\",\"program\":{}}}",
@@ -599,6 +630,7 @@ mod tests {
             setup_json(bin.to_str().unwrap()),
         )
         .unwrap();
+        tighten_fixture(home);
 
         let root = box_data_dir_in(&provider, None, Some(home)).unwrap();
         assert_eq!(root, app);
@@ -645,6 +677,7 @@ mod tests {
         );
         let env = home.join("shared");
         fs::create_dir_all(&env).unwrap();
+        tighten_fixture(home);
         assert_eq!(
             box_data_dir_in(&custom, Some(env.clone().into_os_string()), Some(home)).unwrap(),
             fs::canonicalize(&env).unwrap()
@@ -702,6 +735,7 @@ mod tests {
             let paths = BoxPaths::new(d.path());
             let target = d.path().join("real.json");
             fs::write(&target, setup_json("/bin/sh")).unwrap();
+            tighten_fixture(d.path());
             symlink(&target, paths.setup_record()).unwrap();
             assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::Unreadable);
         }
@@ -739,6 +773,7 @@ mod tests {
             use std::os::unix::fs::symlink;
             let real = home.join("real-env");
             fs::create_dir_all(&real).unwrap();
+            tighten_fixture(home);
             let link = home.join("linked-env");
             symlink(&real, &link).unwrap();
             assert_eq!(
@@ -749,6 +784,7 @@ mod tests {
             // Symlinked box root is refused.
             let real_root = home.join("real-root");
             fs::create_dir_all(&real_root).unwrap();
+            tighten_fixture(home);
             let linked_root = home.join("linked-root");
             symlink(&real_root, &linked_root).unwrap();
             assert_eq!(
@@ -762,6 +798,7 @@ mod tests {
                 fs::create_dir_all(&root).unwrap();
                 let target = home.join(format!("target-{sub}"));
                 fs::create_dir_all(&target).unwrap();
+                tighten_fixture(home);
                 symlink(&target, root.join(sub)).unwrap();
                 assert_eq!(
                     BoxPaths::new(&root).validate().unwrap_err(),
