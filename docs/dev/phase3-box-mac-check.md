@@ -6,17 +6,20 @@ Nothing here uses the live relay or the public friend page. Everything runs on a
 
 ## 0. Build under test
 
-Use the Builder App draft PR's head commit `<PR_HEAD>` (its CI build or Mac artifact). To get the Mac app artifact for that exact commit, push a `mac-build/**` branch at it (the phase branch does not change), wait for the "Build macOS phase app" run, then download it:
+Use Builder App draft PR #212 (`https://github.com/rehatch-ai/batonly-public/pull/212`), the Step 1 box E2E test and Mac check, at its exact head commit. Resolve the head SHA first, then get the Mac app artifact for that exact commit by pushing a `mac-build/**` branch at it (the phase branch does not change), waiting for the "Build macOS phase app" run, and downloading it:
 
 ```sh
-git push origin <PR_HEAD>:refs/heads/mac-build/step1-box
+export PR_HEAD=$(gh pr view 212 --repo rehatch-ai/batonly-public --json headRefOid -q .headRefOid)
+echo "$PR_HEAD"   # the exact 40-character head under test
+git push origin "$PR_HEAD":refs/heads/mac-build/step1-box
 gh run list --repo rehatch-ai/batonly-public --workflow build-mac-phase-app.yml --branch mac-build/step1-box --limit 1
-gh run view <run-id> --repo rehatch-ai/batonly-public
-gh run download <run-id> --repo rehatch-ai/batonly-public \
-  --name batonly-mac-arm64-app-<40-char-head-sha> --dir ~/batonly-mac-app
+# use the run id from the line above:
+export RUN_ID=<run-id>
+gh run download "$RUN_ID" --repo rehatch-ai/batonly-public \
+  --name "batonly-mac-arm64-app-$PR_HEAD" --dir ~/batonly-mac-app
 cd ~/batonly-mac-app
 shasum -a 256 -c SHA256SUMS
-cat BUILDINFO.txt   # confirm the full commit is <PR_HEAD>
+cat BUILDINFO.txt   # confirm the commit line is $PR_HEAD
 ditto -x -k Batonly-mac-arm64.zip .
 xattr -dr com.apple.quarantine Batonly.app
 ```
