@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { realChannels } from '../real-channel.mjs';
+import { FRIEND_FILE_RULES, makeFileRules } from '../../card/file-rules.mjs';
 
 const args = { link: { device_id: 'O'.repeat(43) }, relayUrl: 'wss://relay.test/v1/ws' };
 
@@ -59,4 +60,27 @@ test('stopped before it starts: no store is opened, nothing is told, and what ca
   assert.equal(await c.ready, false);
   assert.deepEqual(failed, [], 'the store was never asked for');
   assert.deepEqual(heard, []);
+});
+
+test('file rules follow the loaded core info: supported 16 KiB text rules before, advertised rules after', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  assert.equal(await c.ready, false);
+  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 64 * 1024 * 1024, anyType: true }));
+  c.stop();
+});
+
+test('a core info without any-type keeps text-only limits even with a larger cap', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 32 * 1024 } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  await c.ready;
+  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 32 * 1024, anyType: false }));
+  c.stop();
 });

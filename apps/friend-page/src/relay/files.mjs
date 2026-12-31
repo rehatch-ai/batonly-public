@@ -45,29 +45,111 @@ function timed(signal) {
 /**
  * Upload sealed bytes to the slot `blob.put` gave. Resolves when the store took them; rejects with RelayError
  * `relay.transfer` (no connection, or the store refused: `status` in the detail, never the address).
+ *
+ * X12b: in a browser this uses XMLHttpRequest for its upload progress events (`xhr.upload.onprogress`: bytes sent,
+ * never content) and its abort; the same checked slot and headers, no credentials, no redirect followed by the page's
+ * content policy (`connect-src` names only the file store). Node tests without XMLHttpRequest, and tests that inject
+ * `fetch`, use the fetch path (progress is then 0% and 100% only).
  * @param {{url: string, method?: string}} slot
  * @param {Uint8Array} bytes
- * @param {{fileStore: string, fetch?: typeof fetch, signal?: AbortSignal}} o
+ * @param {{fileStore: string, fetch?: typeof fetch, xhr?: typeof XMLHttpRequest, signal?: AbortSignal,
+ *   onProgress?: (loaded: number, total: number) => void}} o
  */
 export async function upload(slot, bytes, o) {
   const u = storeUrl(slot.url, o.fileStore);
   if (slot.method !== undefined && slot.method !== "PUT") throw new RelayError("relay.bad_request", "not a PUT slot");
+  const total = bytes.byteLength;
+  const progress = typeof o.onProgress === "function" ? o.onProgress : null;
   const t = timed(o.signal);
   try {
-    let res;
-    try {
-      res = await (o.fetch ?? fetch)(u.href, {
-        method: "PUT", body: bytes, headers: { "Content-Type": "application/octet-stream" }, redirect: "error",
-        credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: t.signal,
-      });
-    } catch (e) {
-      if (e?.name === "AbortError" && o.signal?.aborted) throw e;
-      throw new RelayError("relay.transfer", "no answer from the file store");
+    const Xhr = o.xhr ?? (typeof globalThis.XMLHttpRequest === "function" ? globalThis.XMLHttpRequest : null);
+    if (Xhr) {
+      await uploadXhr(Xhr, u, bytes, t.signal, progress, total);
+    } else {
+      progress?.(0, total);
+      let res;
+      try {
+        res = await (o.fetch ?? fetch)(u.href, {
+          method: "PUT", body: bytes, headers: { "Content-Type": "application/octet-stream" }, redirect: "error",
+          credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: t.signal,
+        });
+      } catch (e) {
+        if (o.signal?.aborted) throw o.signal.reason ?? e;
+        if (t.signal.aborted && t.signal.reason) throw t.signal.reason;
+        if (e instanceof RelayError) throw e;
+        throw new RelayError("relay.transfer", "no answer from the file store");
+      }
+      if (!res.ok) throw new RelayError("relay.transfer", `the file store answered ${res.status}`);
+      progress?.(total, total);
     }
-    if (!res.ok) throw new RelayError("relay.transfer", `the file store answered ${res.status}`);
+  } catch (e) {
+    if (o.signal?.aborted) throw o.signal.reason ?? e;
+    if (t.signal.aborted && t.signal.reason) throw t.signal.reason;
+    if (e instanceof RelayError) throw e;
+    throw new RelayError("relay.transfer", "no answer from the file store");
   } finally {
     t.done();
   }
+}
+
+/** The browser upload: PUT the sealed bytes, report bytes sent, abort on the transfer signal. */
+function uploadXhr(Xhr, u, bytes, signal, progress, total) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let xhr;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      try { xhr?.abort(); } catch { /* already stopped */ }
+      finish(reject, signal.reason ?? new RelayError("relay.transfer", "the transfer was stopped"));
+    };
+    try {
+      xhr = new Xhr();
+      xhr.open("PUT", u.href, true);
+      xhr.withCredentials = false;
+      if (typeof xhr.setRequestHeader === "function") xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    } catch {
+      finish(reject, new RelayError("relay.transfer", "no answer from the file store"));
+      return;
+    }
+    const report = (loaded) => {
+      if (!progress || settled) return;
+      const n = Number.isFinite(loaded) && loaded > 0 ? Math.min(total, loaded) : 0;
+      progress(n, total);
+    };
+    if (xhr.upload) {
+      xhr.upload.onprogress = (e) => {
+        if (e?.lengthComputable !== false && Number.isFinite(e?.loaded)) report(e.loaded);
+      };
+    }
+    xhr.onerror = () => finish(reject, new RelayError("relay.transfer", "no answer from the file store"));
+    xhr.ontimeout = () => finish(reject, new RelayError("relay.transfer", "the transfer took too long"));
+    xhr.onabort = () => finish(reject, signal.reason ?? new RelayError("relay.transfer", "the transfer was stopped"));
+    xhr.onload = () => {
+      const status = Number(xhr.status) || 0;
+      if (status >= 200 && status < 300) {
+        if (xhr.responseURL) {
+          try {
+            if (new URL(xhr.responseURL).origin !== u.origin) {
+              finish(reject, new RelayError("relay.transfer", "the file store answered from another address"));
+              return;
+            }
+          } catch { /* no address to compare */ }
+        }
+        report(total);
+        finish(resolve);
+      } else {
+        finish(reject, new RelayError("relay.transfer", `the file store answered ${status}`));
+      }
+    };
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    try { xhr.send(bytes); } catch { finish(reject, new RelayError("relay.transfer", "no answer from the file store")); }
+  });
 }
 
 /**
