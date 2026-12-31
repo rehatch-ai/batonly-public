@@ -54,11 +54,11 @@ describe("the repository's three pages", () => {
 
   it("are Dee's texts word for word: only slots differ, each standing for exactly her words", () => {
     // Each slot in a file stands where Dee's text has a figure or the date; filled in with the
-    // values of today's release.json and retention.json, the texts read as approved (terms and Beta Terms 15 Dec 2026, privacy notice 31 Dec 2026).
+    // values of today's release.json and retention.json, the texts read as approved (terms 15 Dec 2026, Beta Terms and privacy notice 31 Dec 2026).
     const want = {
       terms: ["Last changed: 15 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
-      "beta-terms": ["Last changed: 15 December 2026", "the record of your computer itself 12 months after it last connected."],
+      "beta-terms": ["Last changed: 31 December 2026", "the record of your computer itself 12 months after it last connected.", "A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. You can also share on an API key."],
       privacy: ["Last changed: 31 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
         "until 12 months after that computer last connected.",
         "roughly what kind of message it is, for example a task, an answer or an invite link.",
@@ -194,7 +194,7 @@ describe("release.json", () => {
     const privacy = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, privacy: "2027-01-04" } }));
     expect(privacy.pages.privacy?.body).toContain("Last changed: 4 January 2027");
     expect(privacy.pages.terms?.body).toContain("Last changed: 15 December 2026");
-    expect(privacy.pages["beta-terms"]?.body).toContain("Last changed: 15 December 2026");
+    expect(privacy.pages["beta-terms"]?.body).toContain("Last changed: 31 December 2026");
   });
 });
 
@@ -358,7 +358,7 @@ describe("the relay's figures", () => {
     expect(() => fillSlots("{{release.date}}", r, rel)).toThrow(/do not have/);
     expect(fillSlots("{{ relay.file_max_days }}", r, rel)).toBe(String(r.file_max_days));
     expect(fillSlots("{{release.last_changed}}", r, rel, {}, "terms")).toBe("15 December 2026");
-    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("15 December 2026");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("31 December 2026");
     expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("31 December 2026");
     // A half-written slot is an error too, never shown as it is.
     expect(() => fillSlots("at most {{relay.file_max_days} days", r, rel)).toThrow(/not a whole slot/);
