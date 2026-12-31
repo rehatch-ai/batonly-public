@@ -18,6 +18,7 @@
 //! tested msb versions are run. Later #20 work adds the Windows profile;
 //! #22 adds the tunnel end.
 
+pub mod boxed;
 pub mod egress;
 pub mod msb;
 pub mod pull;
@@ -28,6 +29,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+pub use boxed::{
+    BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, NoRealBoxLauncher, SignIn,
+    SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
+};
 pub use pull::PullLimit;
 pub use spec::{EgressEntry, ImageRef, Resources, SandboxName, SandboxSpec};
 
