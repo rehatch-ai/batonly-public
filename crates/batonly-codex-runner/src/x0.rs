@@ -33,9 +33,10 @@
 //! No X0-owned shared file is changed. When the shared launcher/gate/sign-in
 //! interfaces gain command wrapping, context paths and close/lease support,
 //! these names can be replaced by adapters over `batonly_sandbox::boxed`. The
-//! fakes in [`crate::fake`] exist in test builds only. A real build has
-//! [`MissingBoxLauncher`], which always refuses to start: there is no
-//! fallback that runs an agent outside a box.
+//! fakes in [`crate::fake`] exist only for tests or with the explicit
+//! `test-util` feature enabled. A real build has [`MissingBoxLauncher`], which
+//! always refuses to start: there is no fallback that runs an agent outside a
+//! box.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

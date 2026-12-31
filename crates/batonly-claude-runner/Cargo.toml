@@ -10,8 +10,8 @@ authors.workspace = true
 publish.workspace = true
 
 [features]
-# Test fakes only. The real build never gets a fake box launcher, fake gate,
-# fake sign-in or fake CLI.
+# Test fakes only. Default release builds do not enable this feature, so they
+# get no fake box launcher, fake gate, fake sign-in or fake CLI.
 test-util = []
 
 [dependencies]
