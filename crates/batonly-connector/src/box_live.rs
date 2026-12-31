@@ -541,7 +541,7 @@ impl LiveBox {
     /// [`BoxLiveError`] for invalid paths/ids or a sign-in folder setup
     /// failure.
     #[allow(clippy::too_many_lines)]
-    pub fn new(config: BoxLiveConfig) -> Result<Self, BoxLiveError> {
+    pub fn new(config: &BoxLiveConfig) -> Result<Self, BoxLiveError> {
         config.validate()?;
         let probe_root = config.data_dir.join(PROBE_DIR);
         let store_dir = probe_root.join("reports");

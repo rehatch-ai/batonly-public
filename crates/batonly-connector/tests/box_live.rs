@@ -355,7 +355,7 @@ async fn product_probe_entry_runs_pre_task_post_update_and_blocks_missing_box() 
         claude_home: None,
         codex_home: None,
     };
-    let live = batonly_connector::box_live::LiveBox::new(config).expect("live adapters build");
+    let live = batonly_connector::box_live::LiveBox::new(&config).expect("live adapters build");
     let blocked = live
         .run_product_probe(
             ProbeAgent::ClaudeCode,

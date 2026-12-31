@@ -69,7 +69,7 @@ impl ClaudeProbeShell {
             Arc::clone(&launcher),
             Arc::clone(&gate),
             Arc::clone(&sign_in),
-            limits.clone(),
+            limits,
         );
         Self {
             launcher,
@@ -316,7 +316,7 @@ impl ProbeShell for ClaudeProbeShell {
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
                 gate_port: port,
-                limits: self.limits.clone(),
+                limits: self.limits,
                 skills_folder: None,
             };
             let prepared = self
@@ -515,7 +515,7 @@ impl ProbeShell for CodexProbeShell {
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
                 gate_port: port,
-                limits: self.limits.clone(),
+                limits: self.limits,
                 skills_folder: None,
             };
             let prepared = self
