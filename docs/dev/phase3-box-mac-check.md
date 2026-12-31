@@ -1,12 +1,12 @@
 # Phase 3 box Step 1 Mac check (Claude Code)
 
-For Tess on an Apple Silicon Mac (macOS 13 or later), with a test/login account you may change freely. This checks the Claude Code box runtime behind today's card path: box setup once, turn sharing on (no OpenClaw or Hermes needed), a friend link, a friend card with one text file, the answer and one result file back, and the automatic box probe (P2-P7) before the first task.
+For the tester on an Apple Silicon Mac (macOS 13 or later), with a test/login account you may change freely. This checks the Claude Code box runtime behind today's card path: box setup once, turn sharing on (no OpenClaw or Hermes needed), a friend link, a friend card with one text file, the answer and one result file back, and the automatic box probe (P2-P7) before the first task.
 
 Nothing here uses the live relay or the public friend page. Everything runs on a loopback relay and a local friend page. Do not point the test at production, staging, or the public address.
 
 ## 0. Build under test
 
-Use Builder App draft PR #212 (`https://github.com/rehatch-ai/batonly-public/pull/212`), the Step 1 box E2E test and Mac check, at its exact head commit. Resolve the head SHA first, then get the Mac app artifact for that exact commit by pushing a `mac-build/**` branch at it (the phase branch does not change), waiting for the "Build macOS phase app" run, and downloading it:
+Use draft PR #212 (`https://github.com/rehatch-ai/batonly-public/pull/212`), the Step 1 box E2E test and Mac check, at its exact head commit. Resolve the head SHA first, then get the Mac app artifact for that exact commit by pushing a `mac-build/**` branch at it (the phase branch does not change), waiting for the "Build macOS phase app" run, and downloading it:
 
 ```sh
 export PR_HEAD=$(gh pr view 212 --repo rehatch-ai/batonly-public --json headRefOid -q .headRefOid)
@@ -92,7 +92,7 @@ python3 -m http.server 1430 --bind 127.0.0.1 --directory /tmp/batonly-box-e2e/pa
 
 Open `http://127.0.0.1:1430/` later with the invite link; keep this server running.
 
-What this proves about the local path: the friend page can run fully against a local relay with no live relay or public friend page change. Publishing a public page or installing a relay are separate, Sam's decision and not part of this check.
+What this proves about the local path: the friend page can run fully against a local relay with no live relay or public friend page change. Publishing a public page or installing a relay are separate, the owner's decision and not part of this check.
 
 ## 3. Box setup once (owner app)
 
@@ -173,12 +173,12 @@ Pass/Fail: report verdict allowed; P2-P7 pass; the first card ran only after a p
 ## 7. Limits on the card path (quick spot check)
 
 1. Time limit: send a card whose task would exceed the 5-minute limit or stop it from the app; the task must end timed out/stopped and the runner process group must be gone (no leftover `claude` process for the task).
-2. Daily limit: the default is 10 tasks per friend per UTC day through `BoxTaskControl`. The 11th card from the same friend on the same UTC day must be refused as a limit (the card ends failed/not done, not run), and the runner must not start. Check history/usage in the connector's box task state or the refusal shown on the card; ask the builder for the exact history path if needed.
+2. Daily limit: the default is 10 tasks per friend per UTC day through `BoxTaskControl`. The 11th card from the same friend on the same UTC day must be refused as a limit (the card ends failed/not done, not run), and the runner must not start. Check usage/history under `~/.config/batonly-provider/connector/box-tasks/task-history/` and in the refusal shown on the card.
 
 Optional cancel: press stop/take back on a running card; the card ends taken back/stopped and the box process is stopped.
 
 ## 8. Record results
 
-For each of sections 3-7 record Pass/Fail, the build's 40-character commit, screenshots/notes, and any failed probe check code. On failure keep `~/.config/batonly/box-probes/reports/*.json` and the app/connector logs and report them to Bob.
+For each of sections 3-7 record Pass/Fail, the build's 40-character commit, screenshots/notes, and any failed probe check code. On failure keep `~/.config/batonly/box-probes/reports/*.json` and the app/connector logs and report them to the maintainers.
 
 Cleanup: stop the app, `python3 -m http.server`, and `batonly-relay`; run `launchctl unsetenv BATONLY_RELAY`; remove `/tmp/batonly-box-e2e` and the test data folders if done.
