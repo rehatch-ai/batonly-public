@@ -879,6 +879,23 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
             "fake: tasks are answered by a stand-in, not an agent",
             "for tests only",
         )),
+        RuntimeConfig::Boxed {} => {
+            let checked = crate::box_paths::resolve_box_root(&o.data_dir)
+                .and_then(|root| crate::box_paths::BoxPaths::new(root).load_setup());
+            match checked {
+                Ok(setup) => {
+                    out.push(Check::pass(
+                        "Box setup",
+                        format!("{} setup is complete", setup.agent.id()),
+                    ));
+                }
+                Err(e) => out.push(Check::fail(
+                    "Box setup",
+                    e.code(),
+                    "finish the box setup once in the app, then turn sharing on again",
+                )),
+            }
+        }
         RuntimeConfig::Openclaw {
             gateway_url,
             config_path,

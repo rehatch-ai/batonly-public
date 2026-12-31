@@ -202,6 +202,10 @@ pub enum RuntimeConfig {
         )]
         neutral_path: crate::neutral_path::NeutralSetting,
     },
+    /// Boxed Claude Code or Codex on this computer (Phase 3): the app's
+    /// one-time setup record (`<box data>/box-setup.json`) names the one
+    /// agent and installed program; `connector.toml` carries neither.
+    Boxed {},
 }
 
 /// The model in Mode 1 (`[runtime.model]`): B's endpoint and key, which
@@ -908,7 +912,7 @@ impl ConnectorConfig {
             RuntimeConfig::Hermes { model, .. } | RuntimeConfig::Openclaw { model, .. } => {
                 model.as_ref()
             }
-            RuntimeConfig::Fake { .. } => None,
+            RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed { .. } => None,
         }
     }
 
@@ -1043,7 +1047,7 @@ impl ConnectorConfig {
             RuntimeConfig::Hermes { model, .. } | RuntimeConfig::Openclaw { model, .. } => {
                 model.as_ref()
             }
-            RuntimeConfig::Fake { .. } => None,
+            RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed { .. } => None,
         }
     }
 
@@ -1070,6 +1074,15 @@ impl ConnectorConfig {
             .filter(|a| self.isolation_of(&a.id) == Isolation::PerRequester)
             .map(|a| a.id.clone())
             .collect()
+    }
+
+    fn check_boxed_agents(&self) -> Result<(), ConfigError> {
+        if matches!(self.runtime, RuntimeConfig::Boxed {}) && self.agents.len() != 1 {
+            return Err(ConfigError(
+                "the boxed runtime serves exactly one shared agent".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// `isolation` and `[instances]` (#425, 12c PR 6a).
@@ -1112,7 +1125,9 @@ impl ConnectorConfig {
         // may mix.
         if matches!(
             self.runtime,
-            RuntimeConfig::Openclaw { .. } | RuntimeConfig::Hermes { .. }
+            RuntimeConfig::Openclaw { .. }
+                | RuntimeConfig::Hermes { .. }
+                | RuntimeConfig::Boxed { .. }
         ) && per.len() != self.agents.len()
         {
             return Err(ConfigError(format!(
@@ -1268,6 +1283,7 @@ impl ConnectorConfig {
                 "the Hermes adapter serves exactly one shared agent".into(),
             ));
         }
+        self.check_boxed_agents()?;
         if let RuntimeConfig::Hermes { model: Some(m), .. } = &self.runtime {
             check_hermes_model(
                 m,
@@ -1405,6 +1421,11 @@ impl ConnectorConfig {
     fn check_mode2(&self, m2: &Mode2Config) -> Result<(), ConfigError> {
         let kind = match &self.runtime {
             RuntimeConfig::Fake { .. } => return Ok(()),
+            RuntimeConfig::Boxed { .. } => {
+                return Err(ConfigError(
+                    "[mode2] is not available with [runtime] kind = \"boxed\": the boxed agent uses the owner's sign-in (Mode 1). Remove [mode2]".into(),
+                ));
+            }
             RuntimeConfig::Openclaw { model, .. } => {
                 if model.is_some() {
                     return Err(ConfigError(
@@ -2986,6 +3007,54 @@ pub async fn build_runtime_for_mode3(
                 adapter,
                 copies: copies_setup,
             })
+        }
+        RuntimeConfig::Boxed {} => {
+            if copies.is_some() {
+                return Err(ConfigError(
+                    "isolation = \"per_requester\": the boxed runtime serves one shared agent only"
+                        .into(),
+                ));
+            }
+            if mode2.is_some() {
+                return Err(ConfigError(
+                    "[mode2] is not available with [runtime] kind = \"boxed\"".into(),
+                ));
+            }
+            let connector_data_dir = connector_dir
+                .parent()
+                .map_or_else(|| connector_dir.to_path_buf(), Path::to_path_buf);
+            let box_root = crate::box_paths::resolve_box_root(&connector_data_dir)
+                .map_err(|e| ConfigError(format!("[runtime] kind = \"boxed\": {}", e.code())))?;
+            let setup = crate::box_paths::BoxPaths::new(&box_root)
+                .load_setup()
+                .map_err(|e| ConfigError(format!("[runtime] kind = \"boxed\": {}", e.code())))?;
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .filter(|h| h.is_absolute())
+                .ok_or_else(|| {
+                    ConfigError(
+                        "[runtime] kind = \"boxed\": the user home folder is unavailable".into(),
+                    )
+                })?;
+            let real_home = batonly_sandbox::boxed::resolve_box_path(&home).map_err(|_| {
+                ConfigError(
+                    "[runtime] kind = \"boxed\": the user home folder is unavailable".into(),
+                )
+            })?;
+            let agent =
+                crate::box_runtime::BoxAgent::from_id(setup.agent.id()).ok_or_else(|| {
+                    ConfigError("[runtime] kind = \"boxed\": box_agent_unsupported".into())
+                })?;
+            let request = crate::box_runtime::BoxRuntimeRequest {
+                connector_data_dir,
+                box_data_dir: box_root,
+                real_home,
+                agent,
+                program: setup.program,
+            };
+            let adapter = crate::box_runtime::build_box_runtime(&request)?;
+            Ok(plain(adapter))
         }
         RuntimeConfig::Hermes {
             hermes_bin,

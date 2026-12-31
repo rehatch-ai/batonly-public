@@ -108,6 +108,41 @@ fn setup_is_off_by_default_and_only_switched_on_skills_are_copied() {
 }
 
 #[test]
+fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
+    let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
+    // Rebuild the flow's finder with a program path.
+    let fake = FakeFinder::new(Some(found_claude("2.1.358")))
+        .with_program(AgentKind::ClaudeCode, "/opt/agents/claude");
+    let setup = SetupOnce::new(
+        h.dir.path().to_path_buf(),
+        Arc::new(fake) as Arc<dyn AgentFinder>,
+        Arc::clone(&h.skills) as Arc<dyn SetupSkills>,
+        Arc::clone(&h.sign_in) as Arc<dyn SignIn>,
+    );
+    setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
+    setup.continue_setup().unwrap();
+    let raw = fs::read_to_string(h.dir.path().join(SETUP_RECORD_FILE)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["program"], "/opt/agents/claude");
+
+    // A record written before `program` existed still reads as complete.
+    let legacy = serde_json::json!({
+        "version": SETUP_RECORD_VERSION,
+        "completed": true,
+        "agent": "claude-code",
+        "agent_version": "2.1.358",
+        "words_version": SHARING_STEP_WORDS_VERSION,
+        "words": SHARING_STEP_WORDS,
+        "tick": SHARING_STEP_TICK,
+    });
+    fs::write(h.dir.path().join(SETUP_RECORD_FILE), legacy.to_string()).unwrap();
+    let view = setup.view();
+    assert!(view.complete, "{view:?}");
+}
+
+#[test]
 fn continue_gating_exposes_each_missing_step_and_refuses_it() {
     // No agent installed.
     let h = Harness::new(None, &[], SignInState::SignedOut);

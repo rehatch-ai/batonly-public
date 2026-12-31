@@ -141,6 +141,7 @@ pub(crate) mod code {
 pub enum RuntimeChoice {
     Openclaw,
     Hermes,
+    Boxed,
 }
 
 /// What [`create`] takes: a choice and a name. Unknown fields are
@@ -324,6 +325,7 @@ where
     let init_runtime = match runtime {
         RuntimeChoice::Openclaw => InitRuntime::Openclaw,
         RuntimeChoice::Hermes => InitRuntime::Hermes,
+        RuntimeChoice::Boxed => InitRuntime::Boxed,
     };
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let env = |k: &str| std::env::var_os(k);
@@ -356,7 +358,11 @@ where
     .map_err(|_| IpcError::new(code::INTERNAL))?;
     match outcome {
         Ok(o) => Ok(json!({
-            "runtime": match runtime { RuntimeChoice::Openclaw => "openclaw", RuntimeChoice::Hermes => "hermes" },
+            "runtime": match runtime {
+                RuntimeChoice::Openclaw => "openclaw",
+                RuntimeChoice::Hermes => "hermes",
+                RuntimeChoice::Boxed => "boxed",
+            },
             "openclawFound": o.found.is_some(),
             "next": o.next.into_iter().map(next_code).collect::<Vec<_>>(),
         })),
@@ -908,6 +914,36 @@ async fn detect_with(
             v["hermes_found"][i]["version_problem"] = json!(p.as_str());
         }
     }
+    // The boxed setup is a third way to share: when its one-time setup
+    // record is complete with a program, it is ready (no OpenClaw/Hermes
+    // install needed). The record path is the canonical box data root; the
+    // UI gets the agent and version only, never the program path.
+    let box_root = place
+        .map_or_else(
+            || {
+                batonly_connector::box_paths::resolve_box_root(
+                    &batonly_relay_client::device_dir::DataDir::default_root(),
+                )
+            },
+            |p| batonly_connector::box_paths::resolve_box_root(&p.dir),
+        )
+        .ok();
+    let info = box_root.map_or(
+        batonly_connector::box_paths::SetupRecordInfo {
+            complete: false,
+            agent: None,
+            version: None,
+            program: None,
+        },
+        |root| batonly_connector::box_paths::read_setup_record(&root),
+    );
+    v["boxed"] = match (info.complete, info.agent, info.program) {
+        (true, Some(agent), Some(_)) => json!({
+            "agent": agent.id(),
+            "version": info.version,
+        }),
+        _ => Value::Null,
+    };
     // #1490: whether the folder is set up already, by the same test
     // [`create`] refuses on, so the window goes to the check and never
     // to a create that is refused.

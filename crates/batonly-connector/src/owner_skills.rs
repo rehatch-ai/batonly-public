@@ -101,7 +101,7 @@ pub fn roots_from(
     windows: bool,
 ) -> Vec<Root> {
     match runtime {
-        RuntimeConfig::Fake { .. } => Vec::new(),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => Vec::new(),
         RuntimeConfig::Openclaw {
             config_path,
             state_dir,
