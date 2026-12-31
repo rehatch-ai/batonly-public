@@ -43,6 +43,7 @@
 pub mod activity;
 pub mod blobs;
 pub mod box_task_run;
+pub mod box_tasks;
 pub mod card;
 pub(crate) mod check_record;
 mod commands;
@@ -426,6 +427,19 @@ pub struct DaemonOptions {
     /// default): no card lists Mode 3 and no Mode 3 task is admitted. It
     /// counts only with [`Self::mode3_host`] and [`Self::mode2_proxy`].
     pub mode3_sandboxes: BTreeMap<String, batonly_core::mode3::CardSandbox>,
+    /// The registered runner for Phase 3 box tasks. `None` (the default):
+    /// no box task command is served, and every one is refused
+    /// `box_task_unavailable` (fail closed). When set, the daemon builds one
+    /// [`box_tasks::BoxTasks`] with the default policy and durable state
+    /// under `<connector>/box-tasks`; callers cannot supply a policy or a
+    /// bypass.
+    pub box_task_runner: Option<Arc<dyn box_task_run::TaskRunner>>,
+    /// Optional probe gate for box tasks (the probe implementation lives in
+    /// its own module). `None`: no probe hook. When set, each admission runs
+    /// `before_task` before any daily slot is reserved, and
+    /// [`DaemonHandle::box_task_agent_updated`] runs `agent_updated`; both
+    /// fail closed with `box_task_probe_failed`.
+    pub box_task_probe_gate: Option<Arc<dyn box_tasks::BoxTaskProbeGate>>,
     /// Serve the control socket (#387, [`crate::control`]: the Unix socket, or on
     /// Windows the named pipe). `batonly connector run` sets it;
     /// the default is off, so in-process daemons of tests bind nothing.
@@ -510,6 +524,8 @@ impl DaemonOptions {
             #[cfg(unix)]
             mode3_openclaw: None,
             mode3_sandboxes: BTreeMap::new(),
+            box_task_runner: None,
+            box_task_probe_gate: None,
             control_socket: false,
             other_config_file: false,
         }
@@ -2429,6 +2445,9 @@ struct Shared {
     /// [`DaemonOptions::owner_skills`].
     owner_skills: Option<OwnerSkillsSetup>,
     owner_skills_watch: Mutex<owner_skills_ops::Watch>,
+    /// The live box task service (default policy, durable history, stop
+    /// control), when a runner was registered in [`DaemonOptions`].
+    box_tasks: Option<Arc<box_tasks::BoxTasks>>,
     /// Set by the skills watch at a quiet moment: the connector starts
     /// again in this process to load the skills ([`Ended::Reload`]).
     reload_exit: watch::Sender<bool>,
@@ -3273,6 +3292,17 @@ impl Daemon {
         // Commands numbered up to here were queued before this run: a
         // started one is a replay. Unreadable: every command is.
         let replay_upto_n = sealer.wire.last_command_n().unwrap_or(i64::MAX);
+        let box_tasks = opts.box_task_runner.take().map(|runner| {
+            let mut tasks = box_tasks::BoxTasks::from_runner(
+                cdir.join("box-tasks"),
+                runner,
+                Arc::clone(&opts.clock),
+            );
+            if let Some(gate) = opts.box_task_probe_gate.take() {
+                tasks = tasks.with_probe_gate(gate);
+            }
+            Arc::new(tasks)
+        });
         let shared = Arc::new(Shared {
             #[cfg(any(test, feature = "test-util"))]
             receive_gate: Mutex::new(None),
@@ -3290,6 +3320,7 @@ impl Daemon {
             skill_runs_in: opts.skill_runs_in,
             owner_skills: opts.owner_skills,
             owner_skills_watch: Mutex::default(),
+            box_tasks,
             reload_exit: watch::channel(false).0,
             reload_gate: owner_skills_ops::ReloadGate::default(),
             capabilities,
@@ -6619,6 +6650,21 @@ impl Shared {
     async fn command_run(self: &Arc<Self>, n: i64, body: &Value) -> commands::Run {
         let op = body.get("op").and_then(Value::as_str);
         match op {
+            Some(box_tasks::OP_START) => {
+                let Some(tasks) = self.box_tasks.clone() else {
+                    return commands::Run::Done(box_tasks::BoxTaskError::Unavailable.refusal());
+                };
+                let request = match box_tasks::parse_start_request(body) {
+                    Ok(request) => request,
+                    Err(err) => return commands::Run::Done(err.refusal()),
+                };
+                return self.deferred(async move {
+                    match tasks.start(request).await {
+                        Ok(record) => json!({"ok": true, "record": record}),
+                        Err(err) => err.refusal(),
+                    }
+                });
+            }
             Some("grant.revoke") => {
                 if let Some(peer) = body
                     .get("peer")
@@ -7024,6 +7070,13 @@ impl Shared {
         // `identity.*`: B's own device key change ([`own_rotation_ctl`]).
         if let Some(op) = op
             && let Some(v) = self.rotation_command(op, body).await
+        {
+            return v;
+        }
+        // `box.task.*`: the live box task path ([`box_tasks`]); start is
+        // handled in `command_run` as a deferred job.
+        if let Some(op) = op
+            && let Some(v) = self.box_task_command(op, body)
         {
             return v;
         }
@@ -7688,6 +7741,124 @@ impl DaemonHandle {
     /// A store failure.
     pub fn grant_for(&self, peer: &DeviceId) -> Result<Option<Grant>, DaemonError> {
         self.shared.grant_for(peer)
+    }
+
+    /// The live box task commands as JSON: `box.task.start`,
+    /// `box.task.history`, `box.task.usage`, `box.task.stop`,
+    /// `box.task.cancel` and `box.task.kill`. Every admission goes through
+    /// the server-side [`box_tasks::BoxTasks`] control layer.
+    pub async fn box_task_command(&self, body: &Value) -> Value {
+        let op = body.get("op").and_then(Value::as_str).unwrap_or("");
+        if op == box_tasks::OP_START {
+            return self.shared.box_task_start(body).await;
+        }
+        self.shared.box_task_command(op, body).unwrap_or_else(|| {
+            command_refusal(
+                cmd_code::UNKNOWN_COMMAND,
+                "not a box task command",
+                json!({}),
+            )
+        })
+    }
+
+    /// Start one box task through the live policy/history/control path.
+    ///
+    /// # Errors
+    ///
+    /// [`box_tasks::BoxTaskError`]: no runner configured, a policy refusal,
+    /// bad ids/paths or history/record I/O.
+    pub async fn box_task_start(
+        &self,
+        request: box_task_run::TaskRequest,
+    ) -> Result<box_task_run::TaskRecord, box_tasks::BoxTaskError> {
+        self.shared.box_tasks()?.start(request).await
+    }
+
+    /// List a friend's live box task history newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`box_tasks::BoxTaskError`]: no runner configured, bad id or corrupt
+    /// history.
+    pub fn box_task_history(
+        &self,
+        friend_id: &str,
+    ) -> Result<Vec<crate::box_task_control::TaskHistoryEntry>, box_tasks::BoxTaskError> {
+        self.shared.box_tasks()?.history(friend_id)
+    }
+
+    /// Today's UTC box task usage for a friend.
+    ///
+    /// # Errors
+    ///
+    /// [`box_tasks::BoxTaskError`]: no runner configured, bad id or corrupt
+    /// history.
+    pub fn box_task_usage(
+        &self,
+        friend_id: &str,
+    ) -> Result<crate::box_task_control::DailyUsage, box_tasks::BoxTaskError> {
+        self.shared.box_tasks()?.usage(friend_id)
+    }
+
+    /// Gracefully stop a running box task.
+    ///
+    /// # Errors
+    ///
+    /// [`box_tasks::BoxTaskError`]: no runner configured, bad id, task not
+    /// running or control-layer failure.
+    pub fn box_task_stop(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+    ) -> Result<crate::box_task_control::StopOutcome, box_tasks::BoxTaskError> {
+        self.box_task_stop_with(friend_id, task_id, crate::box_task_control::StopKind::Stop)
+    }
+
+    /// Cancel a running box task (same graceful stop as
+    /// [`Self::box_task_stop`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::box_task_stop`].
+    pub fn box_task_cancel(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+    ) -> Result<crate::box_task_control::StopOutcome, box_tasks::BoxTaskError> {
+        self.box_task_stop_with(friend_id, task_id, crate::box_task_control::StopKind::Stop)
+    }
+
+    /// Force-kill a running box task's process group.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::box_task_stop`].
+    pub fn box_task_kill(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+    ) -> Result<crate::box_task_control::StopOutcome, box_tasks::BoxTaskError> {
+        self.box_task_stop_with(friend_id, task_id, crate::box_task_control::StopKind::Kill)
+    }
+
+    fn box_task_stop_with(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+        kind: crate::box_task_control::StopKind,
+    ) -> Result<crate::box_task_control::StopOutcome, box_tasks::BoxTaskError> {
+        self.shared.box_tasks()?.stop_with(friend_id, task_id, kind)
+    }
+
+    /// Tell the live box task service an installed agent changed, so its
+    /// probe gate can re-probe fail-closed before the next task.
+    ///
+    /// # Errors
+    ///
+    /// [`box_tasks::BoxTaskError`]: no runner configured or the probe
+    /// failed (`box_task_probe_failed`).
+    pub async fn box_task_agent_updated(&self) -> Result<(), box_tasks::BoxTaskError> {
+        self.shared.box_tasks()?.agent_updated().await
     }
 
     /// B stops one of A's tasks (#388): it ends `CANCELED` with
