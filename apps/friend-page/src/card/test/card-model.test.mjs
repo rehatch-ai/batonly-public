@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OPEN_WORDS, ownerHandSlip, words } from '../strings.mjs';
+import { makeFileRules } from '../file-rules.mjs';
 import * as C from '../card-model.mjs';
 
 // Made-up cards in the shape the owner's side sends (no real data).
@@ -39,7 +40,10 @@ test('"+ Add a note" adds a note slip; notes can be typed and removed', () => {
 test('"+ Add a file" only on a card whose switch is on, never on "Something else"', () => {
   const dr = C.createDrafts();
   assert.equal(C.view(trip, dr.get(trip)).addFile, null);
-  assert.deepEqual(C.view(doc, dr.get(doc)).addFile, { label: '+ Add a file', limits: 'A text document, up to about 5 pages.', chosen: null, said: null });
+  assert.deepEqual(C.view(doc, dr.get(doc)).addFile, { label: '+ Add a file', limits: 'A text document, up to about 5 pages.', chosen: null, progress: null, said: null });
+  const future = makeFileRules({ maxBytes: 100, anyType: true });
+  assert.equal(C.view(doc, dr.get(doc), { fileRules: future }).addFile.limits, 'Any file up to 100 bytes.');
+  assert.match(words('Sam', future).fileTooLong, /takes any file up to 100 bytes/);
   assert.equal(C.view({ ...elseCard, allowsFile: true }, dr.get(elseCard)).addFile, null);
 });
 
@@ -96,7 +100,7 @@ test('words: "your friend" wording when the owner has no name; no letter stands 
   assert.equal(words(null).pass, "Pass to your friend's agent");
   assert.equal(words('Sam').back, '‹ All cards');
   const all = JSON.stringify([words('Sam'), words(null)]);
-  // The article of Dee's C38 line "A text document, up to about 5 pages." is not a letter standing for a person.
+  // The article of the supported line "A text document, up to about 5 pages." is not a letter standing for a person.
   assert.doesNotMatch(all.replaceAll('"A text document,', '"text document,'), /\b[AB]\b/);
 });
 
