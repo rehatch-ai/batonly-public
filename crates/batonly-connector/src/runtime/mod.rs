@@ -30,6 +30,7 @@
 // Only in debug builds, tests and the `test-util` feature: a release binary
 // has no stand-in runtime to ask for (#359).
 #[cfg(any(test, debug_assertions, feature = "test-util"))]
+pub mod acp;
 pub mod fake;
 pub mod files;
 pub mod hermes;
