@@ -10,13 +10,12 @@
 //! The production [`LocalGate`] binds `127.0.0.1` only. There is no fake
 //! backend in non-test builds and no wildcard or IP-literal fallback.
 //!
-//! # X0 interfaces in this slice
+//! # Box interface types
 //!
-//! X0's shared interface crate is not merged yet. [`x0`] contains slice-local
-//! stand-ins for the gate part of the box interfaces ([`NetworkGate`],
-//! [`AllowedHost`], [`GatePort`], [`GateError`] and [`Agent`]). When X0 lands,
-//! only those names need to be replaced by the shared ones; the gate
-//! implementation and its tests stay the same.
+//! The gate exposes its own small set of box-facing types so callers can open
+//! and close it without depending on anything else in the application:
+//! [`NetworkGate`], [`AllowedHost`], [`GatePort`], [`GateError`] and [`Agent`].
+//! They are defined in one small module and re-exported at the crate root.
 
 mod host;
 mod log;
