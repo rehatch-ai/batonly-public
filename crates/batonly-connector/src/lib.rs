@@ -56,6 +56,8 @@ compile_error!(
 pub mod approval_view;
 pub mod audit;
 pub mod blob;
+pub mod box_live;
+pub mod box_probe;
 pub mod box_skills;
 pub mod cards;
 pub mod clock;
