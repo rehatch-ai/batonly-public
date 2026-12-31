@@ -412,7 +412,8 @@ fn resolve_parent(path: PathBuf) -> PathBuf {
     let Some(name) = path.file_name().map(std::ffi::OsStr::to_os_string) else {
         return path;
     };
-    match resolve_box_path(parent) {
+    let parent = parent.to_path_buf();
+    match resolve_box_path(&parent) {
         Ok(resolved) => resolved.join(name),
         Err(_) => path,
     }
