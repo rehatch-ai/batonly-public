@@ -749,7 +749,7 @@ mod tests {
         let programs = Arc::new(AgentPrograms::default());
         programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
         let sign_in = DesktopSignIn::with_launcher(
-            root,
+            &root,
             Some(root.join("home")),
             programs,
             Arc::new(NoRealBoxLauncher),
@@ -836,11 +836,11 @@ mod tests {
         let programs = Arc::new(AgentPrograms::default());
         programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
         let skills = Arc::new(DesktopSkills::with_env(
-            root,
+            &root,
             Some(home.clone()),
             Arc::new(|_| None),
         ));
-        let sign_in = Arc::new(DesktopSignIn::with_no_real_box(root, Some(home), programs));
+        let sign_in = Arc::new(DesktopSignIn::with_no_real_box(&root, Some(home), programs));
         let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
         let setup = SetupOnce::new(
             root,
