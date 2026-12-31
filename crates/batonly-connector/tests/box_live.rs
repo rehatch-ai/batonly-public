@@ -12,11 +12,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use batonly_connector::box_live::{
     BoxLiveConfig, BoxProbes, ProbeGatedAgentRunner, ProbeGatedTaskRunner, ProbeTrigger,
+    ProductProbeGate,
 };
+use batonly_connector::clock::SystemClock;
 use batonly_connector::daemon::box_task_run::{
     BoxTaskRun, RunRequest, RunnerExit, TaskError, TaskRequest, TaskRunner as DaemonTaskRunner,
     TaskState,
 };
+use batonly_connector::daemon::box_tasks::BoxTasks;
 use batonly_sandbox::boxed::probe::fake::FakeScript;
 use batonly_sandbox::boxed::probe::{
     CODE_BOX_READY, CODE_READ_ISOLATION, CODE_WRITE_ISOLATION, FakeProbeRunner, ProbeAgent,
@@ -380,4 +383,90 @@ async fn product_probe_entry_runs_pre_task_post_update_and_blocks_missing_box() 
         .await
         .expect_err("no box task must fail closed");
     assert!(error.to_string().contains("probe blocked"), "{error:?}");
+}
+
+#[tokio::test]
+async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_update() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runner = Arc::new(FakeProbeRunner::failing(CODE_READ_ISOLATION));
+    let probes = probes_with(
+        temp.path(),
+        Arc::clone(&runner),
+        Arc::new(FakeProbeRunner::passing()),
+    );
+    let inner = CountingDaemonRunner::new();
+    let failing_gate = Arc::new(ProductProbeGate::new(
+        Arc::clone(&probes),
+        ProbeAgent::ClaudeCode,
+        "1.0.0",
+    ));
+    let tasks = BoxTasks::from_runner(
+        temp.path().join("state-fail"),
+        Arc::clone(&inner) as Arc<dyn DaemonTaskRunner>,
+        Arc::new(SystemClock),
+    )
+    .with_probe_gate(failing_gate);
+
+    let error = tasks
+        .start(daemon_task_request("alice", "blocked"))
+        .await
+        .expect_err("failed pre-task probe must block admission");
+    assert_eq!(error.code(), "box_task_probe_failed");
+    assert_eq!(inner.waits(), 0);
+    assert_eq!(tasks.usage("alice").expect("usage").used, 0);
+    assert!(tasks.history("alice").expect("history").is_empty());
+
+    // Version reader path: a pass allows a task; a failing post-update probe
+    // for the new version blocks both the update and the next task.
+    let temp2 = tempfile::tempdir().expect("tempdir");
+    let runner2 = Arc::new(FakeProbeRunner::passing());
+    let probes2 = probes_with(
+        temp2.path(),
+        Arc::clone(&runner2),
+        Arc::new(FakeProbeRunner::passing()),
+    );
+    let version = Arc::new(std::sync::Mutex::new("1.0.0".to_owned()));
+    let version_reader = Arc::clone(&version);
+    let gate = Arc::new(ProductProbeGate::with_version_reader(
+        Arc::clone(&probes2),
+        ProbeAgent::ClaudeCode,
+        Arc::new(move || {
+            Ok(version_reader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone())
+        }),
+    ));
+    let inner2 = CountingDaemonRunner::new();
+    let tasks2 = BoxTasks::from_runner(
+        temp2.path().join("state"),
+        Arc::clone(&inner2) as Arc<dyn DaemonTaskRunner>,
+        Arc::new(SystemClock),
+    )
+    .with_probe_gate(gate);
+
+    let first = tasks2
+        .start(daemon_task_request("alice", "task-1"))
+        .await
+        .expect("first task with passing probe");
+    assert_eq!(first.state, TaskState::Succeeded);
+    assert_eq!(inner2.waits(), 1);
+
+    runner2.push(FakeScript::Fail(CODE_WRITE_ISOLATION.to_owned()));
+    *version
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = "1.1.0".to_owned();
+    let update_error = tasks2
+        .agent_updated()
+        .await
+        .expect_err("failed post-update probe blocks");
+    assert_eq!(update_error.code(), "box_task_probe_failed");
+    let error = tasks2
+        .start(daemon_task_request("alice", "task-2"))
+        .await
+        .expect_err("blocked update keeps tasks refused");
+    assert_eq!(error.code(), "box_task_probe_failed");
+    assert_eq!(inner2.waits(), 1);
+    assert_eq!(tasks2.usage("alice").expect("usage").used, 1);
+    assert_eq!(tasks2.history("alice").expect("history").len(), 1);
 }

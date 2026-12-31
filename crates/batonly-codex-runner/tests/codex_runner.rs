@@ -1640,4 +1640,3 @@ async fn symlinked_parent_cannot_hide_a_friend_folder_inside_the_settings_home()
     assert_eq!(gate.opens(), 0);
     assert!(!fixture.settings.join("friend-a").exists());
 }
-

@@ -45,8 +45,9 @@ use batonly_sandbox::boxed::{
 use crate::box_probe::{ClaudeProbeShell, CodexProbeShell};
 use crate::box_skills::{AgentHome, AgentKind, AgentSkills, BoxSkills};
 use crate::daemon::box_task_run::{
-    RunRequest, RunnerExit, TaskError, TaskRunner as DaemonTaskRunner,
+    RunRequest, RunnerExit, TaskError, TaskRequest, TaskRunner as DaemonTaskRunner,
 };
+use crate::daemon::box_tasks::BoxTaskProbeGate;
 
 /// Folder under the connector data folder holding the sharing-only sign-in
 /// folders.
@@ -268,6 +269,93 @@ impl BoxProbes {
     #[must_use]
     pub fn current_report(&self, agent: ProbeAgent) -> Option<ProbeReport> {
         self.gate(agent).current_report(agent)
+    }
+}
+
+/// The product probe gate adapter the live daemon tasks attach as
+/// [`BoxTaskProbeGate`].
+///
+/// The daemon's before-task hook and agent-update hook both go through the
+/// durable probe gate for the configured agent. The installed version is
+/// either fixed in the adapter or read from a caller-supplied resolver at
+/// every call, so an update is re-probed for the new version.
+#[derive(Clone)]
+pub struct ProductProbeGate {
+    probes: Arc<BoxProbes>,
+    agent: ProbeAgent,
+    version: VersionSource,
+}
+
+#[derive(Clone)]
+enum VersionSource {
+    Fixed(String),
+    Read(Arc<dyn Fn() -> Result<String, String> + Send + Sync>),
+}
+
+impl ProductProbeGate {
+    /// Builds the gate for one agent at a fixed version.
+    #[must_use]
+    pub fn new(probes: Arc<BoxProbes>, agent: ProbeAgent, version: impl Into<String>) -> Self {
+        Self {
+            probes,
+            agent,
+            version: VersionSource::Fixed(version.into()),
+        }
+    }
+
+    /// Builds the gate for one agent whose installed version is read on each
+    /// call (for example from the installed-agent finder).
+    #[must_use]
+    pub fn with_version_reader(
+        probes: Arc<BoxProbes>,
+        agent: ProbeAgent,
+        read: Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
+    ) -> Self {
+        Self {
+            probes,
+            agent,
+            version: VersionSource::Read(read),
+        }
+    }
+
+    /// The agent this gate probes.
+    #[must_use]
+    pub fn agent(&self) -> ProbeAgent {
+        self.agent
+    }
+
+    fn current_version(&self) -> Result<String, String> {
+        match &self.version {
+            VersionSource::Fixed(version) => Ok(version.clone()),
+            VersionSource::Read(read) => read().and_then(|version| {
+                if version.trim().is_empty() {
+                    Err("installed agent version is empty".to_owned())
+                } else {
+                    Ok(version)
+                }
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl BoxTaskProbeGate for ProductProbeGate {
+    async fn before_task(&self, _request: &TaskRequest) -> Result<(), String> {
+        let version = self.current_version()?;
+        self.probes
+            .before_task(self.agent, &version)
+            .await
+            .map(|_| ())
+            .map_err(|blocked| blocked.to_string())
+    }
+
+    async fn agent_updated(&self) -> Result<(), String> {
+        let version = self.current_version()?;
+        self.probes
+            .after_agent_update(self.agent, &version)
+            .await
+            .map(|_| ())
+            .map_err(|blocked| blocked.to_string())
     }
 }
 
@@ -544,6 +632,34 @@ impl LiveBox {
         version: &str,
     ) -> ProbeGatedTaskRunner {
         ProbeGatedTaskRunner::new(Arc::clone(&self.probes), inner, agent, version)
+    }
+
+    /// The product probe gate adapter for the live daemon's box task path.
+    ///
+    /// Attach it to the live task service, for example
+    /// `opts.box_task_probe_gate = Some(Arc::new(live.product_probe_gate(
+    ///     ProbeAgent::ClaudeCode,
+    ///     version,
+    /// )))` or
+    /// `BoxTasks::with_probe_gate(Arc::new(live.product_probe_gate(...)))`.
+    #[must_use]
+    pub fn product_probe_gate(
+        &self,
+        agent: ProbeAgent,
+        version: impl Into<String>,
+    ) -> ProductProbeGate {
+        ProductProbeGate::new(Arc::clone(&self.probes), agent, version)
+    }
+
+    /// The product probe gate adapter reading the installed agent version on
+    /// each call, so an update re-probes the new version.
+    #[must_use]
+    pub fn product_probe_gate_with_reader(
+        &self,
+        agent: ProbeAgent,
+        read: Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
+    ) -> ProductProbeGate {
+        ProductProbeGate::with_version_reader(Arc::clone(&self.probes), agent, read)
     }
 
     /// Runs the product probe entry (pre-task, post-update or manual).
