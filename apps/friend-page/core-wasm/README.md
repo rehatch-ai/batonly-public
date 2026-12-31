@@ -37,24 +37,38 @@ core's own API.
   The core's buffers are wiped after each call; JavaScript strings holding
   `stored` cannot be.
 
-## A friend's file (C68, #1469)
+## A friend's file
 
-N22 of [the note's part two](../../../docs/dev/phase2d-note-part2.md#8-n22-a-friends-file):
-text documents only, at most 16 KiB ("about 5 pages"). The kinds and the size
-are in one place, `batonly_core::file` (`FRIEND_FILE_MAX_BYTES`,
-`check_friend_file`, `media_type_for`), which the relay's upload limit
-(`[browser] file_max_bytes`, C10) and the app also use.
+The rules are in one place, `batonly_core::file`: **any file type** is
+accepted as opaque bytes (text, pictures, PDFs, archives, executable-looking
+files and empty files alike), at most **64 MiB** per file
+(`FRIEND_FILE_MAX_BYTES`). Nothing in the core parses or runs a file's
+contents, and its name is only a display label (1 to 255 UTF-8 bytes, no
+control character, no `/` or `\`, not `.` or `..`). A file over the cap is
+`file.too_large`; a bad name is `file.name`; the old text-only refusals
+`file.kind` and `file.not_text` are gone. The media type from the name is an
+advisory hint only (`media_type_for`). The same module exports the task and
+storage limits (`FRIEND_FILES_MAX_PER_TASK`, `FRIEND_TASK_FILES_MAX_BYTES`,
+`FRIEND_STORAGE_PER_FRIEND_*`, `FRIEND_STORAGE_TOTAL_*`), the
+`FriendStorageAccounting` interface with an in-memory ledger, and streaming
+`FriendFileSealer`/`FriendFileOpener` wrappers that enforce the cap while the
+blob layer authenticates every chunk and checks the size and SHA-256.
+
+The relay's current `[browser] file_max_bytes` setting is still 16 KiB and
+the page's picker still asks for text files; the relay setting, page upload
+and connector folder changes come separately and build on these constants.
+The limits are exposed in `info` (`friend_file_max_bytes`,
+`friend_files_max_per_task`, `friend_task_files_max_bytes`, and the storage
+values).
 
 - **Sealing.** `sealFile` (core.js) refuses a file over the limit before it
-  reads it; `file_seal` checks it again, then its name (1 to 255 bytes, no
-  control character), its kind by name (`text/*`, JSON, XML, YAML, TOML) and
-  that it is UTF-8 (`file.too_large`, `file.name`, `file.kind`,
-  `file.not_text`), before anything is sealed. It is sealed as a blob, as the
-  app does (`batonly_core::blob`, a fresh content key per file), and the page
-  gets the ciphertext and a handle; no call gives the key to the page's
-  script (a script that seals to a key of its own could still read the keys
-  of files it sealed itself, whose text it already has). The page uploads the
-  ciphertext (`blob.put`, readable by the owner's computer) and puts
+  reads it; `file_seal` checks its name and size again before anything is
+  sealed. It is sealed as a blob, as the app does
+  (`batonly_core::blob`, a fresh content key per file), and the page gets the
+  ciphertext and a handle; no call gives the key to the page's script (a
+  script that seals to a key of its own could still read the keys of files it
+  sealed itself, whose bytes it already has). The page uploads the ciphertext
+  (`blob.put`, readable by the owner's computer) and puts
   `{"batonly_file": handle, "blob_id", "expires_at"}` where the file's part
   goes in the `seal` payload; the core puts the A2A file part with its key
   there, inside the envelope sealed to the owner's computer. The key is let
@@ -82,11 +96,12 @@ are in one place, `batonly_core::file` (`FRIEND_FILE_MAX_BYTES`,
   dropped. Check `batonly_file_refused` first.
 - **Tests.** Natively (`src/tests.rs`: the owner's side opens with the app's
   own `envelope::open` and `blob::open`), and in the browsers
-  (`browser-test/checks.js`, step 8): the limit and one byte over, the kinds,
-  the round trip, the repo's blob vector (`blob.vector.json`) opened through
-  the shipped build's own ops, a changed byte, and a key that is gone
-  (forgotten, a reload, then `file_reopen`; and an envelope sealed to an
-  encryption key pruned after 14 days, `envelope.stale_key`).
+  (`browser-test/checks.js`, step 8): the limit and one byte over, the
+  opaque any-type checks (including a bad name and a file over 16 KiB), the
+  round trip, the repo's blob vector (`blob.vector.json`) opened through the
+  shipped build's own ops, a changed byte, and a key that is gone (forgotten,
+  a reload, then `file_reopen`; and an envelope sealed to an encryption key
+  pruned after 14 days, `envelope.stale_key`).
 - **Left to C38 and C31:** the button, the upload and download over the
   relay connection, and the friend's words for each refusal.
 

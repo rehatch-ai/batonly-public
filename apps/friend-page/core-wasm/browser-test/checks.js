@@ -226,18 +226,21 @@ export async function run(load) {
     const now = Date.now();
     const fk = await page.newKeyWith(friend.key, { device_id: friend.id, now });
     const ok = await other.newKeyWith(owner.key, { device_id: owner.id, now });
-    const max = page.call("info").friend_file_max_bytes;
-    check("file: the limit is 16 KiB", max === 16 * 1024);
+    const info = page.call("info");
+    const max = info.friend_file_max_bytes;
+    check("file: the limit is 64 MiB", max === 64 * 1024 * 1024);
+    check("file: task and storage limits are exposed", info.friend_files_max_per_task === 4 && info.friend_task_files_max_bytes === 128 * 1024 * 1024 && info.friend_storage_per_friend_bytes === 256 * 1024 * 1024 && info.friend_storage_total_files === 1000);
     const text = (n) => new TextEncoder().encode("a".repeat(n));
-    check("file: at the limit, sealed", (await codeOfAsync(() => page.sealFile({ name: "notes.txt", bytes: text(max) }))) === "ok");
-    check("file: one byte over, refused before reading", (await codeOfAsync(() => page.sealFile({ name: "notes.txt", bytes: text(max + 1) }))) === "file.too_large");
-    check("file: one byte over, refused by the core too", codeOf(() => page.call("file_seal", { name: "notes.txt", data: toB64u(text(max + 1)) })) === "file.too_large");
-    check("file: a File over the limit is refused unread", (await codeOfAsync(() => page.sealFile(new File([text(max + 1)], "notes.txt")))) === "file.too_large");
-    check("file: a PDF refused", (await codeOfAsync(() => page.sealFile({ name: "r.pdf", bytes: text(4) }))) === "file.kind");
-    check("file: not UTF-8 refused", (await codeOfAsync(() => page.sealFile({ name: "a.txt", bytes: new Uint8Array([0xff, 0xfe]) }))) === "file.not_text");
+    check("file: a text file over 16 KiB sealed", (await codeOfAsync(() => page.sealFile({ name: "notes.txt", bytes: text(16 * 1024 + 3) }))) === "ok");
+    const fake = (size) => ({ name: "notes.bin", size, arrayBuffer: async () => { throw new Error("must not read"); } });
+    check("file: one byte over, refused before reading", (await codeOfAsync(() => page.sealFile(fake(max + 1)))) === "file.too_large");
+    check("file: a PDF accepted as opaque bytes", (await codeOfAsync(() => page.sealFile({ name: "r.pdf", bytes: text(4) }))) === "ok");
+    check("file: binary is accepted", (await codeOfAsync(() => page.sealFile({ name: "a.bin", bytes: new Uint8Array([0xff, 0xfe, 0x00]) }))) === "ok");
+    check("file: an executable-looking file is only bytes", (await codeOfAsync(() => page.sealFile({ name: "run.exe", bytes: new Uint8Array([0x4d, 0x5a]) }))) === "ok");
+    check("file: a path-shaped name refused", (await codeOfAsync(() => page.sealFile({ name: "a/b.txt", bytes: text(1) }))) === "file.name");
 
-    // The friend seals a File at the limit to the owner's device.
-    const body = text(max);
+    // The friend seals a 16 KiB+ File to the owner's device.
+    const body = text(16 * 1024 + 7);
     const sealed = await page.sealFile(new File([body], "notes.md", { type: "text/markdown" }));
     check("file: the page gets no key", Object.keys(sealed).sort().join() === "ciphertext,handle,media_type,size");
     const blobId = "019a7a3e-6000-7000-8000-0000000000b1";
@@ -254,7 +257,7 @@ export async function run(load) {
     check("file: the owner's side gets the file part", part.url === `batonly-blob:${blobId}` && part.filename === "notes.md" && part.mediaType === "text/markdown");
     check("file: no key reaches script on the owner's side either", part.metadata["https://batonly.ai/ext/task/v1"].blob.key === undefined);
     const opened = other.openFile(part.batonly_file, sealed.ciphertext);
-    check("file: opens whole on the owner's device", opened.size === max && opened.text === "a".repeat(max));
+    check("file: opens whole on the owner's device", opened.size === body.length && opened.text === "a".repeat(body.length));
     check("file: the friend's own device cannot open it", codeOf(() => page.call("open", { device_id: friend.id, envelope: env, paired: [owner.id], state: null, now })) === "envelope.misrouted");
     check("file: sent once", (await codeOfAsync(() => page.sealWith(friend.key, {
       from: friend.id, to: owner.id, recipient_enc_pk: ok.statement.enc_pk, ts: now, ttl: 3600,
