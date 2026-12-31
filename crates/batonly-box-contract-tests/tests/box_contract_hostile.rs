@@ -680,6 +680,78 @@ mod signin {
         assert_eq!(state, SignInState::SignedOut);
     }
 
+    fn acquire_test_lock(file: &fs::File) {
+        for _ in 0..400 {
+            if file.try_lock().is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("test lock stayed busy");
+    }
+
+    #[test]
+    fn signin_transient_lock_without_lease_does_not_leak_busy() {
+        let (_tmp, real, home) = setup();
+        let provider_a = provider(&real);
+        let manager = BoxSignIn::open(
+            &home,
+            provider_a,
+            "friend-a",
+            Arc::new(BoxedUpstream::new(Arc::new(NoRealBoxLauncher), limits())),
+            TestClock::new(1_000_000),
+            config(),
+        )
+        .unwrap();
+        let lock_path = manager.folder().control().join("refresh.lock");
+        let lease_path = manager.folder().control().join("refresh.lease");
+        let _ = fs::remove_file(&lease_path);
+
+        // A parallel child forked while the lock was held can keep the
+        // inherited lock descriptor briefly after the owner removed its lease.
+        // That transient holder must not surface as Busy to the next caller.
+        let transient = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        acquire_test_lock(&transient);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(transient);
+        });
+        let refused = manager.start_sign_in().unwrap_err();
+        assert!(
+            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
+            "{refused:?}"
+        );
+        holder.join().unwrap();
+
+        // A real writer holds both the OS lock and its lease record: Busy.
+        let real_lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        acquire_test_lock(&real_lock);
+        let now = 1_000_000_u64;
+        fs::write(
+            &lease_path,
+            format!(
+                r#"{{"holder":"other","purpose":"sign_in","acquired_at_ms":{now},"expires_at_ms":{}}}"#,
+                now + 50_000
+            ),
+        )
+        .unwrap();
+        let busy = manager.start_sign_in().unwrap_err();
+        assert!(matches!(busy, SignInError::Busy), "{busy:?}");
+        drop(real_lock);
+    }
+
     #[cfg(unix)]
     #[test]
     fn signin_refuses_symlinked_marker_and_sign_out_unlinks_without_following() {
@@ -1859,7 +1931,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
         let link = fx.settings.join(".credentials.json");
         assert_eq!(
             fs::read_link(&link).unwrap(),
-            fx.share.join(".credentials.json")
+            fs::canonicalize(fx.share.join(".credentials.json")).unwrap()
         );
         let prepared = launcher.prepared_commands();
         assert_eq!(prepared.len(), 1);
@@ -2318,7 +2390,7 @@ mod codex_runner {
         assert!(!fx.settings.join("codex/skills/off").exists());
         assert_eq!(
             fs::read_link(fx.settings.join("codex/auth.json")).unwrap(),
-            fx.auth
+            fs::canonicalize(&fx.auth).unwrap()
         );
         let prepared = launcher.prepared_commands();
         assert_eq!(prepared.len(), 1);

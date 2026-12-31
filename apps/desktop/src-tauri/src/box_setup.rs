@@ -28,7 +28,9 @@ use batonly_connector::box_skills::{
     AgentHome, AgentKind as SkillsAgentKind, AgentSkills, BoxSkills, SkillRow as SkillsSkillRow,
 };
 use batonly_connector::runtime::acp::find;
-use batonly_sandbox::boxed::{BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher};
+use batonly_sandbox::boxed::{
+    BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher, resolve_box_path,
+};
 use tauri::State;
 
 use crate::billing::IpcError;
@@ -300,13 +302,17 @@ impl DesktopSignIn {
         provider_for(kind, real_home)
     }
 
+    fn resolved_data_dir(&self) -> PathBuf {
+        resolve_box_path(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone())
+    }
+
     fn open_manager(
         &self,
         kind: AgentKind,
         launcher: Arc<dyn BoxLauncher>,
     ) -> Result<BoxSignIn, BoxSignInError> {
         let provider = self.provider_for(kind)?;
-        let home = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let home = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let upstream = Arc::new(BoxedUpstream::new(launcher, BoxLimits::default()));
         BoxSignIn::open(
             &home,
@@ -354,7 +360,7 @@ impl DesktopSignIn {
             BoxSignInError::Invalid("the installed agent program was not found".into())
         })?;
         let provider = provider_for(kind, real_home)?;
-        let sharing = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let sharing = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let folder = sharing.folder(&provider, OWNER_FRIEND_ID)?;
         let gate = Arc::new(batonly_network_gate::LocalGate::new());
         let gate_agent = match kind {
@@ -483,12 +489,13 @@ impl BoxSetupState {
     #[must_use]
     pub fn new(data_dir: &Path) -> Self {
         let programs = Arc::new(AgentPrograms::default());
+        let data_dir = resolve_box_path(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
         Self {
             setup: Arc::new(SetupOnce::new(
-                data_dir,
-                Arc::new(DesktopAgentFinder::new(data_dir, Arc::clone(&programs))),
-                Arc::new(DesktopSkills::new(data_dir)),
-                Arc::new(DesktopSignIn::new(data_dir, real_home(), programs)),
+                &data_dir,
+                Arc::new(DesktopAgentFinder::new(&data_dir, Arc::clone(&programs))),
+                Arc::new(DesktopSkills::new(&data_dir)),
+                Arc::new(DesktopSignIn::new(&data_dir, real_home(), programs)),
             )),
         }
     }
@@ -671,10 +678,12 @@ mod tests {
         let calls = launcher.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].agent, "claude-code");
-        let folder = data
-            .join(SHARING_ROOT_DIR)
-            .join("claude-code")
-            .join(OWNER_FRIEND_ID);
+        let folder = fs::canonicalize(
+            data.join(SHARING_ROOT_DIR)
+                .join("claude-code")
+                .join(OWNER_FRIEND_ID),
+        )
+        .unwrap();
         assert_eq!(calls[0].friend_folder, folder.join("work"));
         assert_eq!(calls[0].settings_home, folder.join("home"));
 

@@ -504,11 +504,12 @@ impl ClaudeRunner {
     ///
     /// The sign-in interface failed to start.
     pub fn start_sign_in(&self, context: &BoxContext) -> Result<(), RunnerError> {
+        let context = resolve_box_context(context)?;
         self.sign_in
             .start(&SignInContext {
-                friend_folder: context.friend_folder.clone(),
-                settings_home: context.settings_home.clone(),
-                sign_in_folder: context.sign_in_folder.clone(),
+                friend_folder: context.friend_folder,
+                settings_home: context.settings_home,
+                sign_in_folder: context.sign_in_folder,
             })
             .map_err(|e: SignInError| RunnerError::SignIn(e.to_string()))
     }
@@ -544,7 +545,8 @@ impl ClaudeRunner {
             wall_clock: effective_timeout,
             ..self.limits.clone()
         };
-        let context = &request.context;
+        let context = resolve_box_context(&request.context)?;
+        let context = &context;
         prepare_folders(context)?;
         write_input_files(context, &request.files)?;
         self.prepare_skills(&context.settings_home)?;
@@ -609,7 +611,7 @@ impl ClaudeRunner {
             .map_err(|e| RunnerError::Gate(e.to_string()))?;
         let port = gate_lease.port();
 
-        let command = build_command(request, &request.agent, &tmp_dir, port);
+        let command = build_command(&request.agent, context, &tmp_dir, port);
         let prepared = match self.launcher.prepare(
             BoxRequest {
                 agent: request.agent.clone(),
@@ -663,7 +665,7 @@ impl ClaudeRunner {
 
         let context = RunContext {
             agent_name: request.agent.name.clone(),
-            friend_folder: request.context.friend_folder.clone(),
+            friend_folder: context.friend_folder.clone(),
             started,
             timeout: effective_timeout,
             token_expires_at_ms,
@@ -814,6 +816,101 @@ fn validate_folder_path(label: &str, path: &Path) -> Result<(), RunnerError> {
     Ok(())
 }
 
+fn resolve_box_context(context: &BoxContext) -> Result<BoxContext, RunnerError> {
+    let friend_folder = resolve_context_folder("friend folder", &context.friend_folder)?;
+    let settings_home = resolve_context_folder("settings home", &context.settings_home)?;
+    let sign_in_folder = resolve_context_folder("sign-in folder", &context.sign_in_folder)?;
+    let paths = [
+        ("friend folder", &friend_folder),
+        ("settings home", &settings_home),
+        ("sign-in folder", &sign_in_folder),
+    ];
+    for (index, (name_a, a)) in paths.iter().enumerate() {
+        for (name_b, b) in &paths[index + 1..] {
+            if a == b || a.starts_with(b) || b.starts_with(a) {
+                return Err(RunnerError::InvalidRequest(format!(
+                    "{name_a} and {name_b} must be separate folders"
+                )));
+            }
+        }
+    }
+    Ok(BoxContext {
+        friend_folder,
+        settings_home,
+        sign_in_folder,
+    })
+}
+
+fn resolve_context_folder(label: &str, path: &Path) -> Result<PathBuf, RunnerError> {
+    validate_folder_path(label, path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(RunnerError::InvalidRequest(format!(
+                "{label} {} must be a real directory",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(RunnerError::Io(format!(
+                "reading {label} {}: {error}",
+                path.display()
+            )));
+        }
+    }
+    resolve_box_path(path)
+        .map_err(|error| RunnerError::Io(format!("resolving {label} {}: {error}", path.display())))
+}
+
+/// Resolves every existing ancestor of `path` and appends the missing tail,
+/// with one canonical form across symlinked system roots (macOS `/var` and
+/// `/private/var`).
+fn resolve_box_path(path: &Path) -> io::Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match fs::canonicalize(&existing) {
+            Ok(canonical) => {
+                let mut out = plain_path(canonical);
+                for part in tail.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    return Ok(path.to_path_buf());
+                };
+                tail.push(name);
+                if !existing.pop() {
+                    return Ok(path.to_path_buf());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn plain_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 fn validate_relative_name(name: &str) -> Result<(), RunnerError> {
     if name.is_empty() {
         return Err(RunnerError::InvalidRequest(
@@ -938,8 +1035,8 @@ fn copy_dir_contents(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 fn build_command(
-    request: &TaskRequest,
     agent: &AgentSpec,
+    context: &BoxContext,
     tmp_dir: &Path,
     gate_port: u16,
 ) -> CommandSpec {
@@ -948,7 +1045,7 @@ fn build_command(
         args.push(OsString::from(arg));
     }
     let mut env = BTreeMap::new();
-    let settings = &request.context.settings_home;
+    let settings = &context.settings_home;
     env.insert(OsString::from("HOME"), settings.as_os_str().to_owned());
     env.insert(
         OsString::from("CLAUDE_CONFIG_DIR"),
@@ -977,7 +1074,7 @@ fn build_command(
         program: agent.program.clone(),
         args,
         env,
-        cwd: request.context.friend_folder.clone(),
+        cwd: context.friend_folder.clone(),
     }
 }
 
