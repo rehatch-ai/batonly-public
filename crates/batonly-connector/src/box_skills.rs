@@ -1354,11 +1354,8 @@ impl AgentSkills {
     }
 }
 
-#[async_trait::async_trait]
 impl batonly_sandbox::boxed::Skills for AgentSkills {
-    async fn list(
-        &self,
-    ) -> Result<Vec<batonly_sandbox::boxed::Skill>, batonly_sandbox::boxed::BoxError> {
+    fn list(&self) -> Result<Vec<batonly_sandbox::boxed::Skill>, batonly_sandbox::boxed::BoxError> {
         let rows = self.rows().map_err(|e| box_skills_error(&e))?;
         Ok(rows
             .into_iter()
@@ -1370,9 +1367,17 @@ impl batonly_sandbox::boxed::Skills for AgentSkills {
             .collect())
     }
 
-    async fn switched_on_folder(&self) -> Result<PathBuf, batonly_sandbox::boxed::BoxError> {
+    fn switched_on_folder(&self) -> Result<Option<PathBuf>, batonly_sandbox::boxed::BoxError> {
+        let enabled = self
+            .store
+            .enabled(self.agent.kind())
+            .map_err(|e| box_skills_error(&e))?;
+        if enabled.is_empty() {
+            return Ok(None);
+        }
         self.store
             .switched_on_folder(&self.agent)
+            .map(Some)
             .map_err(|e| box_skills_error(&e))
     }
 }

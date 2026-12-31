@@ -3,17 +3,20 @@
 //! Compiled only in test builds (`cfg(test)` or debug assertions): a release
 //! build has no fakes and can only use a real box backend.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 
 use super::{
-    BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, SignIn, SignInBoxRequest,
-    SignInBoxResult, SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
+    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort,
+    NetworkGate, PreparedBox, SignIn, SignInBoxRequest, SignInBoxResult, SignInContext,
+    SignInState, Skill, Skills, TaskControl, TaskFile, TaskRecord, TaskResult, TaskRunRequest,
+    TaskRunner,
 };
 
-/// One call recorded by [`FakeBoxLauncher`].
+/// One launch call recorded by [`FakeBoxLauncher`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchCall {
     /// The agent name passed to [`BoxLauncher::launch`].
@@ -26,18 +29,49 @@ pub struct LaunchCall {
     pub limits: BoxLimits,
 }
 
-/// A launcher that records calls and returns deterministic box IDs.
-#[derive(Debug, Default)]
+fn clone_box_error(error: &BoxError) -> BoxError {
+    match error {
+        BoxError::NoRealBox => BoxError::NoRealBox,
+        BoxError::Invalid(reason) => BoxError::Invalid(reason.clone()),
+        BoxError::Unavailable(reason) => BoxError::Unavailable(reason.clone()),
+        BoxError::Failed(reason) => BoxError::Failed(reason.clone()),
+        BoxError::Unsupported(reason) => BoxError::Unsupported(reason),
+        BoxError::HostNotAllowed(reason) => BoxError::HostNotAllowed(reason.clone()),
+        BoxError::Gate(reason) => BoxError::Gate(reason.clone()),
+        BoxError::SignIn(reason) => BoxError::SignIn(reason.clone()),
+        BoxError::Task(reason) => BoxError::Task(reason.clone()),
+        BoxError::Skills(reason) => BoxError::Skills(reason.clone()),
+        BoxError::Io(error) => BoxError::Io(std::io::Error::new(error.kind(), error.to_string())),
+    }
+}
+
+/// A launcher that records calls, can wrap commands, and returns
+/// deterministic box IDs.
+#[derive(Debug)]
 pub struct FakeBoxLauncher {
+    ready: Result<(), BoxError>,
+    prepare_fails: Option<String>,
+    wrapper: Option<(PathBuf, Vec<String>)>,
     calls: Mutex<Vec<LaunchCall>>,
+    requests: Mutex<Vec<BoxRequest>>,
+    prepared: Mutex<Vec<CommandSpec>>,
     sign_in_marker: Mutex<Option<(PathBuf, Vec<u8>)>>,
 }
 
 impl FakeBoxLauncher {
-    /// A fresh fake with no calls.
+    /// A fresh fake with no calls; the box reports ready and applies no
+    /// wrapper.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            ready: Ok(()),
+            prepare_fails: None,
+            wrapper: None,
+            calls: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+            prepared: Mutex::new(Vec::new()),
+            sign_in_marker: Mutex::new(None),
+        }
     }
 
     /// Makes [`Self::run_sign_in`] write `bytes` to `marker` during the
@@ -56,6 +90,32 @@ impl FakeBoxLauncher {
         self
     }
 
+    /// A launcher whose box is unavailable (release-like refusal).
+    #[must_use]
+    pub fn unavailable(reason: &str) -> Self {
+        Self {
+            ready: Err(BoxError::Unavailable(reason.to_owned())),
+            ..Self::new()
+        }
+    }
+
+    /// Fail in `prepare` after `check_ready` passed.
+    #[must_use]
+    pub fn failing_prepare(reason: &str) -> Self {
+        Self {
+            prepare_fails: Some(reason.to_owned()),
+            ..Self::new()
+        }
+    }
+
+    /// Wrap commands with a program and leading arguments, like
+    /// `sandbox-exec -f profile`.
+    #[must_use]
+    pub fn with_wrapper(mut self, program: PathBuf, prefix: Vec<String>) -> Self {
+        self.wrapper = Some((program, prefix));
+        self
+    }
+
     /// Every launch call so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<LaunchCall> {
@@ -63,6 +123,30 @@ impl FakeBoxLauncher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Recorded `prepare` requests, oldest first.
+    #[must_use]
+    pub fn requests(&self) -> Vec<BoxRequest> {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Commands handed to `prepare`, oldest first.
+    #[must_use]
+    pub fn prepared_commands(&self) -> Vec<CommandSpec> {
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Default for FakeBoxLauncher {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -75,6 +159,9 @@ impl BoxLauncher for FakeBoxLauncher {
         settings_home: &Path,
         limits: BoxLimits,
     ) -> Result<BoxId, BoxError> {
+        if let Err(error) = &self.ready {
+            return Err(clone_box_error(error));
+        }
         let mut calls = self
             .calls
             .lock()
@@ -89,7 +176,45 @@ impl BoxLauncher for FakeBoxLauncher {
         Ok(BoxId::new(format!("fake-box-{n}")))
     }
 
+    fn check_ready(&self, _agent: &AgentSpec) -> Result<(), BoxError> {
+        match &self.ready {
+            Ok(()) => Ok(()),
+            Err(error) => Err(clone_box_error(error)),
+        }
+    }
+
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(request);
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(command.clone());
+        if let Some(reason) = &self.prepare_fails {
+            return Err(BoxError::Failed(reason.clone()));
+        }
+        if let Some((program, prefix)) = &self.wrapper {
+            let mut args: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+            args.push(command.program.into_os_string());
+            args.extend(command.args);
+            return Ok(PreparedBox {
+                command: CommandSpec {
+                    program: program.clone(),
+                    args,
+                    env: command.env,
+                    cwd: command.cwd,
+                },
+            });
+        }
+        Ok(PreparedBox { command })
+    }
+
     fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        if let Err(error) = &self.ready {
+            return Err(clone_box_error(error));
+        }
         self.calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -118,56 +243,125 @@ impl BoxLauncher for FakeBoxLauncher {
     }
 }
 
-/// A gate that records allowed host lists and returns a fixed port.
+#[derive(Debug, Default)]
+struct FakeGateState {
+    host_calls: Vec<Vec<String>>,
+    opens: usize,
+    closes: usize,
+}
+
+/// A gate that records allowed host lists, returns a fixed port and counts
+/// opens and closes.
 #[derive(Debug)]
 pub struct FakeGate {
-    port: GatePort,
-    calls: Mutex<Vec<Vec<String>>>,
+    port: u16,
+    fail_open: Option<String>,
+    fail_close: Option<String>,
+    state: Mutex<FakeGateState>,
 }
 
 impl FakeGate {
-    /// A fake gate returning `port`.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::Invalid`] when `port` is zero.
-    pub fn new(port: u16) -> Result<Self, BoxError> {
-        Ok(Self {
-            port: GatePort::new(port)?,
-            calls: Mutex::new(Vec::new()),
-        })
+    /// A gate that opens on `port`.
+    #[must_use]
+    pub fn new(port: u16) -> Self {
+        Self {
+            port,
+            fail_open: None,
+            fail_close: None,
+            state: Mutex::new(FakeGateState::default()),
+        }
+    }
+
+    /// A gate whose open fails.
+    #[must_use]
+    pub fn failing_open(reason: &str) -> Self {
+        Self {
+            fail_open: Some(reason.to_owned()),
+            ..Self::new(18_080)
+        }
+    }
+
+    /// A gate whose close fails.
+    #[must_use]
+    pub fn failing_close(reason: &str) -> Self {
+        Self {
+            fail_close: Some(reason.to_owned()),
+            ..Self::new(18_080)
+        }
     }
 
     /// Every host list opened so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<Vec<String>> {
-        self.calls
+        self.host_calls()
+    }
+
+    /// Host lists passed to `open`.
+    #[must_use]
+    pub fn host_calls(&self) -> Vec<Vec<String>> {
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .host_calls
             .clone()
+    }
+
+    /// Number of successful opens.
+    #[must_use]
+    pub fn opens(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .opens
+    }
+
+    /// Number of closes.
+    #[must_use]
+    pub fn closes(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closes
     }
 }
 
 impl Default for FakeGate {
     fn default() -> Self {
-        Self {
-            port: GatePort::new(18_080).expect("fixed test port is non-zero"),
-            calls: Mutex::new(Vec::new()),
-        }
+        Self::new(18_080)
     }
 }
 
-#[async_trait]
 impl NetworkGate for FakeGate {
-    async fn open(&self, allowed_hosts: &[String]) -> Result<GatePort, BoxError> {
-        self.calls
+    fn open(&self, allowed_hosts: &[String]) -> Result<GatePort, BoxError> {
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(allowed_hosts.to_vec());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.host_calls.push(allowed_hosts.to_vec());
+        drop(state);
+        if let Some(reason) = &self.fail_open {
+            return Err(BoxError::Gate(format!("open: {reason}")));
+        }
         if allowed_hosts.is_empty() {
             return Err(BoxError::HostNotAllowed("no hosts allowed".into()));
         }
-        Ok(self.port)
+        let port = GatePort::new(self.port)?;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .opens += 1;
+        Ok(port)
+    }
+
+    fn close(&self) -> Result<(), BoxError> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closes += 1;
+        if let Some(reason) = &self.fail_close {
+            return Err(BoxError::Gate(format!("close: {reason}")));
+        }
+        Ok(())
     }
 }
 
@@ -177,10 +371,12 @@ struct FakeSignInInner {
     starts: usize,
 }
 
-/// A sign-in fake whose state is held in memory.
+/// A sign-in fake whose state is held in memory and records contexts.
 #[derive(Debug)]
 pub struct FakeSignIn {
     inner: Mutex<FakeSignInInner>,
+    fail_state: Option<String>,
+    contexts: Mutex<Vec<SignInContext>>,
 }
 
 impl FakeSignIn {
@@ -189,6 +385,29 @@ impl FakeSignIn {
     pub fn new(state: SignInState) -> Self {
         Self {
             inner: Mutex::new(FakeSignInInner { state, starts: 0 }),
+            fail_state: None,
+            contexts: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A signed-in fake.
+    #[must_use]
+    pub fn signed_in() -> Self {
+        Self::new(SignInState::SignedIn)
+    }
+
+    /// A signed-out fake.
+    #[must_use]
+    pub fn signed_out() -> Self {
+        Self::new(SignInState::SignedOut)
+    }
+
+    /// A signed-in fake whose state read fails.
+    #[must_use]
+    pub fn failing_state(reason: &str) -> Self {
+        Self {
+            fail_state: Some(reason.to_owned()),
+            ..Self::signed_in()
         }
     }
 
@@ -201,6 +420,15 @@ impl FakeSignIn {
             .starts
     }
 
+    /// Contexts passed to [`SignIn::state`].
+    #[must_use]
+    pub fn contexts(&self) -> Vec<SignInContext> {
+        self.contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Sets the state directly, for tests of later slices.
     pub fn set_state(&self, state: SignInState) {
         self.inner
@@ -210,9 +438,15 @@ impl FakeSignIn {
     }
 }
 
-#[async_trait]
 impl SignIn for FakeSignIn {
-    async fn state(&self) -> Result<SignInState, BoxError> {
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        self.contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(context.clone());
+        if let Some(reason) = &self.fail_state {
+            return Err(BoxError::SignIn(reason.clone()));
+        }
         Ok(self
             .inner
             .lock()
@@ -220,7 +454,7 @@ impl SignIn for FakeSignIn {
             .state)
     }
 
-    async fn start(&self) -> Result<SignInState, BoxError> {
+    fn start(&self, _context: &SignInContext) -> Result<SignInState, BoxError> {
         let mut inner = self
             .inner
             .lock()
@@ -240,11 +474,21 @@ pub struct TaskCall {
     pub files: Vec<TaskFile>,
 }
 
+/// One per-task-path run recorded by [`FakeTaskRunner`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRunCall {
+    /// The request handed to [`TaskRunner::run_task`].
+    pub request: TaskRunRequest,
+    /// Whether the control was stopped when the call finished.
+    pub stop_requested: Option<super::TaskStop>,
+}
+
 /// A runner that records inputs and returns a scripted result.
 #[derive(Debug)]
 pub struct FakeTaskRunner {
     result: TaskResult,
     calls: Mutex<Vec<TaskCall>>,
+    task_calls: Mutex<Vec<TaskRunCall>>,
 }
 
 impl FakeTaskRunner {
@@ -254,6 +498,7 @@ impl FakeTaskRunner {
         Self {
             result,
             calls: Mutex::new(Vec::new()),
+            task_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -261,6 +506,15 @@ impl FakeTaskRunner {
     #[must_use]
     pub fn calls(&self) -> Vec<TaskCall> {
         self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Every recorded per-task-path run, oldest first.
+    #[must_use]
+    pub fn task_calls(&self) -> Vec<TaskRunCall> {
+        self.task_calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -292,33 +546,81 @@ impl TaskRunner for FakeTaskRunner {
             });
         Ok(self.result.clone())
     }
+
+    async fn run_task(
+        &self,
+        request: TaskRunRequest,
+        control: TaskControl,
+    ) -> Result<TaskResult, BoxError> {
+        let stop_requested = control.requested();
+        let mut result = self.result.clone();
+        if result.record.id.is_empty() {
+            result.record.id.clone_from(&request.id);
+        }
+        self.task_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(TaskRunCall {
+                request,
+                stop_requested,
+            });
+        Ok(result)
+    }
 }
 
-/// A skills fake holding a fixed list and a mutable switched-on folder.
+/// A skills fake holding a fixed list and an optional switched-on folder.
 #[derive(Debug)]
 pub struct FakeSkills {
     skills: Vec<Skill>,
-    switched_on_folder: Mutex<PathBuf>,
+    switched_on_folder: Mutex<Option<PathBuf>>,
+    fail_folder: Option<String>,
+    calls: Mutex<usize>,
 }
 
 impl FakeSkills {
-    /// A fake with `skills` and `switched_on_folder`.
+    /// A fake with `skills` and optional `switched_on_folder`.
     #[must_use]
-    pub fn new(skills: Vec<Skill>, switched_on_folder: impl Into<PathBuf>) -> Self {
+    pub fn new(skills: Vec<Skill>, switched_on_folder: Option<PathBuf>) -> Self {
         Self {
             skills,
-            switched_on_folder: Mutex::new(switched_on_folder.into()),
+            switched_on_folder: Mutex::new(switched_on_folder),
+            fail_folder: None,
+            calls: Mutex::new(0),
         }
+    }
+
+    /// A fake whose switched-on folder cannot be read.
+    #[must_use]
+    pub fn failing_folder(reason: &str) -> Self {
+        Self {
+            fail_folder: Some(reason.to_owned()),
+            ..Self::new(Vec::new(), None)
+        }
+    }
+
+    /// Number of calls to [`Skills::switched_on_folder`].
+    #[must_use]
+    pub fn folder_calls(&self) -> usize {
+        *self
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-#[async_trait]
 impl Skills for FakeSkills {
-    async fn list(&self) -> Result<Vec<Skill>, BoxError> {
+    fn list(&self) -> Result<Vec<Skill>, BoxError> {
         Ok(self.skills.clone())
     }
 
-    async fn switched_on_folder(&self) -> Result<PathBuf, BoxError> {
+    fn switched_on_folder(&self) -> Result<Option<PathBuf>, BoxError> {
+        *self
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        if let Some(reason) = &self.fail_folder {
+            return Err(BoxError::Skills(reason.clone()));
+        }
         Ok(self
             .switched_on_folder
             .lock()
@@ -326,13 +628,11 @@ impl Skills for FakeSkills {
             .clone())
     }
 
-    async fn set_switched_on_folder(&self, folder: &Path) -> Result<(), BoxError> {
-        folder.clone_into(
-            &mut *self
-                .switched_on_folder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+    fn set_switched_on_folder(&self, folder: &Path) -> Result<(), BoxError> {
+        *self
+            .switched_on_folder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folder.to_path_buf());
         Ok(())
     }
 }

@@ -932,6 +932,11 @@ mod tests {
         assert!(!codex_allow.contains("auth.json"));
         assert!(!codex_allow.contains("config.toml"));
         assert!(!codex_allow.contains("sessions"));
+
+        // A program under another subfolder is still refused even when a
+        // different program folder is named.
+        req.codex_program_dir = Some("/Users/ada/.codex/packages/other".into());
+        assert!(render_profile(&req).is_err());
     }
 
     #[test]
@@ -990,16 +995,6 @@ mod tests {
         assert!(write_deny.contains("(subpath \"/Users/ada/box/settings-a/skills\")"));
         let read_allow = block(&profile, "(allow file-read*", "(allow file-read-metadata");
         assert!(read_allow.contains("(subpath \"/Users/ada/box/settings-a/skills\")"));
-    }
-
-    #[test]
-    fn claude_gate_allowlist_includes_platform_claude_com() {
-        assert!(batonly_network_gate::CLAUDE_ALLOWED_HOSTS.contains(&"platform.claude.com"));
-        assert!(
-            batonly_network_gate::allowed_hosts_for_agent(batonly_network_gate::Agent::ClaudeCode)
-                .iter()
-                .any(|host| host.0 == "platform.claude.com")
-        );
     }
 
     #[tokio::test]

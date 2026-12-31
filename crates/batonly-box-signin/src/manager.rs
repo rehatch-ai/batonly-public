@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
-use batonly_sandbox::boxed::{BoxError, SignIn as X0SignIn, SignInState};
+use std::fs;
+
+use batonly_sandbox::boxed::{BoxError, SignIn as X0SignIn, SignInContext, SignInState};
 use serde::{Deserialize, Serialize};
 
 use crate::folder::{SharingFolder, SharingSignInHome};
@@ -469,9 +470,29 @@ impl BoxSignIn {
     }
 }
 
-#[async_trait]
+impl BoxSignIn {
+    fn check_context(&self, context: &SignInContext) -> Result<(), BoxError> {
+        let expected = self.folder.signin();
+        let given = &context.sign_in_folder;
+        let matches = given == expected
+            || match (fs::canonicalize(given), fs::canonicalize(expected)) {
+                (Ok(left), Ok(right)) => left == right,
+                _ => false,
+            };
+        if !matches {
+            return Err(BoxError::Invalid(format!(
+                "sign-in folder {} is not this manager's sharing sign-in folder {}",
+                given.display(),
+                expected.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl X0SignIn for BoxSignIn {
-    async fn state(&self) -> Result<SignInState, BoxError> {
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        self.check_context(context)?;
         let report = self.report().map_err(|e| BoxError::SignIn(e.to_string()))?;
         Ok(match report.status {
             SignInStatus::SignedOut | SignInStatus::Expired { .. } => SignInState::SignedOut,
@@ -480,9 +501,10 @@ impl X0SignIn for BoxSignIn {
         })
     }
 
-    async fn start(&self) -> Result<SignInState, BoxError> {
+    fn start(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        self.check_context(context)?;
         self.start_sign_in()
             .map_err(|e| BoxError::SignIn(e.to_string()))?;
-        self.state().await
+        self.state(context)
     }
 }

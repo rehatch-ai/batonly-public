@@ -12,8 +12,8 @@ publish = false
 [dev-dependencies]
 async-trait.workspace = true
 batonly-box-signin = { path = "../batonly-box-signin" }
-batonly-claude-runner = { path = "../batonly-claude-runner", features = ["test-util"] }
-batonly-codex-runner = { path = "../batonly-codex-runner", features = ["test-util"] }
+batonly-claude-runner = { path = "../batonly-claude-runner" }
+batonly-codex-runner = { path = "../batonly-codex-runner" }
 batonly-connector = { path = "../batonly-connector" }
 batonly-core.workspace = true
 batonly-network-gate = { path = "../batonly-network-gate" }

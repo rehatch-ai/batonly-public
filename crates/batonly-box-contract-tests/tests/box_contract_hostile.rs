@@ -16,8 +16,8 @@ mod fakes {
     };
     use batonly_sandbox::boxed::{
         BoxError, BoxLauncher, BoxLimits, GatePort, HAS_REAL_BOX, NetworkGate, NoRealBoxLauncher,
-        SignIn, SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
-        require_real_box,
+        SignIn, SignInContext, SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult,
+        TaskRunner, require_real_box,
     };
 
     #[tokio::test]
@@ -72,22 +72,27 @@ mod fakes {
         );
         assert_eq!(launcher.calls().len(), 1);
 
-        let gate = FakeGate::new(18_081).unwrap();
+        let gate = FakeGate::new(18_081);
         let hosts = vec!["api.anthropic.com".to_owned()];
-        assert_eq!(
-            gate.open(&hosts).await.unwrap(),
-            GatePort::new(18_081).unwrap()
-        );
+        assert_eq!(gate.open(&hosts).unwrap(), GatePort::new(18_081).unwrap());
         assert_eq!(gate.calls(), vec![hosts.clone()]);
-        assert!(matches!(
-            gate.open(&[]).await,
-            Err(BoxError::HostNotAllowed(_))
-        ));
+        assert!(matches!(gate.open(&[]), Err(BoxError::HostNotAllowed(_))));
         assert_eq!(gate.calls().len(), 2, "refused empty list still recorded");
 
         let sign_in = FakeSignIn::new(SignInState::SignedOut);
-        assert_eq!(sign_in.state().await.unwrap(), SignInState::SignedOut);
-        assert_eq!(sign_in.start().await.unwrap(), SignInState::SignedIn);
+        let sign_in_context = SignInContext {
+            friend_folder: "/friends/ada".into(),
+            settings_home: "/settings/ada".into(),
+            sign_in_folder: "/signin/ada".into(),
+        };
+        assert_eq!(
+            sign_in.state(&sign_in_context).unwrap(),
+            SignInState::SignedOut
+        );
+        assert_eq!(
+            sign_in.start(&sign_in_context).unwrap(),
+            SignInState::SignedIn
+        );
         assert_eq!(sign_in.starts(), 1);
 
         let fake_skills = FakeSkills::new(
@@ -96,20 +101,19 @@ mod fakes {
                 name: "Calm tone".into(),
                 switched_on: true,
             }],
-            "/skills/on",
+            Some("/skills/on".into()),
         );
-        assert_eq!(fake_skills.list().await.unwrap().len(), 1);
+        assert_eq!(fake_skills.list().unwrap().len(), 1);
         assert_eq!(
-            fake_skills.switched_on_folder().await.unwrap(),
-            std::path::Path::new("/skills/on")
+            fake_skills.switched_on_folder().unwrap(),
+            Some(std::path::PathBuf::from("/skills/on"))
         );
         fake_skills
             .set_switched_on_folder(std::path::Path::new("/skills/new"))
-            .await
             .unwrap();
         assert_eq!(
-            fake_skills.switched_on_folder().await.unwrap(),
-            std::path::Path::new("/skills/new")
+            fake_skills.switched_on_folder().unwrap(),
+            Some(std::path::PathBuf::from("/skills/new"))
         );
 
         let result = TaskResult {
@@ -450,7 +454,7 @@ mod signin {
         UpstreamContext,
     };
     use batonly_sandbox::boxed::{
-        BoxError, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInState,
+        BoxError, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInContext, SignInState,
     };
 
     struct TestClock(AtomicU64);
@@ -498,6 +502,7 @@ mod signin {
             memory_mib: 256,
             wall_clock: Duration::from_secs(60),
             max_output_bytes: 1024 * 1024,
+            ..BoxLimits::default()
         }
     }
 
@@ -671,12 +676,12 @@ mod signin {
             unsigned.force_expire(),
             Err(SignInError::NotSignedIn)
         ));
-        let state = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(X0SignIn::state(&unsigned))
-            .unwrap();
+        let sign_in_context = SignInContext {
+            friend_folder: unsigned.folder().work().to_path_buf(),
+            settings_home: unsigned.folder().home().to_path_buf(),
+            sign_in_folder: unsigned.folder().home().to_path_buf(),
+        };
+        let state = X0SignIn::state(&unsigned, &sign_in_context).unwrap();
         assert_eq!(state, SignInState::SignedOut);
     }
 
@@ -846,16 +851,17 @@ mod skills {
         assert!(!dest.join("trip").exists());
 
         let shared = AgentSkills::new(store, home);
-        let list = SharedSkills::list(&shared).await.unwrap();
+        let list = SharedSkills::list(&shared).unwrap();
         assert_eq!(list.len(), 2);
         assert!(list.iter().any(|s| s.id == "tone" && s.switched_on));
         assert!(list.iter().any(|s| s.id == "trip" && !s.switched_on));
-        let folder = SharedSkills::switched_on_folder(&shared).await.unwrap();
+        let folder = SharedSkills::switched_on_folder(&shared)
+            .unwrap()
+            .expect("switched-on folder");
         assert!(folder.join("tone").join(SKILL_FILE).is_file());
         assert!(!folder.join("trip").exists());
-        let err = SharedSkills::set_switched_on_folder(&shared, Path::new("/tmp/elsewhere"))
-            .await
-            .unwrap_err();
+        let err =
+            SharedSkills::set_switched_on_folder(&shared, Path::new("/tmp/elsewhere")).unwrap_err();
         assert!(matches!(err, BoxError::Unsupported(_)));
     }
 
@@ -1534,18 +1540,18 @@ mod hostile_env {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use batonly_claude_runner::fake::{
-        FakeBoxLauncher as ClaudeBoxLauncher, FakeGate as ClaudeGate, FakeSignIn as ClaudeSignIn,
-    };
-    use batonly_claude_runner::x0::{AgentSpec as ClaudeAgentSpec, BoxLimits as ClaudeLimits};
     use batonly_claude_runner::{
-        BoxContext as ClaudeBoxContext, ClaudeRunner, TaskRequest as ClaudeTaskRequest, now_unix_ms,
-    };
-    use batonly_codex_runner::fake::{
-        FakeBoxLauncher as CodexBoxLauncher, FakeGate as CodexGate, FakeSignIn as CodexSignIn,
-        FakeSkills as CodexSkills,
+        AgentSpec as ClaudeAgentSpec, BoxContext as ClaudeBoxContext, BoxLimits as ClaudeLimits,
+        ClaudeRunner, TaskRequest as ClaudeTaskRequest, now_unix_ms,
     };
     use batonly_codex_runner::{BoxLimits as CodexLimits, CodexRunner, FriendTask, RunControl};
+    use batonly_sandbox::boxed::fake::{
+        FakeBoxLauncher as ClaudeBoxLauncher, FakeGate as ClaudeGate, FakeSignIn as ClaudeSignIn,
+    };
+    type CodexBoxLauncher = ClaudeBoxLauncher;
+    type CodexGate = ClaudeGate;
+    type CodexSignIn = ClaudeSignIn;
+    use batonly_sandbox::boxed::fake::FakeSkills as CodexSkills;
 
     const EXPECTED_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -1728,13 +1734,12 @@ mod claude_runner {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use batonly_claude_runner::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
-    use batonly_claude_runner::x0::{
-        AgentSpec, BoxLimits, CLAUDE_ALLOWED_HOSTS, MissingBoxLauncher, SkillInfo,
-    };
     use batonly_claude_runner::{
-        BoxContext, ClaudeRunner, RunStatus, RunnerError, TaskFile, TaskRequest, now_unix_ms,
+        AgentSpec, BoxContext, BoxLimits, CLAUDE_ALLOWED_HOSTS, ClaudeRunner, NoRealBoxLauncher,
+        RunStatus, RunnerError, TaskFile, TaskRequest, now_unix_ms,
     };
+    use batonly_sandbox::boxed::Skill;
+    use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -1877,11 +1882,13 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
         fs::write(skills_src.join("on/SKILL.md"), b"skill").unwrap();
         let skills = Arc::new(FakeSkills::new(
             vec![
-                SkillInfo {
+                Skill {
+                    id: "on".into(),
                     name: "on".into(),
                     switched_on: true,
                 },
-                SkillInfo {
+                Skill {
+                    id: "off".into(),
                     name: "off".into(),
                     switched_on: false,
                 },
@@ -1918,10 +1925,11 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
                 .iter()
                 .any(|f| f.name == "result.txt" && f.bytes == b"result\n")
         );
-        let expected_hosts: Vec<String> = CLAUDE_ALLOWED_HOSTS
+        let mut expected_hosts: Vec<String> = CLAUDE_ALLOWED_HOSTS
             .iter()
             .map(|h| (*h).to_owned())
             .collect();
+        expected_hosts.sort();
         assert_eq!(gate.host_calls(), vec![expected_hosts]);
         assert_eq!((gate.opens(), gate.closes()), (1, 1));
         assert_eq!(sign_in.contexts().len(), 1);
@@ -1965,7 +1973,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
         let missing_gate = Arc::new(FakeGate::new(43_011));
         let missing_signin = Arc::new(FakeSignIn::signed_in());
         let missing = ClaudeRunner::new(
-            Arc::new(MissingBoxLauncher),
+            Arc::new(NoRealBoxLauncher),
             missing_gate.clone(),
             missing_signin.clone(),
             BoxLimits::default(),
@@ -2036,7 +2044,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
             Arc::new(FakeBoxLauncher::new()),
             gate_limits.clone(),
             Arc::new(FakeSignIn::signed_in()),
-            limits.clone(),
+            limits,
         );
         let too_many = runner_limits
             .run_task(fx.request(vec![
@@ -2181,11 +2189,12 @@ mod codex_runner {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use batonly_codex_runner::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
     use batonly_codex_runner::{
-        CODEX_ALLOWED_HOSTS, CodexRunner, FriendTask, MissingBoxLauncher, RunControl, RunOutcome,
-        RunnerError, SkillInfo, TaskFile,
+        CODEX_ALLOWED_HOSTS, CodexRunner, FriendTask, NoRealBoxLauncher, RunControl, RunOutcome,
+        RunnerError, TaskFile,
     };
+    use batonly_sandbox::boxed::Skill;
+    use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -2277,11 +2286,13 @@ mod codex_runner {
         ) {
             let skills = FakeSkills::new(
                 vec![
-                    SkillInfo {
+                    Skill {
+                        id: "on".into(),
                         name: "on".into(),
                         switched_on: true,
                     },
-                    SkillInfo {
+                    Skill {
+                        id: "off".into(),
                         name: "off".into(),
                         switched_on: false,
                     },
@@ -2423,7 +2434,7 @@ mod codex_runner {
         assert_eq!(sign_in.contexts().len(), 0);
 
         let missing = CodexRunner::new(
-            Arc::new(MissingBoxLauncher),
+            Arc::new(NoRealBoxLauncher),
             gate.clone(),
             sign_in.clone(),
             skills.clone(),

@@ -13,17 +13,14 @@
 //! group is killed. The gate is always closed and the process group is always
 //! torn down, including when the caller drops [`RunningTask`].
 //!
-//! # X0 interfaces in this slice
+//! # Shared box interfaces
 //!
-//! The shared box interfaces live in `batonly_sandbox::boxed`, but they do
-//! not yet carry the command wrapping, gate lease or sign-in context paths
-//! this runner needs. [`x0`] holds clearly marked slice-local stand-ins for
-//! the five X0 interfaces (box launcher, network gate, sign-in, task run
-//! request/result shapes, skills) and [`fake`] holds fakes that compile only
-//! for tests or with the explicit `test-util` feature enabled. The real build
-//! uses [`x0::MissingBoxLauncher`], which refuses to start until a real box
-//! launcher is wired in: no agent runs outside a box, and a release build
-//! without that feature has no fake.
+//! The runner uses the shared interfaces in `batonly_sandbox::boxed`: the
+//! macOS `sandbox-exec` launcher, the loopback gate, the sharing sign-in
+//! manager and the switched-on skills store all implement those traits. A
+//! build with no real box backend fails closed through
+//! [`NoRealBoxLauncher`] / [`ClaudeRunner::refusing`]; test fakes come from
+//! `batonly_sandbox::boxed::fake` in test builds only.
 //!
 //! # Token expiry helper
 //!
@@ -34,12 +31,14 @@
 //! gate, with X3 keeping one writer.
 
 pub mod credentials;
-#[cfg(any(test, feature = "test-util"))]
-pub mod fake;
 mod parse;
 mod runner;
-pub mod x0;
 
+pub use batonly_sandbox::boxed::{
+    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CLAUDE_ALLOWED_HOSTS, CommandSpec,
+    GatePort, NetworkGate, NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, PreparedBox, SignIn,
+    SignInContext, SignInState, Skill, Skills, TaskControl, TaskRunRequest, TaskStop,
+};
 pub use credentials::{
     CREDENTIALS_FILE, CredentialsError, ExpiryEdit, ShareOutcome, credentials_path,
     expiry_from_json, force_token_expiry, now_unix_ms, read_token_expiry, refresh_needed,

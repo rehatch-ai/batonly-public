@@ -209,6 +209,31 @@ impl Drop for LocalGate {
     }
 }
 
+impl batonly_sandbox::boxed::NetworkGate for LocalGate {
+    fn open(
+        &self,
+        allowed_hosts: &[String],
+    ) -> Result<batonly_sandbox::boxed::GatePort, batonly_sandbox::boxed::BoxError> {
+        let hosts: Vec<AllowedHost> = allowed_hosts
+            .iter()
+            .cloned()
+            .map(AllowedHost::new)
+            .collect();
+        match <Self as crate::x0::NetworkGate>::open(self, &hosts) {
+            Ok(GatePort(port)) => batonly_sandbox::boxed::GatePort::new(port),
+            Err(GateError::InvalidHost(host)) => {
+                Err(batonly_sandbox::boxed::BoxError::HostNotAllowed(host))
+            }
+            Err(GateError::Failed(reason)) => Err(batonly_sandbox::boxed::BoxError::Gate(reason)),
+        }
+    }
+
+    fn close(&self) -> Result<(), batonly_sandbox::boxed::BoxError> {
+        <Self as crate::x0::NetworkGate>::close(self)
+            .map_err(|error| batonly_sandbox::boxed::BoxError::Gate(error.to_string()))
+    }
+}
+
 fn normalize_allowlist(allowed_hosts: &[AllowedHost]) -> Result<BTreeSet<String>, GateError> {
     if allowed_hosts.is_empty() {
         return Err(GateError::InvalidHost("empty allowlist".to_owned()));

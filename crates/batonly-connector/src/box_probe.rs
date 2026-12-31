@@ -15,10 +15,9 @@
 //!   inherited host secrets.
 //!
 //! A normal build wires real box launcher/gate/sign-in implementations here.
-//! Until those real implementations exist, the runners' `MissingBoxLauncher`
-//! refuses at `check_ready`, so the probe fails closed and no sharing starts.
-//! Tests use the runners' test fakes and need no network, keychain or sign-in
-//! values.
+//! With no real box launcher the shared `NoRealBoxLauncher` refuses at
+//! `check_ready`, so the probe fails closed and no sharing starts. Tests use
+//! the shared box test fakes and need no network, keychain or sign-in values.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -28,12 +27,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use batonly_claude_runner as claude;
-use batonly_claude_runner::x0 as claude_x0;
 use batonly_codex_runner as codex;
-use batonly_codex_runner::x0 as codex_x0;
 use batonly_sandbox::boxed::probe::{
     ProbeAgent, ProbeBoxContext, ProbeLayout, ProbeOutput, ProbeRequest, ProbeShell,
     ProbeTaskOutcome,
+};
+use batonly_sandbox::boxed::{
+    AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, SignIn, SignInContext,
+    SignInState, Skills,
 };
 use tokio::process::Command;
 
@@ -44,11 +45,11 @@ const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 
 /// A probe shell backed by the merged Claude Code runner interfaces.
 pub struct ClaudeProbeShell {
-    launcher: std::sync::Arc<dyn claude_x0::BoxLauncher>,
-    gate: std::sync::Arc<dyn claude_x0::NetworkGate>,
-    sign_in: std::sync::Arc<dyn claude_x0::SignIn>,
-    agent: claude_x0::AgentSpec,
-    limits: claude_x0::BoxLimits,
+    launcher: std::sync::Arc<dyn BoxLauncher>,
+    gate: std::sync::Arc<dyn NetworkGate>,
+    sign_in: std::sync::Arc<dyn SignIn>,
+    agent: AgentSpec,
+    limits: BoxLimits,
     runner: claude::ClaudeRunner,
 }
 
@@ -56,23 +57,23 @@ impl ClaudeProbeShell {
     /// Wraps the Claude Code runner's launcher, gate and sign-in interfaces.
     #[must_use]
     pub fn new(
-        launcher: std::sync::Arc<dyn claude_x0::BoxLauncher>,
-        gate: std::sync::Arc<dyn claude_x0::NetworkGate>,
-        sign_in: std::sync::Arc<dyn claude_x0::SignIn>,
+        launcher: std::sync::Arc<dyn BoxLauncher>,
+        gate: std::sync::Arc<dyn NetworkGate>,
+        sign_in: std::sync::Arc<dyn SignIn>,
         program: PathBuf,
     ) -> Self {
-        let limits = claude_x0::BoxLimits::default();
+        let limits = BoxLimits::default();
         let runner = claude::ClaudeRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
             std::sync::Arc::clone(&sign_in),
-            limits.clone(),
+            limits,
         );
         Self {
             launcher,
             gate,
             sign_in,
-            agent: claude_x0::AgentSpec::claude(program),
+            agent: AgentSpec::claude(program),
             limits,
             runner,
         }
@@ -81,11 +82,11 @@ impl ClaudeProbeShell {
 
 /// A probe shell backed by the merged Codex runner interfaces.
 pub struct CodexProbeShell {
-    launcher: std::sync::Arc<dyn codex_x0::BoxLauncher>,
-    gate: std::sync::Arc<dyn codex_x0::NetworkGate>,
-    sign_in: std::sync::Arc<dyn codex_x0::SignIn>,
-    agent: codex_x0::AgentSpec,
-    limits: codex_x0::BoxLimits,
+    launcher: std::sync::Arc<dyn BoxLauncher>,
+    gate: std::sync::Arc<dyn NetworkGate>,
+    sign_in: std::sync::Arc<dyn SignIn>,
+    agent: AgentSpec,
+    limits: BoxLimits,
     runner: codex::CodexRunner,
 }
 
@@ -94,13 +95,13 @@ impl CodexProbeShell {
     /// interfaces.
     #[must_use]
     pub fn new(
-        launcher: std::sync::Arc<dyn codex_x0::BoxLauncher>,
-        gate: std::sync::Arc<dyn codex_x0::NetworkGate>,
-        sign_in: std::sync::Arc<dyn codex_x0::SignIn>,
-        skills: std::sync::Arc<dyn codex_x0::Skills>,
+        launcher: std::sync::Arc<dyn BoxLauncher>,
+        gate: std::sync::Arc<dyn NetworkGate>,
+        sign_in: std::sync::Arc<dyn SignIn>,
+        skills: std::sync::Arc<dyn Skills>,
         program: PathBuf,
     ) -> Self {
-        let limits = codex_x0::BoxLimits::default();
+        let limits = BoxLimits::default();
         let runner = codex::CodexRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
@@ -112,7 +113,7 @@ impl CodexProbeShell {
             launcher,
             gate,
             sign_in,
-            agent: codex_x0::AgentSpec::codex(program),
+            agent: AgentSpec::codex(program),
             limits,
             runner,
         }
@@ -262,13 +263,13 @@ impl ProbeShell for ClaudeProbeShell {
         let context = layout.context_a();
         let state = self
             .sign_in
-            .state(&claude_x0::SignInContext {
+            .state(&SignInContext {
                 friend_folder: context.friend_folder,
                 settings_home: context.settings_home,
                 sign_in_folder: context.sign_in_folder,
             })
             .map_err(|error| error.to_string())?;
-        Ok(state == claude_x0::SignInState::SignedIn)
+        Ok(state == SignInState::SignedIn)
     }
 
     async fn run_in_box(
@@ -278,10 +279,11 @@ impl ProbeShell for ClaudeProbeShell {
         command: &str,
     ) -> Result<ProbeOutput, String> {
         ensure_probe_dirs(&context.settings_home)?;
-        let port = self
+        let gate_port = self
             .gate
             .open(&self.agent.allowed_hosts)
             .map_err(|error| error.to_string())?;
+        let port = gate_port.get();
         let result = async {
             let env = box_env(
                 &context.settings_home,
@@ -294,18 +296,20 @@ impl ProbeShell for ClaudeProbeShell {
                     ),
                 ],
             );
-            let command_spec = claude_x0::CommandSpec {
+            let command_spec = CommandSpec {
                 program: PathBuf::from("/bin/sh"),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
             };
-            let request = claude_x0::BoxRequest {
+            let request = BoxRequest {
                 agent: self.agent.clone(),
                 friend_folder: context.friend_folder.clone(),
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
-                limits: self.limits.clone(),
+                gate_port,
+                limits: self.limits,
+                skills_folder: Some(context.settings_home.join("skills")),
             };
             let prepared = self
                 .launcher
@@ -456,13 +460,13 @@ impl ProbeShell for CodexProbeShell {
         let context = layout.context_a();
         let state = self
             .sign_in
-            .state(&codex_x0::SignInContext {
+            .state(&SignInContext {
                 friend_folder: context.friend_folder,
                 settings_home: context.settings_home,
                 sign_in_folder: context.sign_in_folder,
             })
             .map_err(|error| error.to_string())?;
-        Ok(state == codex_x0::SignInState::SignedIn)
+        Ok(state == SignInState::SignedIn)
     }
 
     async fn run_in_box(
@@ -475,10 +479,11 @@ impl ProbeShell for CodexProbeShell {
         let codex_home = context.settings_home.join("codex");
         fs::create_dir_all(&codex_home)
             .map_err(|error| format!("create {}: {error}", codex_home.display()))?;
-        let port = self
+        let gate_port = self
             .gate
             .open(&self.agent.allowed_hosts)
             .map_err(|error| error.to_string())?;
+        let port = gate_port.get();
         let result = async {
             let env = box_env(
                 &context.settings_home,
@@ -491,18 +496,20 @@ impl ProbeShell for CodexProbeShell {
                     ),
                 ],
             );
-            let command_spec = codex_x0::CommandSpec {
+            let command_spec = CommandSpec {
                 program: PathBuf::from("/bin/sh"),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
             };
-            let request = codex_x0::BoxRequest {
+            let request = BoxRequest {
                 agent: self.agent.clone(),
                 friend_folder: context.friend_folder.clone(),
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
-                limits: self.limits.clone(),
+                gate_port,
+                limits: self.limits,
+                skills_folder: Some(context.settings_home.join("codex").join("skills")),
             };
             let prepared = self
                 .launcher
@@ -613,8 +620,7 @@ impl ProbeShell for CodexProbeShell {
 mod tests {
     use std::sync::Arc;
 
-    use batonly_claude_runner::fake as claude_fake;
-    use batonly_codex_runner::fake as codex_fake;
+    use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
     use batonly_sandbox::boxed::probe::{ProbeLayout, ProbePhase, ProbeRequest};
 
     use super::{ClaudeProbeShell, CodexProbeShell, ProbeShell as _};
@@ -652,9 +658,9 @@ mod tests {
     #[tokio::test]
     async fn claude_shell_preflight_refuses_and_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(claude_fake::FakeBoxLauncher::new());
-        let gate = Arc::new(claude_fake::FakeGate::new(43_123));
-        let sign_in = Arc::new(claude_fake::FakeSignIn::signed_in());
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let gate = Arc::new(FakeGate::new(43_123));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
         let shell = ClaudeProbeShell::new(
             launcher.clone(),
             gate.clone(),
@@ -702,11 +708,11 @@ mod tests {
             Some(&std::ffi::OsString::from("43123"))
         );
 
-        let unavailable = Arc::new(claude_fake::FakeBoxLauncher::unavailable("no box"));
+        let unavailable = Arc::new(FakeBoxLauncher::unavailable("no box"));
         let refusing = ClaudeProbeShell::new(
             unavailable,
-            Arc::new(claude_fake::FakeGate::new(43_123)),
-            Arc::new(claude_fake::FakeSignIn::signed_in()),
+            Arc::new(FakeGate::new(43_123)),
+            Arc::new(FakeSignIn::signed_in()),
             std::path::PathBuf::from("/usr/bin/true"),
         );
         assert!(refusing.check_ready(&request).await.is_err());
@@ -715,10 +721,10 @@ mod tests {
     #[tokio::test]
     async fn codex_shell_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(codex_fake::FakeBoxLauncher::new());
-        let gate = Arc::new(codex_fake::FakeGate::new(43_124));
-        let sign_in = Arc::new(codex_fake::FakeSignIn::signed_in());
-        let skills = Arc::new(codex_fake::FakeSkills::new(
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let gate = Arc::new(FakeGate::new(43_124));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let skills = Arc::new(FakeSkills::new(
             Vec::new(),
             Some(layout.work_root.join("skills")),
         ));
