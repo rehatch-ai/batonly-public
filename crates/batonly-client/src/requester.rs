@@ -3013,6 +3013,15 @@ impl Requester {
                             }
                         }
                     }
+                } else {
+                    // A card sealed before its grant (an earlier version
+                    // sent the two in an order that could reverse): it
+                    // cannot be checked against a grant yet, so ask again.
+                    if let Err(e) = self.queue(Out::new(&peer, "card.list", Map::new())) {
+                        batonly_core::elog!(
+                            "batonly: asking {peer} for its cards after one arrived before its grant: {e}"
+                        );
+                    }
                 }
             }
             "identity.update" => {
