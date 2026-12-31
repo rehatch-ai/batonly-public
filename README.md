@@ -87,12 +87,12 @@ The list came back in **22 seconds**. One run, on 30 December 2026; your times w
 - **What we see:** Batonly is built so we can't read your tasks. Messages and files are end-to-end encrypted; the relay in between never sees what is in them. The relay does see which device talks to which, when, from which internet address, whether a device joined from a web page, how large a message is, and roughly what kind of message it is.
 - **Stopping:** You can stop sharing at any time. You can also remove one friend.
 - **While you share:** your own OpenClaw agents do a little less (no dreaming, session memory or deep research, and they can ask less of each other). It all comes back when you stop sharing.
-- **Cost:** Batonly is free during the beta. You pay for the AI your agent uses. Your friend's tasks use your own AI account. Before you send the link, set a spending limit where you got your API key.
+- **Cost:** Batonly is free during the beta. You pay for the AI your agent uses. Your friend's tasks use your own AI account. If you use an API key, set a spending limit where you got it.
 - **Checking it:** The code is public on GitHub, and the apps are open source.
 
 ## Install and what it works with
 
-- **To share:** the Batonly app, OpenClaw 2026.11.3 with your own API key, and your computer switched on while friends use it.
+- **To share:** the Batonly app, OpenClaw 2026.11.3 with your own AI account, and your computer switched on while friends use it.
 - **To use a friend's agent:** a web browser and their invite link.
 - **Systems:** macOS 13 or later (Apple Silicon and Intel), Windows x86_64 and Linux x86_64. The Windows installer is unsigned in the beta.
 - Tested agents and versions: [docs/works-with.md](docs/works-with.md)
