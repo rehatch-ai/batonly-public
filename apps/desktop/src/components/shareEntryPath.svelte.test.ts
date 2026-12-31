@@ -94,6 +94,7 @@ beforeEach(() => {
   let running = false;
   api.connectorState.mockImplementation(() => Promise.resolve({ state: running ? "running" : "not_set_up" }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
   api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   // C49 part 4b: a person's row opens their page and has no Remove; the removal steps below run on a row that keeps
   // it, one of the owner's own devices (shown by its own name).
@@ -268,6 +269,7 @@ describe("a setup that needs fixing, from the button (#1490; C108)", () => {
     const state: Record<string, unknown> = { state: "not_installed", reason: "absent" };
     api.connectorState.mockImplementation(() => Promise.resolve(state));
     api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null, set_up: true });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
     invoke.mockImplementation((command: string) => {
       sent.push(command);
       return Promise.resolve(null);
@@ -287,6 +289,7 @@ describe("a setup that needs fixing, from the button (#1490; C108)", () => {
     // A state the door does not offer "Turn sharing on" for: what was the setup is now the `sharing` window (C44 3b).
     api.connectorState.mockResolvedValue({ state: "not_installed", reason: "foreign" });
     api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null, set_up: true });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
     api.shareCheck.mockResolvedValue(NOT_SIGNED_IN);
     await open(WINDOWS);
     await enter();

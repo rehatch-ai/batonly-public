@@ -107,8 +107,11 @@ fn setup_is_off_by_default_and_only_switched_on_skills_are_copied() {
     assert!(!raw.contains(h.sign_in.token()));
 }
 
+// Phase 3 boxed agents are supported on macOS and Linux only; this test
+// uses a Unix absolute program path.
+#[cfg(unix)]
 #[test]
-fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
+fn the_completion_record_keeps_the_selected_program() {
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
     // Rebuild the flow's finder with a program path.
     let fake = FakeFinder::new(Some(found_claude("2.1.358")))
@@ -126,8 +129,20 @@ fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
     let raw = fs::read_to_string(h.dir.path().join(SETUP_RECORD_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(v["program"], "/opt/agents/claude");
+}
 
-    // A record written before `program` existed still reads as complete.
+#[cfg(unix)]
+#[test]
+fn a_legacy_record_reads_as_needing_finish_and_continue_rewrites_program_keeping_sharing() {
+    let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
+    let sharing = h
+        .dir
+        .path()
+        .join("sharing")
+        .join("claude-code")
+        .join("owner");
+    fs::create_dir_all(&sharing).unwrap();
+    fs::write(sharing.join("signin-marker"), b"kept").unwrap();
     let legacy = serde_json::json!({
         "version": SETUP_RECORD_VERSION,
         "completed": true,
@@ -137,9 +152,52 @@ fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
         "words": SHARING_STEP_WORDS,
         "tick": SHARING_STEP_TICK,
     });
-    fs::write(h.dir.path().join(SETUP_RECORD_FILE), legacy.to_string()).unwrap();
-    let view = setup.view();
-    assert!(view.complete, "{view:?}");
+    let record_path = h.dir.path().join(SETUP_RECORD_FILE);
+    fs::write(&record_path, legacy.to_string()).unwrap();
+    let starts = h.sign_in.starts();
+
+    // The old record is readable as legacy (prior consent kept), but not
+    // complete for boxed use: Continue is available again without sign-in.
+    let view = h.setup.view();
+    assert!(!view.complete, "{view:?}");
+    assert!(view.completed.is_none());
+    assert!(view.accepted, "{view:?}");
+    assert!(view.can_continue, "{view:?}");
+    assert_eq!(view.blockers, Vec::<Blocker>::new());
+    assert_eq!(h.sign_in.starts(), starts);
+
+    // Continue rewrites the record with the finder's program and does not
+    // touch the existing sharing sign-in folder or start sign-in again.
+    let done = h.setup.continue_setup().expect("continue legacy");
+    assert!(done.complete, "{done:?}");
+    assert_eq!(h.sign_in.starts(), starts);
+    assert_eq!(fs::read(sharing.join("signin-marker")).unwrap(), b"kept");
+    let raw = fs::read_to_string(&record_path).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(
+        v["program"]
+            .as_str()
+            .is_some_and(|p| std::path::Path::new(p).is_absolute())
+    );
+    let reopened = SetupOnce::new(
+        h.dir.path().to_path_buf(),
+        Arc::new(FakeFinder::new(Some(found_claude("2.1.358")))) as Arc<dyn AgentFinder>,
+        Arc::clone(&h.skills) as Arc<dyn SetupSkills>,
+        Arc::clone(&h.sign_in) as Arc<dyn SignIn>,
+    );
+    assert!(reopened.view().complete);
+}
+
+#[test]
+fn continue_refuses_to_write_a_record_without_a_program() {
+    let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
+    h.finder.clear_program();
+    h.setup.set_accepted(true, 1).unwrap();
+    assert_eq!(
+        h.setup.continue_setup().unwrap_err().code(),
+        "program_missing"
+    );
+    assert!(!h.dir.path().join(SETUP_RECORD_FILE).exists());
 }
 
 #[test]

@@ -908,6 +908,8 @@ export const api = {
   sharingSeeWhy: () => invoke<void>("sharing_see_why"),
   /** Item 895, `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
   sharingShowCheck: () => invoke<void>("sharing_show_check"),
+  /** Legacy box setup prompt, `sharing` window only: "Continue": `main` opens on the box setup screen. */
+  sharingShowBoxSetup: () => invoke<void>("sharing_show_box_setup"),
   sharingSixWords: () => invoke<{ on: boolean }>("sharing_six_words"),
   /** C15, `sharing` window only: on or off, one press, no question. */
   sharingSixWordsSet: (on: boolean) => invoke<{ on: boolean }>("sharing_six_words_set", { on }),

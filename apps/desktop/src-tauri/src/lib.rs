@@ -2219,6 +2219,7 @@ pub fn run() {
             turn_on::sharing_programs,
             remove_all::sharing_remove_all,
             offer::invite::sharing_see_why,
+            turn_on::sharing_show_box_setup,
             turn_on::sharing_show_check,
             six_words::sharing_six_words,
             six_words::sharing_six_words_set,

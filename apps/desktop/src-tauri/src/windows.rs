@@ -132,6 +132,9 @@ pub const WINDOW_ONLY: &[(&str, Window)] = &[
     // "Show these settings" (item 895): opens `main` on "Is everything
     // ready?", which offers the removal behind its own question.
     ("sharing_show_check", Window::Sharing),
+    // Legacy box setup record: "Continue" opens `main` on the box setup
+    // screen, which finishes it; changes nothing.
+    ("sharing_show_box_setup", Window::Sharing),
     // Web search (C63, `web_search.rs`): adding the search key and taking
     // it out ask no question here, and only here (N10 § 2.3).
     ("web_search_state", Window::Sharing),

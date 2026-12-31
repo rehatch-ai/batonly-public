@@ -150,6 +150,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "sharing_programs",
     "sharing_remove_all",
     "sharing_see_why",
+    "sharing_show_box_setup",
     "sharing_show_check",
     "sharing_six_words",
     "sharing_six_words_set",

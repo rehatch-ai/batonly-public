@@ -505,14 +505,33 @@ pub fn box_data_dir_in(
     home: Option<&Path>,
 ) -> Result<PathBuf, BoxSetupError> {
     let connector = absolute(connector_data_dir);
-    if let Some(dir) = data_dir_env.filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(&dir);
+    let home = home.filter(|h| h.is_absolute());
+    let mut env = data_dir_env.filter(|v| !v.is_empty());
+    if let Some(dir) = env.as_ref() {
+        let p = PathBuf::from(dir);
         if !p.is_absolute() {
             return Err(BoxSetupError::PathUnsafe);
         }
-        return canonical_existing_dir(&p);
+        // The installed service used to set BATONLY_DATA_DIR to the
+        // connector's own state folder (`~/.config/batonly-provider`). That
+        // is not a box data folder: ignore the old collision and resolve the
+        // canonical app folder below, still validating it as usual. Any other
+        // absolute env value remains a box root override and is validated.
+        if let Some(home) = home {
+            let provider = home.join(".config").join("batonly-provider");
+            let same_lexically = absolute(&p) == absolute(&provider);
+            let same_canonically = p.exists()
+                && provider.exists()
+                && std::fs::canonicalize(&p).ok() == std::fs::canonicalize(&provider).ok();
+            if same_lexically || same_canonically {
+                env = None;
+            }
+        }
     }
-    let Some(home) = home.filter(|h| h.is_absolute()) else {
+    if let Some(dir) = env {
+        return canonical_existing_dir(Path::new(&dir));
+    }
+    let Some(home) = home else {
         return Ok(connector);
     };
     let app = home.join(".config").join("batonly");
@@ -566,7 +585,9 @@ pub fn box_data_dir(connector_data_dir: &Path) -> Result<PathBuf, BoxSetupError>
     )
 }
 
-#[cfg(test)]
+// Phase 3 boxed runtime is supported on macOS and Linux only; its box
+// folder security tests use Unix ownership/mode rules, so Windows skips them.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
@@ -609,7 +630,7 @@ mod tests {
     #[test]
     fn default_provider_reads_app_folder_in_place_and_never_duplicates() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path();
+        let home = std::fs::canonicalize(d.path()).unwrap();
         let app = home.join(".config/batonly");
         let provider = home.join(".config/batonly-provider");
         let bin = home.join("bin/claude");
@@ -627,9 +648,9 @@ mod tests {
             setup_json(bin.to_str().unwrap()),
         )
         .unwrap();
-        tighten_fixture(home);
+        tighten_fixture(&home);
 
-        let root = box_data_dir_in(&provider, None, Some(home)).unwrap();
+        let root = box_data_dir_in(&provider, None, Some(home.as_path())).unwrap();
         assert_eq!(root, app);
         let paths = BoxPaths::new(root);
         let setup = paths.load_setup().unwrap();
@@ -648,35 +669,45 @@ mod tests {
     #[test]
     fn legacy_provider_box_state_is_read_only_when_app_has_none() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path();
+        let home = std::fs::canonicalize(d.path()).unwrap();
         let app = home.join(".config/batonly");
         let provider = home.join(".config/batonly-provider");
         fs::create_dir_all(provider.join("sharing")).unwrap();
+        tighten_fixture(&home);
         assert_eq!(
-            box_data_dir_in(&provider, None, Some(home)).unwrap(),
+            box_data_dir_in(&provider, None, Some(home.as_path())).unwrap(),
             provider
         );
         fs::create_dir_all(&app).unwrap();
         // Existing app state wins once present; provider stays untouched.
         fs::create_dir_all(app.join("switched-on")).unwrap();
-        assert_eq!(box_data_dir_in(&provider, None, Some(home)).unwrap(), app);
+        tighten_fixture(&home);
+        assert_eq!(
+            box_data_dir_in(&provider, None, Some(home.as_path())).unwrap(),
+            app
+        );
         assert!(provider.join("sharing").exists());
     }
 
     #[test]
     fn env_override_and_custom_folders_are_kept() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path();
+        let home = std::fs::canonicalize(d.path()).unwrap();
         let custom = home.join("custom");
         assert_eq!(
-            box_data_dir_in(&custom, None, Some(home)).unwrap(),
+            box_data_dir_in(&custom, None, Some(home.as_path())).unwrap(),
             absolute(&custom)
         );
         let env = home.join("shared");
         fs::create_dir_all(&env).unwrap();
-        tighten_fixture(home);
+        tighten_fixture(&home);
         assert_eq!(
-            box_data_dir_in(&custom, Some(env.clone().into_os_string()), Some(home)).unwrap(),
+            box_data_dir_in(
+                &custom,
+                Some(env.clone().into_os_string()),
+                Some(home.as_path())
+            )
+            .unwrap(),
             fs::canonicalize(&env).unwrap()
         );
     }
@@ -684,6 +715,7 @@ mod tests {
     #[test]
     fn record_fails_closed_on_missing_unreadable_and_missing_program() {
         let d = tempfile::tempdir().unwrap();
+        tighten_fixture(d.path());
         let paths = BoxPaths::new(d.path());
         assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::Missing);
 
@@ -740,7 +772,7 @@ mod tests {
     #[test]
     fn invalid_env_and_symlinked_paths_fail_closed() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path();
+        let home = std::fs::canonicalize(d.path()).unwrap();
         let custom = home.join("custom");
         fs::create_dir_all(&custom).unwrap();
 
@@ -749,7 +781,7 @@ mod tests {
             box_data_dir_in(
                 &custom,
                 Some(std::ffi::OsString::from("relative/box")),
-                Some(home),
+                Some(home.as_path()),
             )
             .unwrap_err(),
             BoxSetupError::PathUnsafe
@@ -759,7 +791,7 @@ mod tests {
             box_data_dir_in(
                 &custom,
                 Some(home.join("missing").into_os_string()),
-                Some(home),
+                Some(home.as_path()),
             )
             .unwrap_err(),
             BoxSetupError::PathUnsafe
@@ -770,18 +802,19 @@ mod tests {
             use std::os::unix::fs::symlink;
             let real = home.join("real-env");
             fs::create_dir_all(&real).unwrap();
-            tighten_fixture(home);
+            tighten_fixture(&home);
             let link = home.join("linked-env");
             symlink(&real, &link).unwrap();
             assert_eq!(
-                box_data_dir_in(&custom, Some(link.into_os_string()), Some(home),).unwrap_err(),
+                box_data_dir_in(&custom, Some(link.into_os_string()), Some(home.as_path()),)
+                    .unwrap_err(),
                 BoxSetupError::PathUnsafe
             );
 
             // Symlinked box root is refused.
             let real_root = home.join("real-root");
             fs::create_dir_all(&real_root).unwrap();
-            tighten_fixture(home);
+            tighten_fixture(&home);
             let linked_root = home.join("linked-root");
             symlink(&real_root, &linked_root).unwrap();
             assert_eq!(
@@ -795,7 +828,7 @@ mod tests {
                 fs::create_dir_all(&root).unwrap();
                 let target = home.join(format!("target-{sub}"));
                 fs::create_dir_all(&target).unwrap();
-                tighten_fixture(home);
+                tighten_fixture(&home);
                 symlink(&target, root.join(sub)).unwrap();
                 assert_eq!(
                     BoxPaths::new(&root).validate().unwrap_err(),
@@ -804,5 +837,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn legacy_provider_env_collision_uses_app_box_root_and_loads_setup() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        let app = home.join(".config/batonly");
+        let provider = home.join(".config/batonly-provider");
+        let bin = home.join("bin/claude");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir_all(app.join("sharing/claude-code/owner")).unwrap();
+        fs::create_dir_all(provider.join("connector")).unwrap();
+        fs::write(
+            app.join("box-setup.json"),
+            setup_json(bin.to_str().unwrap()),
+        )
+        .unwrap();
+        tighten_fixture(&home);
+
+        // An old installed unit sets BATONLY_DATA_DIR to the provider folder:
+        // it must not hide the app's box setup and sign-in.
+        let root = box_data_dir_in(
+            &provider,
+            Some(provider.clone().into_os_string()),
+            Some(home.as_path()),
+        )
+        .unwrap();
+        assert_eq!(root, app);
+        let setup = BoxPaths::new(&root).load_setup().unwrap();
+        assert_eq!(setup.agent, AgentKind::ClaudeCode);
+        assert_eq!(setup.program, bin);
+
+        // A real custom override still works and is validated.
+        let custom = home.join("custom-box");
+        fs::create_dir_all(&custom).unwrap();
+        tighten_fixture(&home);
+        assert_eq!(
+            box_data_dir_in(
+                &provider,
+                Some(custom.clone().into_os_string()),
+                Some(home.as_path()),
+            )
+            .unwrap(),
+            std::fs::canonicalize(&custom).unwrap()
+        );
+    }
+
+    #[test]
+    fn legacy_record_without_program_is_legacy_and_rewritten_record_is_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        let app = home.join(".config/batonly");
+        let provider = home.join(".config/batonly-provider");
+        let bin = home.join("bin/claude");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir_all(&app).unwrap();
+        fs::write(
+            app.join("box-setup.json"),
+            "{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\"}",
+        )
+        .unwrap();
+        tighten_fixture(&home);
+        let root = box_data_dir_in(
+            &provider,
+            Some(provider.clone().into_os_string()),
+            Some(home.as_path()),
+        )
+        .unwrap();
+        let paths = BoxPaths::new(&root);
+        // Readable as legacy, but the boxed runtime refuses it.
+        let legacy = paths.read_setup_record();
+        assert!(legacy.complete);
+        assert_eq!(legacy.agent, Some(AgentKind::ClaudeCode));
+        assert_eq!(legacy.program, None);
+        assert_eq!(
+            paths.load_setup().unwrap_err(),
+            BoxSetupError::ProgramMissing
+        );
+        // Rewriting with the finder program lets the boxed runtime load it.
+        fs::write(
+            app.join("box-setup.json"),
+            setup_json(bin.to_str().unwrap()),
+        )
+        .unwrap();
+        tighten_fixture(&home);
+        let setup = paths.load_setup().unwrap();
+        assert_eq!(setup.agent, AgentKind::ClaudeCode);
+        assert_eq!(setup.program, bin);
     }
 }

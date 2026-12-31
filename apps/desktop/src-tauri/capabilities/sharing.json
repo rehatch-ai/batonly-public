@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "sharing",
-  "description": "The sharing window (N10: \"What should your agent offer?\", Settings, the key boxes). It never shows a friend's text and may not listen to events. It may call only the commands windows.rs gives it (WINDOW_ONLY), each of which also checks the caller's label: share_key_save and sharing_key_done (C47 part C); sharing_view (what main asked it to show: C15, and the AI key box's form, C16 part 2) and sharing_open_page (the AI key box's two fixed OpenRouter pages, C16 part 2); sharing_six_words and sharing_six_words_set (C15); sharing_start_error (C106: why sharing did not start, a code only); sharing_turn_on (C44 part 3b: the first turn-on, the only place that sets sharing up or installs it) and sharing_programs (C44 part 2b: which program it would set up, while sharing was never set up); offer_view, offer_switch and offer_name_set (C44); offer_card_sentence (C45: a card's sentence); offer_invite_facts, offer_invite_copy and sharing_see_why (C44 part 2: \"Copy invite link\"); sharing_show_check (item 895: \"Show these settings\" opens main on its sharing check, changing nothing); web_search_state, web_search_add, web_search_remove and web_search_open_page (C63). No event, window, webview or plugin API.",
+  "description": "The sharing window (N10: \"What should your agent offer?\", Settings, the key boxes). It never shows a friend's text and may not listen to events. It may call only the commands windows.rs gives it (WINDOW_ONLY), each of which also checks the caller's label: share_key_save and sharing_key_done (C47 part C); sharing_view (what main asked it to show: C15, and the AI key box's form, C16 part 2) and sharing_open_page (the AI key box's two fixed OpenRouter pages, C16 part 2); sharing_six_words and sharing_six_words_set (C15); sharing_start_error (C106: why sharing did not start, a code only); sharing_turn_on (C44 part 3b: the first turn-on, the only place that sets sharing up or installs it) and sharing_programs (C44 part 2b: which program it would set up, while sharing was never set up); offer_view, offer_switch and offer_name_set (C44); offer_card_sentence (C45: a card's sentence); offer_invite_facts, offer_invite_copy and sharing_see_why (C44 part 2: \"Copy invite link\"); sharing_show_check (item 895: \"Show these settings\" opens main on its sharing check, changing nothing); sharing_show_box_setup (a legacy box setup record: \"Continue\" opens main on the box setup screen, changing nothing); web_search_state, web_search_add, web_search_remove and web_search_open_page (C63). No event, window, webview or plugin API.",
   "windows": [
     "sharing"
   ],
@@ -23,6 +23,7 @@
     "allow-offer-invite-copy",
     "allow-offer-invite-stop",
     "allow-sharing-see-why",
+    "allow-sharing-show-box-setup",
     "allow-sharing-show-check",
     "allow-web-search-state",
     "allow-web-search-add",

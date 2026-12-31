@@ -551,15 +551,18 @@ impl SignIn for DesktopSignIn {
 
 /// The saved completion summary, read without running the finder, skills or
 /// sign-in again. `complete` is true only for a valid completed record for
-/// Claude Code or Codex.
+/// a supported boxed agent with an absolute program path. A valid older
+/// record without a program is readable as legacy (`needs_finish`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoxSetupRecord {
-    /// Whether setup is complete.
+    /// Whether setup is complete for boxed sharing (including `program`).
     pub complete: bool,
-    /// The agent setup finished for (`claude-code` or `codex`), when complete.
+    /// The agent setup finished for (`claude-code` or `codex`), when readable.
     pub agent: Option<&'static str>,
     /// The agent's version at completion, when recorded.
     pub version: Option<String>,
+    /// A completed legacy/incomplete record that needs finishing before use.
+    pub needs_finish: bool,
 }
 
 /// The completion record at `state_dir/box-setup.json`, read only. A missing,
@@ -570,6 +573,7 @@ pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
         complete: false,
         agent: None,
         version: None,
+        needs_finish: false,
     };
     let path = state_dir.join(batonly_box_setup::SETUP_RECORD_FILE);
     let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -614,10 +618,17 @@ pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
         .map(str::trim)
         .filter(|v| !v.is_empty() && v.len() <= 64)
         .map(str::to_owned);
+    let program = value
+        .get("program")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control))
+        .is_some_and(|p| Path::new(p).is_absolute());
     BoxSetupRecord {
-        complete: true,
+        complete: program,
         agent: Some(agent),
         version,
+        needs_finish: !program,
     }
 }
 
@@ -764,15 +775,24 @@ mod tests {
     fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        assert!(!record_at(&root).complete);
-        let record = |completed: bool, agent: &str, words: &str| {
+        let absent = record_at(&root);
+        assert!(!absent.complete);
+        assert!(!absent.needs_finish);
+        let record_with_program = |completed: bool,
+                                   agent: &str,
+                                   words: &str,
+                                   program: Option<&str>| {
+            let program = program.map_or_else(String::new, |p| format!(",\"program\":\"{p}\""));
             format!(
-                "{{\"version\":{},\"completed\":{},\"agent\":\"{agent}\",\"agent_version\":\"0.180.0\",\"words_version\":{},\"words\":\"{words}\",\"tick\":\"{}\"}}",
+                "{{\"version\":{},\"completed\":{},\"agent\":\"{agent}\",\"agent_version\":\"0.180.0\"{program},\"words_version\":{},\"words\":\"{words}\",\"tick\":\"{}\"}}",
                 batonly_box_setup::SETUP_RECORD_VERSION,
                 completed,
                 batonly_box_setup::SHARING_STEP_WORDS_VERSION,
                 batonly_box_setup::SHARING_STEP_TICK
             )
+        };
+        let record = |completed: bool, agent: &str, words: &str| {
+            record_with_program(completed, agent, words, Some("/opt/agents/codex"))
         };
         write_file(
             &root.join(SETUP_RECORD_FILE),
@@ -789,13 +809,44 @@ mod tests {
                 complete: true,
                 agent: Some("codex"),
                 version: Some("0.180.0".to_owned()),
+                needs_finish: false,
             }
         );
+        // A completed record from before `program` is readable as legacy,
+        // but not complete for boxed sharing.
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record_with_program(
+                true,
+                "claude-code",
+                batonly_box_setup::SHARING_STEP_WORDS,
+                None,
+            ),
+        );
+        let legacy = record_at(&root);
+        assert!(!legacy.complete);
+        assert!(legacy.needs_finish);
+        assert_eq!(legacy.agent, Some("claude-code"));
+        assert_eq!(legacy.version, Some("0.180.0".to_owned()));
+        // An invalid relative program path is likewise needing finish.
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record_with_program(
+                true,
+                "claude-code",
+                batonly_box_setup::SHARING_STEP_WORDS,
+                Some("relative/program"),
+            ),
+        );
+        let invalid = record_at(&root);
+        assert!(!invalid.complete);
+        assert!(invalid.needs_finish);
         write_file(
             &root.join(SETUP_RECORD_FILE),
             &record(true, "codex", "stale words"),
         );
         assert!(!record_at(&root).complete);
+        assert!(!record_at(&root).needs_finish);
         write_file(
             &root.join(SETUP_RECORD_FILE),
             &record(true, "other", batonly_box_setup::SHARING_STEP_WORDS),
@@ -1038,6 +1089,98 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn legacy_setup_finishes_without_reentering_sign_in_and_boxed_runtime_accepts_record() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let bin = home.join(".local").join("bin").join("claude");
+        write_fake_agent_program(&bin, "2.1.358 (Claude Code)");
+        let data = root.join("data");
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("claude-code")
+            .join(OWNER_FRIEND_ID);
+        let marker = folder.join("signin").join(".credentials.json");
+        write_file(&marker, r#"{"token":"existing-owner-signin"}"#);
+        let legacy = serde_json::json!({
+            "version": batonly_box_setup::SETUP_RECORD_VERSION,
+            "completed": true,
+            "agent": "claude-code",
+            "agent_version": "2.1.358",
+            "words_version": batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+            "words": batonly_box_setup::SHARING_STEP_WORDS,
+            "tick": batonly_box_setup::SHARING_STEP_TICK,
+        });
+        write_file(&data.join(SETUP_RECORD_FILE), &legacy.to_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(
+                data.join(SHARING_ROOT_DIR),
+                fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::ClaudeCode, bin.clone());
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let sign_in = Arc::new(DesktopSignIn::with_launcher(
+            &data,
+            Some(home.clone()),
+            Arc::clone(&programs),
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        ));
+        let skills = Arc::new(DesktopSkills::with_env(
+            &data,
+            Some(home),
+            Arc::new(|_| None),
+        ));
+        let finder = Arc::new(
+            FakeFinder::new(Some(found_claude("2.1.358")))
+                .with_program(AgentKind::ClaudeCode, bin.clone()),
+        );
+        let setup = SetupOnce::new(
+            &data,
+            Arc::clone(&finder) as Arc<dyn AgentFinder>,
+            Arc::clone(&skills) as Arc<dyn SetupSkills>,
+            Arc::clone(&sign_in) as Arc<dyn SignIn>,
+        );
+
+        let before = record_at(&data);
+        assert!(!before.complete, "{before:?}");
+        assert!(before.needs_finish, "{before:?}");
+        assert_eq!(before.agent, Some("claude-code"));
+        let view = setup.view();
+        assert!(!view.complete, "{view:?}");
+        assert!(view.accepted, "{view:?}");
+        assert!(view.can_continue, "{view:?}");
+        assert_eq!(view.blockers, Vec::<Blocker>::new());
+
+        let done = setup.continue_setup().expect("finish legacy setup");
+        assert!(done.complete, "{done:?}");
+        assert_eq!(launcher.calls().len(), 0, "no fresh sign-in launched");
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            r#"{"token":"existing-owner-signin"}"#
+        );
+        let after = record_at(&data);
+        assert!(after.complete, "{after:?}");
+        assert!(!after.needs_finish, "{after:?}");
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(data.join(SETUP_RECORD_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(raw["program"], bin.to_string_lossy().as_ref());
+        // The connector's boxed runtime reads the rewritten record.
+        let boxed = batonly_connector::box_paths::BoxPaths::new(&data)
+            .load_setup()
+            .expect("boxed runtime loads rewritten setup");
+        assert_eq!(boxed.agent.id(), "claude-code");
+        assert_eq!(boxed.program, bin);
     }
 
     #[test]

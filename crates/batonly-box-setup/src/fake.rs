@@ -26,9 +26,10 @@ impl FakeFinder {
     /// A finder returning `agent` (or `None`).
     #[must_use]
     pub fn new(agent: Option<FoundAgent>) -> Self {
+        let program = agent.as_ref().map(|a| (a.kind, default_program(a.kind)));
         Self {
             reply: Mutex::new(Ok(agent)),
-            program: Mutex::new(None),
+            program: Mutex::new(program),
             calls: AtomicUsize::new(0),
         }
     }
@@ -49,6 +50,14 @@ impl FakeFinder {
         self.calls.load(Ordering::SeqCst)
     }
 
+    /// Removes the program path returned by [`AgentFinder::program`].
+    pub fn clear_program(&self) {
+        *self
+            .program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     /// Sets the selected program path returned by [`AgentFinder::program`].
     #[must_use]
     pub fn with_program(self, kind: AgentKind, program: impl Into<PathBuf>) -> Self {
@@ -66,6 +75,10 @@ impl FakeFinder {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = reply;
     }
+}
+
+fn default_program(kind: AgentKind) -> PathBuf {
+    std::env::temp_dir().join(format!("batonly-fake-{}", kind.id()))
 }
 
 impl AgentFinder for FakeFinder {

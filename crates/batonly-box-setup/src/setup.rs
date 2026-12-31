@@ -304,6 +304,9 @@ pub enum SetupError {
     /// The build has no real box backend, so sign-in cannot start.
     #[error("no real box is available in this build")]
     NoRealBox,
+    /// The finder did not provide an absolute program path to save.
+    #[error("the installed agent program path is missing")]
+    ProgramMissing,
     /// Setup was already completed.
     #[error("setup is already complete")]
     AlreadyComplete,
@@ -328,6 +331,7 @@ impl SetupError {
             Self::SignInRequired => "sign_in_required",
             Self::SignInFailed => "sign_in_failed",
             Self::NoRealBox => "no_real_box",
+            Self::ProgramMissing => "program_missing",
             Self::AlreadyComplete => "already_complete",
             Self::SaveFailed => "save_failed",
         }
@@ -406,6 +410,7 @@ pub struct SetupOnce {
     skills: Arc<dyn SetupSkills>,
     sign_in: Arc<dyn SignIn>,
     accepted: AtomicBool,
+    accepted_set: AtomicBool,
 }
 
 impl SetupOnce {
@@ -424,6 +429,7 @@ impl SetupOnce {
             skills,
             sign_in,
             accepted: AtomicBool::new(false),
+            accepted_set: AtomicBool::new(false),
         }
     }
 
@@ -433,8 +439,9 @@ impl SetupOnce {
     pub fn view(&self) -> SetupView {
         match load_record(&self.state_dir) {
             Err(error) => self.blocked_by_record(&error),
-            Ok(Some(record)) => Self::completed_view(&record),
-            Ok(None) => self.partial_view(),
+            Ok(Some(record)) if is_strict_record(&record) => Self::completed_view(&record),
+            Ok(Some(record)) => self.partial_view(Some(&record)),
+            Ok(None) => self.partial_view(None),
         }
     }
 
@@ -486,7 +493,8 @@ impl SetupOnce {
         }
     }
 
-    fn partial_view(&self) -> SetupView {
+    fn partial_view(&self, legacy: Option<&SetupRecord>) -> SetupView {
+        let accepted = self.accepted_for(legacy.is_some());
         let mut blockers = Vec::new();
         let mut agent = None;
         let mut find_error = None;
@@ -537,7 +545,7 @@ impl SetupOnce {
             blockers.push(Blocker::FindFailed);
         }
 
-        if !self.accepted.load(Ordering::SeqCst) {
+        if !accepted {
             blockers.push(Blocker::NotAccepted);
         }
         blockers.sort_by_key(|b| blocker_order(*b));
@@ -550,7 +558,7 @@ impl SetupOnce {
             skills,
             skills_error,
             sign_in,
-            accepted: self.accepted.load(Ordering::SeqCst),
+            accepted,
             words_version: SHARING_STEP_WORDS_VERSION,
             blockers,
             can_continue,
@@ -561,6 +569,18 @@ impl SetupOnce {
 
     fn completed_record(&self) -> Result<Option<SetupRecord>, SetupError> {
         load_record(&self.state_dir)
+    }
+
+    fn strict_completed_record(&self) -> Result<Option<SetupRecord>, SetupError> {
+        Ok(self.completed_record()?.filter(is_strict_record))
+    }
+
+    fn accepted_for(&self, legacy: bool) -> bool {
+        if self.accepted_set.load(Ordering::SeqCst) {
+            self.accepted.load(Ordering::SeqCst)
+        } else {
+            legacy || self.accepted.load(Ordering::SeqCst)
+        }
     }
 
     fn required_agent(&self) -> Result<FoundAgent, SetupError> {
@@ -595,13 +615,14 @@ impl SetupOnce {
         accepted: bool,
         words_version: u32,
     ) -> Result<SetupView, SetupError> {
-        if self.completed_record()?.is_some() {
+        if self.strict_completed_record()?.is_some() {
             return Err(SetupError::AlreadyComplete);
         }
         if words_version != SHARING_STEP_WORDS_VERSION {
             return Err(SetupError::WordsChanged);
         }
         self.accepted.store(accepted, Ordering::SeqCst);
+        self.accepted_set.store(true, Ordering::SeqCst);
         Ok(self.view())
     }
 
@@ -613,7 +634,7 @@ impl SetupOnce {
     /// [`SetupError::NoAgent`], [`SetupError::AgentNotSupported`],
     /// [`SetupError::FindFailed`] or [`SetupError::SkillFailed`].
     pub fn set_skill(&self, name: &str, on: bool) -> Result<SetupView, SetupError> {
-        if self.completed_record()?.is_some() {
+        if self.strict_completed_record()?.is_some() {
             return Err(SetupError::AlreadyComplete);
         }
         let agent = self.required_agent()?;
@@ -633,7 +654,7 @@ impl SetupOnce {
     /// [`SetupError::FindFailed`], [`SetupError::SignInFailed`] or
     /// [`SetupError::NoRealBox`].
     pub fn start_sign_in(&self) -> Result<SetupView, SetupError> {
-        if self.completed_record()?.is_some() {
+        if self.strict_completed_record()?.is_some() {
             return Err(SetupError::AlreadyComplete);
         }
         let agent = self.required_agent()?;
@@ -658,11 +679,13 @@ impl SetupOnce {
     /// [`SetupError`] with the first step still blocking, or
     /// [`SetupError::SaveFailed`] when the record cannot be written.
     pub fn continue_setup(&self) -> Result<SetupView, SetupError> {
-        if let Some(record) = self.completed_record()? {
-            return Ok(Self::completed_view(&record));
+        let existing = self.completed_record()?;
+        if let Some(record) = existing.as_ref().filter(|r| is_strict_record(r)) {
+            return Ok(Self::completed_view(record));
         }
+        let legacy = existing.is_some();
         let agent = self.required_agent()?;
-        if !self.accepted.load(Ordering::SeqCst) {
+        if !self.accepted_for(legacy) {
             return Err(SetupError::NotAccepted);
         }
         self.skills
@@ -680,15 +703,15 @@ impl SetupOnce {
         let program = self
             .finder
             .program(agent.kind)
-            .filter(|p| p.is_absolute())
-            .and_then(|p| p.to_str().map(str::to_owned))
-            .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control));
+            .ok_or(SetupError::ProgramMissing)?;
+        let program =
+            validate_program(&program.to_string_lossy()).ok_or(SetupError::ProgramMissing)?;
         let record = SetupRecord {
             version: SETUP_RECORD_VERSION,
             completed: true,
             agent: agent.kind,
             agent_version: agent.version,
-            program,
+            program: Some(program),
             words_version: SHARING_STEP_WORDS_VERSION,
             words: SHARING_STEP_WORDS.to_owned(),
             tick: SHARING_STEP_TICK.to_owned(),
@@ -696,6 +719,26 @@ impl SetupOnce {
         save_record(&self.state_dir, &record)?;
         Ok(Self::completed_view(&record))
     }
+}
+
+fn validate_program(program: &str) -> Option<String> {
+    let program = program.trim();
+    if program.is_empty()
+        || program.len() > 4096
+        || program.chars().any(char::is_control)
+        || !Path::new(program).is_absolute()
+    {
+        return None;
+    }
+    Some(program.to_owned())
+}
+
+fn is_strict_record(record: &SetupRecord) -> bool {
+    record
+        .program
+        .as_deref()
+        .and_then(validate_program)
+        .is_some()
 }
 
 /// A stable order for blockers so the view is deterministic.
