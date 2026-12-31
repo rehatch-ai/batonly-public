@@ -10,8 +10,9 @@
 //! The shared box interfaces in `batonly_sandbox::boxed` do not yet wrap a
 //! command or close a gate lease, so [`x0`] keeps narrow adapter types for
 //! the five interfaces in the phase 3 box plan (see its module docs), and
-//! [`fake`] exists in test builds only. A normal build with
-//! [`x0::MissingBoxLauncher`] refuses to start any agent.
+//! [`fake`] exists only for tests or with the explicit `test-util` feature
+//! enabled. A normal build with [`x0::MissingBoxLauncher`] refuses to start
+//! any agent, and a release build without that feature has no fake.
 
 pub mod expiry;
 #[cfg(any(test, feature = "test-util"))]

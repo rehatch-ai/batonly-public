@@ -54,11 +54,11 @@ export type BoxSetupView = {
   record_error: BoxSetupCoded | null;
 };
 
-/** Sam's approved sharing-step words, word for word (X10). */
+/** Owner-approved sharing-step words, word for word (X10). */
 export const SHARING_STEP_WORDS =
   "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
 
-/** Sam's approved tick text, word for word (X10). */
+/** Owner-approved tick text, word for word (X10). */
 export const SHARING_STEP_TICK = "I understand, and I choose to share.";
 
 export const TITLE = "Set up sharing once";

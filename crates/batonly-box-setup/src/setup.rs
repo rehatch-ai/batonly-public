@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// The exact sharing-step words approved by Sam (used by X10).
+/// The exact sharing-step words approved by the owner (used by X10).
 pub const SHARING_STEP_WORDS: &str = "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
 
-/// The exact tick text approved by Sam (used by X10).
+/// The exact tick text approved by the owner (used by X10).
 pub const SHARING_STEP_TICK: &str = "I understand, and I choose to share.";
 
 /// The version of the approved sharing-step words and tick text. An

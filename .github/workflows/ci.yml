@@ -530,6 +530,7 @@ jobs:
   deny:
     name: cargo-deny
     # macOS: scripts/ci/install-cargo-deny.sh pins only the aarch64-apple-darwin binary (27 Dec 2026), so this job cannot move to ubuntu-latest until that script has a Linux pin.
+    # Skipped on PRs into the phase branch with release-scripts to leave hosted Mac capacity for the phase work; both still run on tip pushes, batches and other bases.
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}
     runs-on: macos-15
     timeout-minutes: 10
@@ -2520,7 +2521,7 @@ jobs:
           if not isinstance(needs, dict):
               sys.exit("::error title=merge gate::the needs context is not an object")
 
-          # Must end in success, whatever the change.
+          # Must end in success, except the checks allowed to skip on a PR into the phase branch (below and in the platform job rules).
           must = {"changes", "fmt", "deny", "protocol-spec", "release-scripts",
                   "check-linux", "check-linux-all", "check-macos-1", "check-macos-2",
                   "check-macos"}
