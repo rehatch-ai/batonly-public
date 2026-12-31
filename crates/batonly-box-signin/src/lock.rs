@@ -18,6 +18,13 @@ use crate::meta::{self, LeaseInfo};
 
 static HOLDER_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// How long a caller waits for a `WouldBlock` lock with no lease record to
+/// clear. A child forked while another thread held the lock can keep the
+/// inherited `flock` descriptor briefly until `exec` closes it; the lock
+/// owner removes its lease before releasing the lock, so this transient case
+/// has no lease. A real writer writes its lease as soon as it takes the lock.
+const TRANSIENT_LOCK_GRACE: Duration = Duration::from_millis(100);
+
 /// Why the single writer is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LockPurpose {
@@ -70,12 +77,17 @@ pub(crate) fn acquire(
     wait: Duration,
 ) -> Result<Option<RefreshLock>, SignInError> {
     let file = fs_util::open_private_rw(lock_path)?;
-    let deadline = Instant::now() + wait;
+    let started = Instant::now();
+    let deadline = started + wait;
+    let transient_deadline = started + TRANSIENT_LOCK_GRACE;
     loop {
         match file.try_lock() {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
+                let now = Instant::now();
+                let no_lease = matches!(meta::read_lease(control), Ok(None));
+                let transient = no_lease && now < transient_deadline;
+                if now >= deadline && !transient {
                     return Ok(None);
                 }
                 std::thread::sleep(Duration::from_millis(5));
