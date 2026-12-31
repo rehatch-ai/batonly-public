@@ -1,9 +1,9 @@
 //! Pluggable agent provider description for a sharing sign-in folder.
 //!
-//! A provider names the agent, the profile id used in the folder path, the
-//! real settings/sign-in paths that must never overlap the sharing root, the
-//! marker files that mean signed in, and the one-time sign-in URL. It must
-//! never hand a sign-in value back to Batonly.
+//! A provider names the agent passed to the box launcher, the profile id
+//! used in the folder path, the real settings/sign-in paths that must never
+//! overlap the sharing root, the marker files that mean signed in, and the
+//! one-time sign-in URL. It must never hand a sign-in value back to Batonly.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::SignInError;
 use crate::folder::{ensure_private_dir, validate_component};
-use crate::x0_stub::Agent;
 
 /// What the provider reports about its sharing folder, without any token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +30,8 @@ pub enum ProviderState {
 
 /// One agent's provider contract.
 pub trait SignInProvider: Send + Sync {
-    /// Which agent this provider signs in.
-    fn agent(&self) -> Agent;
+    /// The agent name passed to the box launcher.
+    fn agent(&self) -> String;
 
     /// A path-safe profile id, for example `claude-code` or `codex`.
     fn profile_id(&self) -> &str;
@@ -66,12 +65,24 @@ pub trait SignInProvider: Send + Sync {
 /// by the caller, so no agent profile path is hardcoded here.
 #[derive(Clone, Debug)]
 pub struct FileSignInProvider {
-    agent: Agent,
+    agent: String,
     profile_id: String,
     real_paths: Vec<PathBuf>,
     marker: PathBuf,
     account: Option<String>,
     sign_in_url: String,
+}
+
+fn validate_agent(agent: &str) -> Result<(), SignInError> {
+    if agent.is_empty()
+        || agent.len() > 64
+        || !agent
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(SignInError::Invalid("agent name is not valid".into()));
+    }
+    Ok(())
 }
 
 impl FileSignInProvider {
@@ -81,15 +92,17 @@ impl FileSignInProvider {
     /// only. `profile_id` must be a safe folder name.
     ///
     /// # Errors
-    /// Returns [`SignInError::Invalid`] for an unsafe profile id, marker path
-    /// or empty URL, or for an empty real settings path.
+    /// Returns [`SignInError::Invalid`] for an unsafe profile id, agent name,
+    /// marker path or empty URL, or for an empty real settings path.
     pub fn new(
-        agent: Agent,
+        agent: impl Into<String>,
         profile_id: impl Into<String>,
         real_paths: Vec<PathBuf>,
         marker: impl Into<PathBuf>,
         sign_in_url: impl Into<String>,
     ) -> Result<Self, SignInError> {
+        let agent = agent.into();
+        validate_agent(&agent)?;
         let profile_id = profile_id.into();
         validate_component(&profile_id, "provider profile")?;
         let marker = marker.into();
@@ -126,8 +139,8 @@ impl FileSignInProvider {
 }
 
 impl SignInProvider for FileSignInProvider {
-    fn agent(&self) -> Agent {
-        self.agent
+    fn agent(&self) -> String {
+        self.agent.clone()
     }
 
     fn profile_id(&self) -> &str {
@@ -251,5 +264,13 @@ mod tests {
         assert!(validate_relative_marker(Path::new("/abs/auth.json")).is_err());
         assert!(validate_relative_marker(Path::new("../auth.json")).is_err());
         assert!(validate_relative_marker(Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn agent_names_are_safe() {
+        assert!(validate_agent("claude-code").is_ok());
+        assert!(validate_agent("codex").is_ok());
+        assert!(validate_agent("").is_err());
+        assert!(validate_agent("with space").is_err());
     }
 }

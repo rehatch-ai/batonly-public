@@ -27,25 +27,22 @@ fn apply_no_follow(opts: &mut OpenOptions) {
     let _ = opts;
 }
 
+#[cfg(not(unix))]
 fn reject_symlink(path: &Path) -> io::Result<()> {
-    #[cfg(not(unix))]
-    {
-        if let Ok(meta) = fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "refusing a symbolic link",
-                ));
-            }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing a symbolic link",
+            ));
         }
     }
-    #[cfg(unix)]
-    let _ = path;
     Ok(())
 }
 
 /// Opens an existing private file for reading without following a symlink.
 pub(crate) fn open_private_read(path: &Path) -> io::Result<File> {
+    #[cfg(not(unix))]
     reject_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -55,6 +52,7 @@ pub(crate) fn open_private_read(path: &Path) -> io::Result<File> {
 
 /// Opens or creates a private read-write file without following a symlink.
 pub(crate) fn open_private_rw(path: &Path) -> io::Result<File> {
+    #[cfg(not(unix))]
     reject_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
@@ -67,6 +65,7 @@ pub(crate) fn open_private_rw(path: &Path) -> io::Result<File> {
 
 /// Creates a new private file; fails if it already exists.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
+    #[cfg(not(unix))]
     reject_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -77,6 +76,7 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn set_private_file_mode(file: &File) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -125,12 +125,25 @@ pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> 
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        sync_parent_dir(parent)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(parent: &Path) -> io::Result<()> {
+    let dir = File::open(parent)?;
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        // Some Unix filesystems do not support fsync on a directory.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Removes a file if it exists, without following a symlink.
@@ -142,6 +155,7 @@ pub(crate) fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn make_owner_writable(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -200,6 +214,7 @@ pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
 }
 
 /// Sets an owner-only folder mode on Unix.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 pub(crate) fn tighten_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {

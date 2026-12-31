@@ -8,13 +8,16 @@
 //!
 //! The one-time sign-in and the refresh both run through a pluggable
 //! [`SignInUpstream`]. The default [`BoxedUpstream`] launches a box through
-//! the X0 [`BoxLauncher`](x0_stub::BoxLauncher) guard, so a release build with
-//! no real box refuses to run. A future subscription mode can plug its own
-//! upstream without changing the folder, lock or state rules.
+//! the shared [`batonly_sandbox::boxed::BoxLauncher`] interface, so a build
+//! with no real box refuses to run. A future subscription mode can plug its
+//! own upstream without changing the folder, lock or state rules.
 //!
 //! Refresh, sign-out and the expiry helper share one writer lock with a
 //! lease record: only one mutation runs at a time, across threads and across
 //! processes, and the lease is removed when the writer ends.
+//!
+//! [`BoxSignIn`] implements the shared [`batonly_sandbox::boxed::SignIn`]
+//! interface as well as its own richer state report.
 
 mod folder;
 mod fs_util;
@@ -23,15 +26,23 @@ mod manager;
 mod meta;
 pub mod provider;
 pub mod upstream;
-pub mod x0_stub;
 
+use serde::{Deserialize, Serialize};
+
+pub use batonly_sandbox::boxed::SignInState;
 pub use folder::{SharingFolder, SharingSignInHome};
 pub use manager::{
     BoxSignIn, BoxSignInConfig, Clock, RefreshOutcome, SignInReport, SignInStatus, SystemClock,
 };
 pub use provider::{FileSignInProvider, ProviderState, SignInProvider};
 pub use upstream::{BoxedUpstream, RefreshReport, SignInUpstream, UpstreamContext};
-pub use x0_stub::{Agent, SignInStart};
+
+/// A started one-time sign-in attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInStart {
+    /// URL the owner opens to finish signing in.
+    pub url: String,
+}
 
 /// Errors from managing a sharing sign-in folder.
 #[derive(Debug, thiserror::Error)]
@@ -50,17 +61,11 @@ pub enum SignInError {
     Upstream(String),
     /// The box guard refused or the box backend failed.
     #[error("box refused: {0}")]
-    Box(String),
+    Box(#[from] batonly_sandbox::boxed::BoxError),
     /// Another writer holds the lock.
     #[error("sign-in folder is busy")]
     Busy,
     /// The folder has no usable sign-in.
     #[error("not signed in")]
     NotSignedIn,
-}
-
-impl From<x0_stub::BoxError> for SignInError {
-    fn from(error: x0_stub::BoxError) -> Self {
-        Self::Box(error.to_string())
-    }
 }

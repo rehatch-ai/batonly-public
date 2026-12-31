@@ -63,10 +63,16 @@ pub(crate) fn write_state(control: &Path, state: &StoredState) -> Result<(), Sig
     Ok(())
 }
 
-pub(crate) fn read_lease(control: &Path) -> Option<LeaseInfo> {
+pub(crate) fn read_lease(control: &Path) -> Result<Option<LeaseInfo>, SignInError> {
     let path = control.join("refresh.lease");
-    let text = fs_util::read_private_to_string(&path, MAX_RECORD_BYTES).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = match fs_util::read_private_to_string(&path, MAX_RECORD_BYTES) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|_| SignInError::Invalid("sign-in lease record is corrupt".into()))
 }
 
 pub(crate) fn write_lease(control: &Path, lease: &LeaseInfo) -> Result<(), SignInError> {
@@ -77,7 +83,11 @@ pub(crate) fn write_lease(control: &Path, lease: &LeaseInfo) -> Result<(), SignI
 }
 
 pub(crate) fn remove_lease_if_holder(control: &Path, holder: &str) {
-    if read_lease(control).is_some_and(|lease| lease.holder == holder) {
+    if read_lease(control)
+        .ok()
+        .flatten()
+        .is_some_and(|lease| lease.holder == holder)
+    {
         let _ = fs_util::remove_file_if_exists(&control.join("refresh.lease"));
     }
 }

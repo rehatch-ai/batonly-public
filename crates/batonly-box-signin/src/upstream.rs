@@ -1,17 +1,20 @@
 //! Pluggable execution boundary for one-time sign-in and refresh.
 //!
-//! The default [`BoxedUpstream`] runs the agent inside a box through the X0
-//! launcher guard. A future subscription mode can plug a different upstream
-//! that talks to its own subscription flow; the manager's folder, lock and
-//! state rules do not change.
+//! The default [`BoxedUpstream`] runs the agent inside a box through the
+//! shared [`batonly_sandbox::boxed::BoxLauncher`] interface. A future
+//! subscription mode can plug a different upstream that talks to its own
+//! subscription flow; the manager's folder, lock and state rules do not
+//! change.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
+use batonly_sandbox::boxed::{BoxLauncher, BoxLimits};
 use serde::{Deserialize, Serialize};
 
-use crate::x0_stub::{BoxLaunch, BoxLauncher, BoxLimits, SignInStart, launch_agent};
-use crate::{ProviderState, SignInError, SignInProvider};
+use crate::{ProviderState, SignInError, SignInProvider, SignInStart};
 
 /// The inputs an upstream needs for one sign-in or refresh action.
 pub struct UpstreamContext<'a> {
@@ -49,10 +52,10 @@ pub trait SignInUpstream: Send + Sync {
     fn refresh(&self, ctx: &UpstreamContext<'_>) -> Result<RefreshReport, SignInError>;
 }
 
-/// Runs sign-in and refresh inside a box through the X0 launcher guard.
+/// Runs sign-in and refresh inside a box through the shared box launcher.
 ///
-/// A release build with no real box refuses to run, and a test fake is
-/// accepted only in debug/test builds.
+/// A build with no real box refuses to run, and a test fake is accepted only
+/// in debug/test builds by the shared box crate.
 pub struct BoxedUpstream {
     launcher: Arc<dyn BoxLauncher>,
     limits: BoxLimits,
@@ -67,15 +70,33 @@ impl BoxedUpstream {
 
     fn launch(&self, ctx: &UpstreamContext<'_>) -> Result<(), SignInError> {
         ctx.provider.prepare(ctx.home)?;
-        let request = BoxLaunch::new(
-            ctx.provider.agent(),
-            ctx.work.to_path_buf(),
-            ctx.home.to_path_buf(),
-            self.limits.clone(),
-        );
-        launch_agent(self.launcher.as_ref(), &request)?;
+        let agent = ctx.provider.agent();
+        let friend_folder = ctx.work.to_path_buf();
+        let settings_home = ctx.home.to_path_buf();
+        let future = self
+            .launcher
+            .launch(&agent, &friend_folder, &settings_home, self.limits);
+        block_on(future)?.map_err(SignInError::from)?;
         Ok(())
     }
+}
+
+fn block_on<F: Future>(future: F) -> Result<F::Output, SignInError> {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = std::pin::pin!(future);
+    if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+        return Ok(output);
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(SignInError::Upstream(
+            "the box launcher did not finish immediately inside an async runtime".into(),
+        ));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| SignInError::Upstream(format!("box runtime failed: {e}")))?;
+    Ok(runtime.block_on(future))
 }
 
 impl SignInUpstream for BoxedUpstream {

@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use batonly_box_signin::x0_stub::{
-    Agent, BoxCapability, BoxError, BoxId, BoxLaunch, BoxLauncher, BoxLimits, BoxSession,
-    SignIn as X0SignIn, SignInState,
-};
+use async_trait::async_trait;
 use batonly_box_signin::{
     BoxSignIn, BoxSignInConfig, BoxedUpstream, Clock, FileSignInProvider, RefreshOutcome,
-    RefreshReport, SharingSignInHome, SignInError, SignInProvider, SignInStatus, SignInUpstream,
-    UpstreamContext,
+    RefreshReport, SharingSignInHome, SignInError, SignInProvider, SignInStart, SignInStatus,
+    SignInUpstream, UpstreamContext,
+};
+use batonly_sandbox::boxed::{
+    BoxError, BoxId, BoxLauncher, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInState,
 };
 
 struct FakeClock {
@@ -35,11 +35,19 @@ impl Clock for FakeClock {
 
 fn limits() -> BoxLimits {
     BoxLimits {
-        memory_bytes: 1024,
-        cpu_count: 1,
-        wall_clock_secs: 60,
-        max_processes: 8,
+        vcpus: 1,
+        memory_mib: 256,
+        wall_clock: Duration::from_secs(60),
+        max_output_bytes: 1024 * 1024,
     }
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
 }
 
 fn config() -> BoxSignInConfig {
@@ -50,7 +58,7 @@ fn config() -> BoxSignInConfig {
     }
 }
 
-fn provider_for(agent: Agent, profile: &str, real: &Path) -> Arc<dyn SignInProvider> {
+fn provider_for(agent: &str, profile: &str, real: &Path) -> Arc<dyn SignInProvider> {
     Arc::new(
         FileSignInProvider::new(
             agent,
@@ -73,9 +81,16 @@ fn setup() -> (tempfile::TempDir, PathBuf, SharingSignInHome) {
     (tmp, real, home)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LaunchCall {
+    agent: String,
+    friend_folder: PathBuf,
+    settings_home: PathBuf,
+    limits: BoxLimits,
+}
+
 struct RecordingLauncher {
-    capability: BoxCapability,
-    launched: Mutex<Vec<BoxLaunch>>,
+    launched: Mutex<Vec<LaunchCall>>,
     next: AtomicU64,
     write_on_launch: AtomicBool,
     marker: String,
@@ -83,9 +98,8 @@ struct RecordingLauncher {
 }
 
 impl RecordingLauncher {
-    fn new(capability: BoxCapability) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
-            capability,
             launched: Mutex::new(Vec::new()),
             next: AtomicU64::new(0),
             write_on_launch: AtomicBool::new(false),
@@ -99,44 +113,35 @@ impl RecordingLauncher {
         self.write_on_launch.store(true, Ordering::SeqCst);
     }
 
-    fn launched(&self) -> Vec<BoxLaunch> {
+    fn launched(&self) -> Vec<LaunchCall> {
         self.launched.lock().unwrap().clone()
     }
 }
 
+#[async_trait]
 impl BoxLauncher for RecordingLauncher {
-    fn capability(&self) -> BoxCapability {
-        self.capability
-    }
-
-    fn launch(&self, request: &BoxLaunch) -> Result<BoxSession, BoxError> {
-        self.launched.lock().unwrap().push(request.clone());
+    async fn launch(
+        &self,
+        agent: &str,
+        friend_folder: &Path,
+        settings_home: &Path,
+        limits: BoxLimits,
+    ) -> Result<BoxId, BoxError> {
+        self.launched.lock().unwrap().push(LaunchCall {
+            agent: agent.to_owned(),
+            friend_folder: friend_folder.to_path_buf(),
+            settings_home: settings_home.to_path_buf(),
+            limits,
+        });
         if self.write_on_launch.load(Ordering::SeqCst) {
             fs::write(
-                request.settings_home.join(&self.marker),
+                settings_home.join(&self.marker),
                 self.token.lock().unwrap().as_bytes(),
             )
-            .map_err(|e| BoxError::Io(e.to_string()))?;
+            .map_err(BoxError::Io)?;
         }
         let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(BoxSession {
-            id: BoxId(format!("fake-box-{n}")),
-            agent: request.agent,
-            friend_folder: request.friend_folder.clone(),
-            settings_home: request.settings_home.clone(),
-        })
-    }
-}
-
-struct AbsentLauncher;
-
-impl BoxLauncher for AbsentLauncher {
-    fn capability(&self) -> BoxCapability {
-        BoxCapability::Absent
-    }
-
-    fn launch(&self, _request: &BoxLaunch) -> Result<BoxSession, BoxError> {
-        Err(BoxError::NoRealBox)
+        Ok(BoxId::new(format!("fake-box-{n}")))
     }
 }
 
@@ -166,12 +171,9 @@ impl FakeUpstream {
 }
 
 impl SignInUpstream for FakeUpstream {
-    fn start_sign_in(
-        &self,
-        _ctx: &UpstreamContext<'_>,
-    ) -> Result<batonly_box_signin::SignInStart, SignInError> {
+    fn start_sign_in(&self, _ctx: &UpstreamContext<'_>) -> Result<SignInStart, SignInError> {
         self.start_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(batonly_box_signin::SignInStart {
+        Ok(SignInStart {
             url: "https://example.test/sign-in".into(),
         })
     }
@@ -231,11 +233,8 @@ impl BlockingUpstream {
 }
 
 impl SignInUpstream for BlockingUpstream {
-    fn start_sign_in(
-        &self,
-        _ctx: &UpstreamContext<'_>,
-    ) -> Result<batonly_box_signin::SignInStart, SignInError> {
-        Ok(batonly_box_signin::SignInStart {
+    fn start_sign_in(&self, _ctx: &UpstreamContext<'_>) -> Result<SignInStart, SignInError> {
+        Ok(SignInStart {
             url: "https://example.test/sign-in".into(),
         })
     }
@@ -259,9 +258,8 @@ fn scan_tree_contains(root: &Path, needle: &str) -> bool {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(_) => continue,
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
         };
         if meta.file_type().is_symlink() {
             continue;
@@ -270,10 +268,10 @@ fn scan_tree_contains(root: &Path, needle: &str) -> bool {
             if scan_tree_contains(&path, needle) {
                 return true;
             }
-        } else if let Ok(bytes) = fs::read(&path) {
-            if String::from_utf8_lossy(&bytes).contains(needle) {
-                return true;
-            }
+        } else if let Ok(bytes) = fs::read(&path)
+            && String::from_utf8_lossy(&bytes).contains(needle)
+        {
+            return true;
         }
     }
     false
@@ -282,10 +280,10 @@ fn scan_tree_contains(root: &Path, needle: &str) -> bool {
 #[test]
 fn folders_are_separate_from_real_settings_and_each_other() {
     let (tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
+    let provider = provider_for("claude-code", "claude-code", &real);
     let friend_a = home.folder(provider.as_ref(), "friend-a").unwrap();
     let friend_b = home.folder(provider.as_ref(), "friend-b").unwrap();
-    let codex = provider_for(Agent::Codex, "codex", &real);
+    let codex = provider_for("codex", "codex", &real);
     let friend_a_codex = home.folder(codex.as_ref(), "friend-a").unwrap();
 
     let paths: HashSet<PathBuf> = [
@@ -330,7 +328,7 @@ fn folders_are_separate_from_real_settings_and_each_other() {
     // A real settings path inside the sharing root is also refused.
     let inside_real = home.root().join("real-inside");
     fs::create_dir_all(&inside_real).unwrap();
-    let inside_provider = provider_for(Agent::ClaudeCode, "claude-code", &inside_real);
+    let inside_provider = provider_for("claude-code", "claude-code", &inside_real);
     assert!(matches!(
         home.folder(inside_provider.as_ref(), "friend-a"),
         Err(SignInError::Invalid(_))
@@ -374,8 +372,8 @@ fn folders_are_separate_from_real_settings_and_each_other() {
 #[test]
 fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
-    let launcher = RecordingLauncher::new(BoxCapability::TestFake);
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let launcher = RecordingLauncher::new();
     let clock = FakeClock::new(2_000_000);
     let cfg = config();
     let manager = BoxSignIn::open(
@@ -388,28 +386,25 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     )
     .unwrap();
 
-    let start = X0SignIn::start(&manager).unwrap();
-    assert_eq!(start.url, "https://example.test/sign-in");
+    let start_state = block_on(X0SignIn::start(&manager)).unwrap();
+    assert_eq!(start_state, SignInState::NeedsAttention);
     let report = manager.report().unwrap();
+    let url = match &report.status {
+        SignInStatus::WaitingForUser { url } => url.clone(),
+        other => panic!("unexpected status: {other:?}"),
+    };
+    assert_eq!(url, "https://example.test/sign-in");
     assert_eq!(
-        report.status,
-        SignInStatus::WaitingForUser {
-            url: start.url.clone()
-        }
-    );
-    assert_eq!(
-        X0SignIn::state(&manager).unwrap(),
-        SignInState::WaitingForUser {
-            url: start.url.clone()
-        }
+        block_on(X0SignIn::state(&manager)).unwrap(),
+        SignInState::NeedsAttention
     );
     assert!(!manager.folder().home().join(".auth.json").exists());
 
-    let launched = launcher.launched();
-    assert_eq!(launched.len(), 1);
-    assert_eq!(launched[0].agent, Agent::ClaudeCode);
-    assert_eq!(launched[0].settings_home, manager.folder().home());
-    assert_eq!(launched[0].friend_folder, manager.folder().work());
+    let calls = launcher.launched();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].agent, "claude-code");
+    assert_eq!(calls[0].settings_home, manager.folder().home());
+    assert_eq!(calls[0].friend_folder, manager.folder().work());
 
     let token = "FAKE-TOKEN-one-time-7f3a9c";
     let marker = manager.folder().home().join(".auth.json");
@@ -426,16 +421,13 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
         other => panic!("unexpected status: {other:?}"),
     }
     assert_eq!(
-        X0SignIn::state(&manager).unwrap(),
-        SignInState::SignedIn {
-            account: Some("owner@example.test".into())
-        }
+        block_on(X0SignIn::state(&manager)).unwrap(),
+        SignInState::SignedIn
     );
 
     let report_json = serde_json::to_string(&report).unwrap();
     assert!(!report_json.contains(token));
     assert!(!format!("{report:?}").contains(token));
-    assert!(!format!("{start:?}").contains(token));
     for entry in fs::read_dir(manager.folder().control()).unwrap() {
         let entry = entry.unwrap();
         let bytes = fs::read(entry.path()).unwrap_or_default();
@@ -459,11 +451,11 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     }
 
     // With no real box the guard refuses to start the sign-in box.
-    let absent = BoxedUpstream::new(Arc::new(AbsentLauncher), limits());
+    let absent = BoxedUpstream::new(Arc::new(NoRealBoxLauncher), limits());
     let refused =
         BoxSignIn::open(&home, provider, "friend-b", Arc::new(absent), clock, cfg).unwrap();
     assert!(matches!(refused.start_sign_in(), Err(SignInError::Box(_))));
-    assert!(launcher.launched().len() == 1);
+    assert_eq!(launcher.launched().len(), 1);
     assert_eq!(
         fs::read(real.join(".auth.json")).unwrap(),
         b"real-owner-signin"
@@ -471,9 +463,10 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn expired_refresh_runs_one_writer_and_cleans_the_lease() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
+    let provider = provider_for("claude-code", "claude-code", &real);
     let clock = FakeClock::new(1_000_000);
     let report = RefreshReport {
         account: Some("owner@example.test".into()),
@@ -591,7 +584,7 @@ fn expired_refresh_runs_one_writer_and_cleans_the_lease() {
 #[test]
 fn refresh_failure_releases_the_lock_and_can_retry() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
+    let provider = provider_for("claude-code", "claude-code", &real);
     let upstream = FakeUpstream::new();
     upstream.fail_first.store(true, Ordering::SeqCst);
     let clock = FakeClock::new(1_000_000);
@@ -651,7 +644,7 @@ fn refresh_failure_releases_the_lock_and_can_retry() {
 #[test]
 fn sign_out_and_teardown_clean_only_their_own_folder() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
+    let provider = provider_for("claude-code", "claude-code", &real);
     let clock = FakeClock::new(3_000_000);
     let manager_a = BoxSignIn::open(
         &home,
@@ -727,8 +720,8 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
 #[test]
 fn boxed_refresh_launches_box_and_updates_expiry_without_token() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
-    let launcher = RecordingLauncher::new(BoxCapability::TestFake);
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let launcher = RecordingLauncher::new();
     let clock = FakeClock::new(2_000_000);
     let cfg = config();
     let manager = BoxSignIn::open(
@@ -759,11 +752,11 @@ fn boxed_refresh_launches_box_and_updates_expiry_without_token() {
             expires_at_ms: 2_000_000 + cfg.default_expiry_ms
         }
     );
-    let launched = launcher.launched();
-    assert_eq!(launched.len(), 2);
-    assert_eq!(launched[1].settings_home, manager.folder().home());
-    assert_eq!(launched[1].friend_folder, manager.folder().work());
-    assert_eq!(launched[1].agent, Agent::ClaudeCode);
+    let calls = launcher.launched();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].settings_home, manager.folder().home());
+    assert_eq!(calls[1].friend_folder, manager.folder().work());
+    assert_eq!(calls[1].agent, "claude-code");
     assert_eq!(fs::read_to_string(&marker).unwrap(), refreshed_token);
     let after = manager.report().unwrap();
     assert_eq!(
@@ -784,11 +777,46 @@ fn boxed_refresh_launches_box_and_updates_expiry_without_token() {
     );
 }
 
+#[test]
+fn starting_sign_in_again_clears_the_old_home() {
+    let (_tmp, real, home) = setup();
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let manager = BoxSignIn::open(
+        &home,
+        provider,
+        "friend-a",
+        FakeUpstream::new(),
+        FakeClock::new(5_000_000),
+        config(),
+    )
+    .unwrap();
+    let marker = manager.folder().home().join(".auth.json");
+    let old_token = "FAKE-TOKEN-old-signin-cleared";
+    fs::write(&marker, old_token).unwrap();
+    assert!(matches!(
+        manager.report().unwrap().status,
+        SignInStatus::SignedIn { .. }
+    ));
+    manager.start_sign_in().unwrap();
+    assert!(!marker.exists());
+    assert!(
+        fs::read_dir(manager.folder().home())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(matches!(
+        manager.report().unwrap().status,
+        SignInStatus::WaitingForUser { .. }
+    ));
+    assert!(!scan_tree_contains(manager.folder().container(), old_token));
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_marker_is_refused_and_sign_out_does_not_follow_it() {
     let (_tmp, real, home) = setup();
-    let provider = provider_for(Agent::ClaudeCode, "claude-code", &real);
+    let provider = provider_for("claude-code", "claude-code", &real);
     let manager = BoxSignIn::open(
         &home,
         provider,

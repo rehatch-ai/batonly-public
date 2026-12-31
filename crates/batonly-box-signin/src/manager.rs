@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+use batonly_sandbox::boxed::{BoxError, SignIn as X0SignIn, SignInState};
 use serde::{Deserialize, Serialize};
 
 use crate::folder::{SharingFolder, SharingSignInHome};
@@ -10,8 +12,7 @@ use crate::lock::{self, LockPurpose};
 use crate::meta::{self, StoredState};
 use crate::provider::{ProviderState, SignInProvider};
 use crate::upstream::{SignInUpstream, UpstreamContext};
-use crate::x0_stub::{self, Agent, SignIn, SignInStart, SignInState};
-use crate::{SignInError, fs_util};
+use crate::{SignInError, SignInStart, fs_util};
 
 /// A clock for expiry and lease timestamps.
 pub trait Clock: Send + Sync {
@@ -82,8 +83,8 @@ pub enum SignInStatus {
 /// Safe state information for one sharing sign-in folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInReport {
-    /// The agent.
-    pub agent: Agent,
+    /// The agent name.
+    pub agent: String,
     /// Provider profile id.
     pub profile: String,
     /// Friend id.
@@ -144,6 +145,7 @@ impl BoxSignIn {
         }
         let folder = home.folder(provider.as_ref(), friend_id)?;
         folder.ensure_dirs()?;
+        meta::cleanup_temp_files(folder.control())?;
         Ok(Self {
             folder,
             provider,
@@ -167,10 +169,10 @@ impl BoxSignIn {
         let meta = meta::read_state(self.folder.control())?;
         let now = self.clock.now_ms();
         let status = self.status_from(&meta, now)?;
-        let refresh_in_progress = meta::read_lease(self.folder.control())
+        let refresh_in_progress = meta::read_lease(self.folder.control())?
             .is_some_and(|lease| lease.purpose == "refresh" && lease.expires_at_ms > now);
         Ok(SignInReport {
-            agent: self.folder.agent(),
+            agent: self.folder.agent().to_owned(),
             profile: self.folder.profile().to_owned(),
             friend_id: self.folder.friend_id().to_owned(),
             status,
@@ -215,7 +217,8 @@ impl BoxSignIn {
     }
 
     /// Starts one-time sign-in inside the box flow and records the waiting
-    /// URL. Does not create or read a sign-in value.
+    /// URL. Clears the sharing home and work folder first so no old sign-in
+    /// value stays behind. Does not create or read a sign-in value.
     ///
     /// # Errors
     /// Returns [`SignInError::Busy`] when another writer holds the lock, or
@@ -234,6 +237,10 @@ impl BoxSignIn {
         else {
             return Err(SignInError::Busy);
         };
+        fs_util::remove_tree(self.folder.home())?;
+        fs_util::remove_tree(self.folder.work())?;
+        self.folder.ensure_dirs()?;
+        meta::write_state(self.folder.control(), &StoredState::default())?;
         self.provider.prepare(self.folder.home())?;
         let ctx = UpstreamContext {
             provider: self.provider.as_ref(),
@@ -243,11 +250,7 @@ impl BoxSignIn {
         };
         let start = self.upstream.start_sign_in(&ctx)?;
         let mut meta = meta::read_state(self.folder.control())?;
-        meta.signed_in = false;
-        meta.account = None;
-        meta.expires_at_ms = None;
         meta.waiting_url = Some(start.url.clone());
-        meta.last_refresh_failed = false;
         meta::write_state(self.folder.control(), &meta)?;
         Ok(start)
     }
@@ -300,9 +303,9 @@ impl BoxSignIn {
         if !force && matches!(status, SignInStatus::SignedIn { .. }) {
             return Ok(RefreshOutcome::NotNeeded);
         }
-        let (current_account, _) = match &status {
+        let current_account = match &status {
             SignInStatus::SignedIn { account, .. } | SignInStatus::Expired { account, .. } => {
-                (account.clone(), true)
+                account.clone()
             }
             SignInStatus::SignedOut | SignInStatus::WaitingForUser { .. } => {
                 return Err(SignInError::NotSignedIn);
@@ -324,7 +327,7 @@ impl BoxSignIn {
                     .expires_at_ms
                     .unwrap_or_else(|| started.saturating_add(self.config.default_expiry_ms));
                 meta.signed_in = true;
-                meta.account = account.clone();
+                meta.account.clone_from(&account);
                 meta.expires_at_ms = Some(expires_at_ms);
                 meta.waiting_url = None;
                 meta.last_refresh_at_ms = Some(started);
@@ -354,7 +357,7 @@ impl BoxSignIn {
     pub fn force_expire(&self) -> Result<SignInReport, SignInError> {
         self.folder.ensure_dirs()?;
         let now = self.clock.now_ms();
-        let Some(_lock) = lock::acquire(
+        let Some(lock) = lock::acquire(
             &self.folder.lock_path(),
             self.folder.control(),
             LockPurpose::ForceExpire,
@@ -373,13 +376,15 @@ impl BoxSignIn {
             SignInStatus::SignedIn { account, .. } | SignInStatus::Expired { account, .. } => {
                 meta.version = 1;
                 meta.signed_in = true;
-                meta.account = account.or(meta.account.clone());
+                if let Some(account) = account {
+                    meta.account = Some(account);
+                }
                 meta.expires_at_ms = Some(now);
                 meta.waiting_url = None;
                 meta::write_state(self.folder.control(), &meta)?;
             }
         }
-        drop(_lock);
+        drop(lock);
         self.report()
     }
 
@@ -419,7 +424,7 @@ impl BoxSignIn {
     pub fn teardown(self) -> Result<(), SignInError> {
         self.folder.ensure_dirs()?;
         let now = self.clock.now_ms();
-        let Some(_lock) = lock::acquire(
+        let Some(lock) = lock::acquire(
             &self.folder.lock_path(),
             self.folder.control(),
             LockPurpose::SignOut,
@@ -434,30 +439,26 @@ impl BoxSignIn {
         fs_util::remove_tree(self.folder.work())?;
         fs_util::remove_file_if_exists(&self.folder.state_path())?;
         meta::cleanup_temp_files(self.folder.control())?;
-        drop(_lock);
+        drop(lock);
         fs_util::remove_tree(self.folder.container())?;
         Ok(())
     }
 }
 
-impl SignIn for BoxSignIn {
-    fn state(&self) -> Result<SignInState, x0_stub::SignInError> {
-        let report = self
-            .report()
-            .map_err(|e| x0_stub::SignInError::Failed(e.to_string()))?;
+#[async_trait]
+impl X0SignIn for BoxSignIn {
+    async fn state(&self) -> Result<SignInState, BoxError> {
+        let report = self.report().map_err(|e| BoxError::SignIn(e.to_string()))?;
         Ok(match report.status {
             SignInStatus::SignedOut | SignInStatus::Expired { .. } => SignInState::SignedOut,
-            SignInStatus::WaitingForUser { url } => SignInState::WaitingForUser { url },
-            SignInStatus::SignedIn { account, .. } => SignInState::SignedIn { account },
+            SignInStatus::WaitingForUser { .. } => SignInState::NeedsAttention,
+            SignInStatus::SignedIn { .. } => SignInState::SignedIn,
         })
     }
 
-    fn start(&self) -> Result<SignInStart, x0_stub::SignInError> {
-        self.start_sign_in().map_err(|e| match e {
-            SignInError::Box(_) | SignInError::Provider(_) => {
-                x0_stub::SignInError::Unavailable(e.to_string())
-            }
-            other => x0_stub::SignInError::Failed(other.to_string()),
-        })
+    async fn start(&self) -> Result<SignInState, BoxError> {
+        self.start_sign_in()
+            .map_err(|e| BoxError::SignIn(e.to_string()))?;
+        self.state().await
     }
 }

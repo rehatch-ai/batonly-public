@@ -90,10 +90,7 @@ pub(crate) fn acquire(
         acquired_at_ms: now_ms,
         expires_at_ms: now_ms.saturating_add(lease_ttl_ms),
     };
-    if let Err(e) = meta::write_lease(control, &lease) {
-        // Dropping the file releases the OS lock.
-        return Err(e);
-    }
+    meta::write_lease(control, &lease)?;
     Ok(Some(RefreshLock {
         file,
         control: control.to_path_buf(),

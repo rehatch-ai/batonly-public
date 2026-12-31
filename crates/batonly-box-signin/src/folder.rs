@@ -12,7 +12,6 @@ use std::path::{Component, Path, PathBuf};
 use crate::SignInError;
 use crate::fs_util;
 use crate::provider::SignInProvider;
-use crate::x0_stub::Agent;
 
 /// The root under which sharing-only sign-in folders live.
 #[derive(Clone, Debug)]
@@ -122,7 +121,7 @@ pub struct SharingFolder {
     work: PathBuf,
     profile: String,
     friend_id: String,
-    agent: Agent,
+    agent: String,
 }
 
 impl SharingFolder {
@@ -164,8 +163,8 @@ impl SharingFolder {
 
     /// The agent this folder belongs to.
     #[must_use]
-    pub fn agent(&self) -> Agent {
-        self.agent
+    pub fn agent(&self) -> &str {
+        &self.agent
     }
 
     pub(crate) fn state_path(&self) -> PathBuf {
