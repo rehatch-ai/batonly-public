@@ -606,6 +606,51 @@ async fn x5_rejections_and_bad_ids_do_not_use_a_daily_slot_or_bypass_it() {
 }
 
 #[tokio::test]
+async fn post_execution_record_error_keeps_the_daily_slot() {
+    let fx = fixture(policy_with_daily(1), vec![Script::Wait]);
+    let control = fx.control.clone();
+    let handle = tokio::spawn(async move {
+        control
+            .run(request("alice", "post-error", Duration::from_secs(5)))
+            .await
+    });
+    fx.runner.wait_started(1).await;
+    // Force the final record write (after the runner completed) to fail by
+    // making the record path a directory.
+    let records = fx.task_run.friend_dir("alice").unwrap().join("records");
+    let record_path = records.join("post-error.json");
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
+    fx.runner.release(0);
+
+    let err = handle.await.unwrap().unwrap_err();
+    assert!(
+        matches!(err, TaskControlError::Record(_) | TaskControlError::Io(_)),
+        "unexpected error: {err:?}"
+    );
+    assert!(matches!(err.code(), "record_error" | "io_error"));
+    assert_eq!(fx.control.daily_usage("alice").unwrap().used, 1);
+    let entry = fx
+        .control
+        .history_entry("alice", "post-error")
+        .unwrap()
+        .expect("the reserved slot stays in history");
+    assert_eq!(entry.state(), TaskState::Failed);
+    assert_eq!(
+        entry.record.error.as_deref(),
+        Some("task run failed after admission")
+    );
+
+    let err = fx
+        .control
+        .run(request("alice", "second", Duration::from_secs(1)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "daily_limit_reached");
+    assert_eq!(fx.runner.starts(), 1);
+}
+
+#[tokio::test]
 async fn corrupt_history_fails_closed_instead_of_resetting_the_day() {
     let fx = fixture(policy_with_daily(1), vec![Script::Exit(0), Script::Exit(0)]);
     fx.control

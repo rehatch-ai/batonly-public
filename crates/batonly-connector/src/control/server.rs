@@ -708,6 +708,22 @@ pub(crate) const QUEUE_OPS: &[(&str, &[(&str, Param)])] = {
         //   `start` (C45): on only if the card's file switch was never set.
         // - `identity.rotate`, `identity.rotation`, `identity.exclude`, `identity.discard`: B's own
         //   device key change.
+        // - `box.task.*`: Phase 3 box tasks (start/list history/usage/stop/kill), all through the
+        //   daemon's BoxTaskControl; `attachments` items are checked by the executor.
+        ("box.task.cancel", &[("friend_id", Text), ("task_id", Text)]),
+        ("box.task.history", &[("friend_id", Text)]),
+        ("box.task.kill", &[("friend_id", Text), ("task_id", Text)]),
+        (
+            "box.task.start",
+            &[
+                ("friend_id", Text),
+                ("task_id", Text),
+                ("timeout_ms", Count),
+                ("attachments", ListOrNull),
+            ],
+        ),
+        ("box.task.stop", &[("friend_id", Text), ("task_id", Text)]),
+        ("box.task.usage", &[("friend_id", Text)]),
         ("card.files_off", &[("agent", Text), ("skill", Text)]),
         (
             "card.files_on",
