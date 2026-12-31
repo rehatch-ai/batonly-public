@@ -350,6 +350,9 @@ pub enum TemplateRuntime<'a> {
     },
     /// Hermes: the connector writes the shared agent's home itself.
     Hermes,
+    /// Boxed Claude Code or Codex (the app's setup record names agent and
+    /// program).
+    Boxed,
 }
 
 /// An example `openclaw_bin` line inside one person's own user folder, for
@@ -443,6 +446,7 @@ pub fn config_template(runtime: &TemplateRuntime<'_>, agent: &str) -> String {
             "kind = \"hermes\"\n# {}   # {PROGRAM_EXAMPLE_NOTE}; default: hermes on PATH\n",
             crate::runtime::hermes::version::hermes_bin_example()
         ) + "# port = 19900\n[runtime.model]   # the model the shared agent calls (yours, in Mode 1)\nprovider = \"openrouter\"\nmodel = \"openai/gpt-4o-mini\"\napi_key_env = \"OPENROUTER_API_KEY\"\n# For a background service, keep the key in a file instead: api_key_file = \"/absolute/path\" (a plain file of yours, mode 600, holding only the key) in place of api_key_env\n",
+        TemplateRuntime::Boxed => "kind = \"boxed\"\n".to_owned(),
         TemplateRuntime::Fake => "kind = \"fake\"   # a stand-in that answers every task; for trying the flow\nreply = \"ok\"\n".to_owned(),
     };
     format!(
@@ -475,6 +479,8 @@ pub enum InitRuntime {
     Openclaw,
     /// Hermes.
     Hermes,
+    /// Boxed runtime (Claude Code or Codex).
+    Boxed,
 }
 
 /// What [`init_connector`] is asked to set up.
@@ -727,6 +733,7 @@ pub fn init_connector(
             gateway_url: req.gateway_url,
         },
         (None, InitRuntime::Hermes) => TemplateRuntime::Hermes,
+        (None, InitRuntime::Boxed) => TemplateRuntime::Boxed,
         (None, _) => TemplateRuntime::Fake,
     };
     let mut text = config_template(&template, req.agent);

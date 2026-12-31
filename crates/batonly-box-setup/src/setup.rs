@@ -103,6 +103,15 @@ pub trait AgentFinder: Send + Sync {
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
         Ok(self.find()?.into_iter().collect())
     }
+
+    /// The absolute installed program path selected for `kind`, when the
+    /// finder keeps it. Written into the completion record so the connector
+    /// runs the same program the owner set up; the default (test fakes) is
+    /// `None`.
+    fn program(&self, kind: AgentKind) -> Option<PathBuf> {
+        let _ = kind;
+        None
+    }
 }
 
 /// One skill row as the setup screen shows it (the same shape as X8's
@@ -380,6 +389,10 @@ struct SetupRecord {
     completed: bool,
     agent: AgentKind,
     agent_version: Option<String>,
+    /// The absolute program path selected at completion; owner-only record,
+    /// never logged or returned to the page. Older records may lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
     words_version: u32,
     words: String,
     tick: String,
@@ -664,11 +677,18 @@ impl SetupOnce {
                 return Err(SetupError::SignInRequired);
             }
         }
+        let program = self
+            .finder
+            .program(agent.kind)
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control));
         let record = SetupRecord {
             version: SETUP_RECORD_VERSION,
             completed: true,
             agent: agent.kind,
             agent_version: agent.version,
+            program,
             words_version: SHARING_STEP_WORDS_VERSION,
             words: SHARING_STEP_WORDS.to_owned(),
             tick: SHARING_STEP_TICK.to_owned(),

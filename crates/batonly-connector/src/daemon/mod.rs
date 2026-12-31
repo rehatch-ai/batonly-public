@@ -9443,6 +9443,9 @@ pub fn check_fake_runtime_allowed(
 fn copies_blocker(kind: &RuntimeConfig) -> Option<&'static str> {
     match kind {
         RuntimeConfig::Openclaw { .. } | RuntimeConfig::Hermes { .. } => None,
+        RuntimeConfig::Boxed {} => {
+            Some("the boxed runtime serves one shared agent, not copies")
+        }
         RuntimeConfig::Fake { .. } => {
             Some("the fake runtime serves no copies from `connector run`")
         }
@@ -9469,6 +9472,7 @@ pub fn check_copies_served(cfg: &ConnectorConfig) -> Result<(), String> {
         RuntimeConfig::Fake { .. } => "fake",
         RuntimeConfig::Openclaw { .. } => "openclaw",
         RuntimeConfig::Hermes { .. } => "hermes",
+        RuntimeConfig::Boxed {} => "box",
     };
     if let Some(why) = copies_blocker(&cfg.runtime) {
         return Err(format!(

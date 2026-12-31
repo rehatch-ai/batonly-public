@@ -18,6 +18,7 @@ use crate::{
 #[derive(Debug)]
 pub struct FakeFinder {
     reply: Mutex<Result<Option<FoundAgent>, FindError>>,
+    program: Mutex<Option<(AgentKind, PathBuf)>>,
     calls: AtomicUsize,
 }
 
@@ -27,6 +28,7 @@ impl FakeFinder {
     pub fn new(agent: Option<FoundAgent>) -> Self {
         Self {
             reply: Mutex::new(Ok(agent)),
+            program: Mutex::new(None),
             calls: AtomicUsize::new(0),
         }
     }
@@ -36,6 +38,7 @@ impl FakeFinder {
     pub fn failing() -> Self {
         Self {
             reply: Mutex::new(Err(FindError::Unavailable("fake finder failed".into()))),
+            program: Mutex::new(None),
             calls: AtomicUsize::new(0),
         }
     }
@@ -44,6 +47,16 @@ impl FakeFinder {
     #[must_use]
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Sets the selected program path returned by [`AgentFinder::program`].
+    #[must_use]
+    pub fn with_program(self, kind: AgentKind, program: impl Into<PathBuf>) -> Self {
+        *self
+            .program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((kind, program.into()));
+        self
     }
 
     /// Changes the next replies.
@@ -62,6 +75,15 @@ impl AgentFinder for FakeFinder {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    fn program(&self, kind: AgentKind) -> Option<PathBuf> {
+        self.program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| p.clone())
     }
 }
 
