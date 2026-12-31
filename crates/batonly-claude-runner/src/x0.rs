@@ -1,8 +1,11 @@
 //! Slice-local stand-ins for the X0 interfaces.
 //!
-//! X0 (the shared box interfaces and fakes) is not merged yet. This module
-//! mirrors the five interfaces named in the phase 3 box plan so the Claude
-//! Code runner can be built and tested now:
+//! The shared box interfaces now live in `batonly_sandbox::boxed`, but they
+//! do not yet cover what a command-running runner needs: wrapping a program
+//! path, argv and environment in a box; a gate lease whose last release
+//! closes the loopback gate; sign-in context paths; or a stop control. This
+//! module keeps the runner's narrower adapter types, matching the five
+//! interfaces named in the phase 3 box plan:
 //!
 //! - [`BoxLauncher`]: agent, friend folder, settings home, sharing sign-in
 //!   folder and limits in; a command wrapped for the box out.
@@ -13,10 +16,12 @@
 //!   runner's own request/result shapes, matching "text and files in; answer,
 //!   files and record out").
 //!
-//! When X0 lands, swap these names for the shared crate. The runner only uses
-//! the traits below; the fakes in [`crate::fake`] exist in test builds only.
-//! A real build has [`MissingBoxLauncher`], which always refuses to start:
-//! there is no fallback that runs an agent outside a box.
+//! When the shared interfaces gain command wrapping, context paths and a
+//! gate lease, swap these names for adapters over `batonly_sandbox::boxed`.
+//! The runner only uses the traits below; the fakes in [`crate::fake`] exist
+//! only for tests or with the explicit `test-util` feature enabled. A real
+//! build has [`MissingBoxLauncher`], which always refuses to start: there is
+//! no fallback that runs an agent outside a box.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
