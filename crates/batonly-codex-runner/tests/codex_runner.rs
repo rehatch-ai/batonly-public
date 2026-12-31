@@ -315,10 +315,8 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
         fixture.log_text("stdin.txt"),
         "read the attached note and answer"
     );
-    assert_eq!(
-        fixture.log_text("cwd.txt"),
-        fixture.friend.to_string_lossy()
-    );
+    let expected_cwd = fs::canonicalize(&fixture.friend).expect("canonical friend folder");
+    assert_eq!(fixture.log_text("cwd.txt"), expected_cwd.to_string_lossy());
     assert_eq!(fixture.log_text("auth_seen.txt"), "yes");
     assert!(fixture.auth_file_is_linked());
 
@@ -831,6 +829,35 @@ async fn result_collection_skips_symlinks_and_respects_limits() {
     let error = run(&runner, task).await.expect_err("large input");
     assert!(matches!(error, RunnerError::InputTooLarge { .. }));
     assert!(!large_input.log.join("ran.txt").exists());
+}
+
+#[tokio::test]
+async fn total_input_limit_refuses_before_gate_or_spawn() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf ran > \"$LOG/ran.txt\"\nprintf ok > \"$OUT\"\n");
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let runner = runner.with_limits(BoxLimits {
+        max_total_input_bytes: 3,
+        ..BoxLimits::default()
+    });
+    let task = fixture.task(
+        "total",
+        vec![
+            TaskFile {
+                name: "a.bin".to_owned(),
+                bytes: b"12".to_vec(),
+            },
+            TaskFile {
+                name: "b.bin".to_owned(),
+                bytes: b"34".to_vec(),
+            },
+        ],
+    );
+    let error = run(&runner, task).await.expect_err("total input limit");
+    assert!(matches!(error, RunnerError::InvalidInput(_)), "{error:?}");
+    assert!(error.to_string().contains("total limit"), "{error}");
+    assert!(!fixture.log.join("ran.txt").exists());
+    assert_eq!((gate.opens(), gate.closes()), (0, 0));
 }
 
 #[tokio::test]
