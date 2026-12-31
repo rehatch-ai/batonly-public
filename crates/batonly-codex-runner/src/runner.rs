@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +34,12 @@ use crate::x0::{
 };
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
+
+enum Wait {
+    Exited(io::Result<ExitStatus>),
+    TimedOut,
+    Cancelled,
+}
 
 const CODEX_CONFIG: &str = "# Per-friend Codex settings for Batonly. The outer box is the\n\
 # boundary; Codex's own sandbox and approval prompts are off inside it.\n\
@@ -512,11 +519,6 @@ impl CodexRunner {
         let stop_rx = control.subscribe();
         let deadline = tokio::time::sleep(self.limits.wall_clock);
         tokio::pin!(deadline);
-        enum Wait {
-            Exited(io::Result<ExitStatus>),
-            TimedOut,
-            Cancelled,
-        }
         let outcome = tokio::select! {
             status = child.wait() => Wait::Exited(status),
             () = &mut deadline => Wait::TimedOut,
@@ -524,7 +526,13 @@ impl CodexRunner {
         };
 
         let (status, timed_out, stopped) = match outcome {
-            Wait::Exited(Ok(status)) => (Some(status), false, false),
+            Wait::Exited(Ok(status)) => {
+                // The leader is reaped, but a command it left in its process
+                // group must not outlive the task. If the group is already
+                // empty this is a harmless ESRCH.
+                stop_group(pid);
+                (Some(status), false, false)
+            }
             Wait::Exited(Err(e)) => {
                 stop_group(pid);
                 drain_tasks(&mut out_task, &mut err_task).await;
@@ -741,7 +749,7 @@ fn validate_input_name(name: &str) -> Result<(), RunnerError> {
         || name == "."
         || name == ".."
         || name.contains(['/', '\\', '\0'])
-        || name.chars().any(|c| c.is_control())
+        || name.chars().any(char::is_control)
     {
         return Err(RunnerError::InvalidInput(format!(
             "unsafe file name: {name:?}"
@@ -777,7 +785,6 @@ fn stage_inputs(
             .truncate(true)
             .open(&target)
             .map_err(|e| RunnerError::io(format!("writing input file {}", file.name), e))?;
-        use std::io::Write as _;
         output
             .write_all(&file.bytes)
             .map_err(|e| RunnerError::io(format!("writing input file {}", file.name), e))?;
@@ -1274,7 +1281,12 @@ fn relative_name(path: &Path) -> Result<String, RunnerError> {
 }
 
 fn extract_answer(last_message: &Path, stdout: &str) -> Result<String, RunnerError> {
-    if let Ok(bytes) = fs::read(last_message) {
+    // Never follow a symbolic link planted at the last-message path: the
+    // path lives where the boxed agent can write, and the runner reads it
+    // outside the box.
+    if fs::symlink_metadata(last_message).is_ok_and(|meta| meta.is_file())
+        && let Ok(bytes) = fs::read(last_message)
+    {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let trimmed = text.trim_end_matches(['\r', '\n']);
         if !trimmed.trim().is_empty() {
@@ -1286,10 +1298,10 @@ fn extract_answer(last_message: &Path, stdout: &str) -> Result<String, RunnerErr
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some(text) = answer_text(&value) {
-            if !text.trim().is_empty() {
-                answer = Some(text);
-            }
+        if let Some(text) = answer_text(&value)
+            && !text.trim().is_empty()
+        {
+            answer = Some(text);
         }
     }
     answer.ok_or(RunnerError::MissingAnswer)

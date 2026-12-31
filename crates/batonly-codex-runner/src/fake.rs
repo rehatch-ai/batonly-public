@@ -153,7 +153,7 @@ impl FakeGate {
     pub fn failing_close(reason: &str) -> Self {
         Self {
             fail_close: Some(reason.to_owned()),
-            ..Self::new(0)
+            ..Self::new(18443)
         }
     }
 
@@ -169,13 +169,13 @@ impl FakeGate {
     /// Number of successful opens.
     #[must_use]
     pub fn opens(&self) -> usize {
-        self.state.lock().map(|s| s.opens).unwrap_or(0)
+        self.state.lock().map_or(0, |s| s.opens)
     }
 
     /// Number of closes.
     #[must_use]
     pub fn closes(&self) -> usize {
-        self.state.lock().map(|s| s.closes).unwrap_or(0)
+        self.state.lock().map_or(0, |s| s.closes)
     }
 }
 
@@ -251,7 +251,7 @@ impl FakeSignIn {
     /// Number of `start` calls.
     #[must_use]
     pub fn starts(&self) -> usize {
-        self.starts.lock().map(|n| *n).unwrap_or(0)
+        self.starts.lock().map_or(0, |n| *n)
     }
 }
 
@@ -306,7 +306,7 @@ impl FakeSkills {
     /// Number of calls to `switched_on_folder`.
     #[must_use]
     pub fn folder_calls(&self) -> usize {
-        self.calls.lock().map(|n| *n).unwrap_or(0)
+        self.calls.lock().map_or(0, |n| *n)
     }
 }
 

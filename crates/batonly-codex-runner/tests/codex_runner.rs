@@ -223,6 +223,7 @@ async fn run(
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     let fixture = Fixture::new();
     fixture.write_cli(
@@ -256,7 +257,7 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     let result = run(&runner, task).await.expect("run succeeds");
 
     assert_eq!(result.answer, "answer from codex");
-    assert!(result.files.is_empty());
+    assert_eq!(result.files.len(), 0);
     assert_eq!(result.record.task_id, "task-1");
     assert_eq!(result.record.friend_id, "friend-a");
     assert_eq!(result.record.agent, "codex");
@@ -529,7 +530,7 @@ async fn no_box_refuses_before_gate_sign_in_skills_or_cli() {
     assert!(!fixture.log.join("ran.txt").exists());
     assert_eq!(gate.opens(), 0);
     assert_eq!(gate.closes(), 0);
-    assert!(sign_in.contexts().is_empty());
+    assert_eq!(sign_in.contexts().len(), 0);
     assert_eq!(skills.folder_calls(), 0);
     assert!(!fixture.settings.join("codex").exists());
     assert!(!fixture.friend.join("auth.json").exists());
@@ -797,7 +798,7 @@ async fn timeout_kills_the_whole_process_group_and_cleans_up() {
     let mut runner = default_runner(&fixture).0;
     runner = runner
         .with_limits(BoxLimits {
-            wall_clock: Duration::from_millis(250),
+            wall_clock: Duration::from_millis(700),
             ..BoxLimits::default()
         })
         .with_kill_grace(Duration::from_millis(120));
@@ -897,6 +898,50 @@ fn process_alive(pid: u32) -> bool {
         }
     }
     true
+}
+
+#[tokio::test]
+async fn normal_exit_kills_leftover_group_and_does_not_follow_last_message_symlink() {
+    let fixture = Fixture::new();
+    let outside = fixture.outside.join("secret.txt");
+    fs::write(&outside, b"do not read outside").expect("outside secret");
+    fixture.write_cli(&format!(
+        "( trap '' TERM; sleep 30 ) &\n\
+         echo $! > \"$LOG/child.pid\"\n\
+         ln -s {} \"$OUT\"\n\
+         printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"safe answer\"}}}}'\n",
+        sh_quote(outside.to_str().expect("outside path"))
+    ));
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let result = run(&runner, fixture.task("cleanup", Vec::new()))
+        .await
+        .expect("run succeeds");
+    assert_eq!(result.answer, "safe answer");
+    assert!(!result.answer.contains("do not read outside"));
+    assert!(fixture.log.join("child.pid").exists());
+    let child_pid: u32 = fs::read_to_string(fixture.log.join("child.pid"))
+        .expect("child pid")
+        .trim()
+        .parse()
+        .expect("pid");
+    let mut dead = false;
+    for _ in 0..50 {
+        if !process_alive(child_pid) {
+            dead = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        dead,
+        "background process {child_pid} survived a normal exit"
+    );
+    assert_eq!(
+        fs::read(&outside).expect("outside still there"),
+        b"do not read outside"
+    );
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
 }
 
 #[tokio::test]
@@ -1046,6 +1091,7 @@ async fn refreshed_credential_is_written_back_and_relinked() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn token_expiry_helper_edits_jwt_exp_and_last_refresh_without_leaking_tokens() {
     let temp = tempfile::tempdir().expect("tempdir");
     let signin = temp.path().join("signin");

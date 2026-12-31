@@ -18,11 +18,12 @@ use crate::fsutil::atomic_write_0600;
 pub const STALE_LAST_REFRESH: &str = "2000-01-01T00:00:00Z";
 
 /// Which stored expiry field(s) to move into the past.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExpiryStrategy {
     /// Tamper the JWT `exp` when the token is a JWT, and `last_refresh` as
     /// well; when there is no JWT, tamper `last_refresh` only.
+    #[default]
     Auto,
     /// Tamper `last_refresh` only.
     LastRefresh,
@@ -30,12 +31,6 @@ pub enum ExpiryStrategy {
     JwtExp,
     /// Tamper both `last_refresh` and the JWT `exp`.
     Both,
-}
-
-impl Default for ExpiryStrategy {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// What [`expire_codex_token_at`] changed, with no token values.
