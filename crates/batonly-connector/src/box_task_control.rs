@@ -853,6 +853,76 @@ impl BoxTaskControl {
         Ok(entries)
     }
 
+    /// Read one stored result file of a finished task, by its safe relative
+    /// path from the task record's `result_files`.
+    ///
+    /// # Errors
+    ///
+    /// An id or path is unsafe, the file is missing or not a regular file,
+    /// or reading it fails.
+    pub fn read_result_file(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+        relative: &str,
+    ) -> Result<Vec<u8>, TaskControlError> {
+        validate_ids(friend_id, task_id)?;
+        if relative.is_empty()
+            || relative.len() > 512
+            || relative.starts_with('/')
+            || relative.contains('\\')
+            || relative.contains('\0')
+        {
+            return Err(TaskControlError::UnsafePath("unsafe result path".to_owned()));
+        }
+        let mut rel = PathBuf::new();
+        for component in std::path::Path::new(relative).components() {
+            match component {
+                std::path::Component::Normal(part)
+                    if !part.is_empty() && part != "." && part != ".." =>
+                {
+                    rel.push(part);
+                }
+                _ => {
+                    return Err(TaskControlError::UnsafePath(
+                        "unsafe result path".to_owned(),
+                    ));
+                }
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            return Err(TaskControlError::UnsafePath("empty result path".to_owned()));
+        }
+        let base = self
+            .inner
+            .state_dir
+            .join("run")
+            .join("friends")
+            .join(friend_id)
+            .join("results")
+            .join(task_id);
+        let path = base.join(&rel);
+        let base_c = std::fs::canonicalize(&base)?;
+        let file_c = std::fs::canonicalize(&path)?;
+        if !file_c.starts_with(&base_c) {
+            return Err(TaskControlError::UnsafePath(
+                "result path leaves the task results folder".to_owned(),
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(TaskControlError::UnsafePath(
+                "result path is not a regular file".to_owned(),
+            ));
+        }
+        if meta.len() > 32 * 1024 * 1024 {
+            return Err(TaskControlError::LimitExceeded(
+                "result file is too large".to_owned(),
+            ));
+        }
+        Ok(std::fs::read(path)?)
+    }
+
     fn refresh_entry(&self, mut entry: TaskHistoryEntry) -> TaskHistoryEntry {
         if entry.record.state.is_terminal() {
             return entry;

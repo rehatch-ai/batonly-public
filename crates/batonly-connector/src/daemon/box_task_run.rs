@@ -117,6 +117,11 @@ pub struct Attachment {
 pub struct TaskRequest {
     pub friend_id: String,
     pub task_id: String,
+    /// The friend's message text for the agent.
+    pub text: String,
+    /// Optional agent id (`claude-code` or `codex`); the live runner picks
+    /// the box setup's agent when absent.
+    pub agent: Option<String>,
     pub attachments: Vec<Attachment>,
     pub timeout: Duration,
 }
@@ -127,6 +132,8 @@ pub struct TaskRequest {
 pub struct RunRequest {
     pub friend_id: String,
     pub task_id: String,
+    pub text: String,
+    pub agent: Option<String>,
     pub workspace: PathBuf,
     pub input_dir: PathBuf,
     pub output_dir: PathBuf,
@@ -315,6 +322,8 @@ impl BoxTaskRun {
         let TaskRequest {
             friend_id,
             task_id,
+            text,
+            agent,
             attachments: raw_attachments,
             timeout,
         } = request;
@@ -472,6 +481,8 @@ impl BoxTaskRun {
         let run_request = RunRequest {
             friend_id: friend_id.clone(),
             task_id: task_id.clone(),
+            text,
+            agent,
             workspace: workspace.clone(),
             input_dir,
             output_dir: output_dir.clone(),
@@ -1322,6 +1333,8 @@ mod tests {
         TaskRequest {
             friend_id: friend_id.to_string(),
             task_id: task_id.to_string(),
+            text: String::new(),
+            agent: None,
             attachments,
             timeout,
         }

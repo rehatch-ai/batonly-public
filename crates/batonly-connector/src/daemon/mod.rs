@@ -9879,7 +9879,15 @@ async fn run_from_config_in(
     o.friends_check = friends_check;
     o.clock = clock;
     if !matches!(cfg.runtime, RuntimeConfig::Fake { .. }) {
-        o.box_task_probe_gate = Some(crate::box_live::daemon_probe_gate(data_dir));
+        match crate::box_live::daemon_box_live(data_dir) {
+            Ok(live) => {
+                o.box_task_runner = Some(live.runner);
+                o.box_task_probe_gate = Some(live.probe_gate);
+            }
+            Err(error) => batonly_core::elog!(
+                "batonly-connector: live box tasks are unavailable: {error}"
+            ),
+        }
     }
     batonly_core::elog!(
         "batonly-connector: {} paired device(s); Ctrl-C stops",

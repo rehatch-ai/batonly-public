@@ -28,6 +28,7 @@
 //!   turns work and tasks sent then complete empty ([`Readiness`]).
 
 pub mod acp;
+pub mod boxed;
 // Only in debug builds, tests and the `test-util` feature: a release binary
 // has no stand-in runtime to ask for (#359).
 #[cfg(any(test, debug_assertions, feature = "test-util"))]
