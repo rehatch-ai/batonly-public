@@ -527,6 +527,77 @@ impl DaemonTaskRunner for ProbeGatedTaskRunner {
     }
 }
 
+/// A probe gate that refuses every task and update (fail closed).
+struct DenyProbeGate {
+    reason: String,
+}
+
+#[async_trait]
+impl BoxTaskProbeGate for DenyProbeGate {
+    async fn before_task(&self, _request: &TaskRequest) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+
+    async fn agent_updated(&self) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+}
+
+/// Builds the daemon's live probe gate for the box task path.
+///
+/// This is the composition-root attachment for the live daemon: it discovers
+/// the installed Claude Code program, builds the real adapters and returns
+/// the product gate whose version reader observes installed updates. Any
+/// build or discovery failure returns a gate that refuses every task and
+/// update, so the daemon never starts tasks without a working probe gate.
+#[must_use]
+pub fn daemon_probe_gate(data_dir: &Path) -> Arc<dyn BoxTaskProbeGate> {
+    match build_daemon_probe_gate(data_dir) {
+        Ok(gate) => Arc::new(gate),
+        Err(error) => Arc::new(DenyProbeGate {
+            reason: format!("live box probe gate unavailable: {error}"),
+        }),
+    }
+}
+
+fn build_daemon_probe_gate(data_dir: &Path) -> Result<ProductProbeGate, BoxLiveError> {
+    let data_dir = resolve_box_path(data_dir).map_err(BoxError::Io)?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| BoxLiveError::Invalid("the user home folder is unavailable".into()))?;
+    let real_home = resolve_box_path(&home).map_err(BoxError::Io)?;
+    let path_env = std::env::var_os("PATH");
+    let places = crate::runtime::acp::find::locate(
+        path_env.as_deref(),
+        &crate::runtime::acp::find::usual_dirs(Some(&real_home)),
+        1,
+    );
+    let program = places.into_iter().next();
+    let config = BoxLiveConfig {
+        real_home,
+        data_dir: data_dir.clone(),
+        friend_id: "owner".to_owned(),
+        claude_program: program.clone(),
+        codex_program: None,
+        claude_home: None,
+        codex_home: None,
+    };
+    let live = LiveBox::new(&config)?;
+    let scratch = data_dir.join(PROBE_DIR).join("version");
+    let version_reader = Arc::new(move || {
+        let program = program
+            .as_ref()
+            .ok_or_else(|| "Claude Code was not found".to_owned())?;
+        crate::runtime::acp::find::read_version(
+            program,
+            &scratch,
+            crate::runtime::acp::find::VERSION_WAIT,
+        )
+    });
+    Ok(live.product_probe_gate_with_reader(ProbeAgent::ClaudeCode, version_reader))
+}
+
 /// Concrete real box adapters and the probe gate for the live daemon.
 #[derive(Clone)]
 pub struct LiveBox {
