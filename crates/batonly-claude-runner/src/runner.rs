@@ -1278,6 +1278,8 @@ impl ChildGuard {
         if let Some(pgid) = self.pgid {
             let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
         }
+        #[cfg(not(unix))]
+        let _ = self;
     }
 
     fn kill(&self) {
@@ -1285,6 +1287,8 @@ impl ChildGuard {
         if let Some(pgid) = self.pgid {
             let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
         }
+        #[cfg(not(unix))]
+        let _ = self;
     }
 }
 
