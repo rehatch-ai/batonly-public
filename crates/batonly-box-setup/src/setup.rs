@@ -84,7 +84,7 @@ impl FindError {
     }
 }
 
-/// Finds the installed agent program (slice-local shape of the agent finder
+/// Finds the installed agent programs (slice-local shape of the agent finder
 /// interface; replace with its adapter when merged).
 pub trait AgentFinder: Send + Sync {
     /// Returns the agent to set up, or `None` when none is installed.
@@ -93,6 +93,16 @@ pub trait AgentFinder: Send + Sync {
     ///
     /// [`FindError`] when the check itself could not run.
     fn find(&self) -> Result<Option<FoundAgent>, FindError>;
+
+    /// Returns every installed agent (Claude Code and Codex when both are
+    /// installed), so both can appear; the default wraps [`Self::find`].
+    ///
+    /// # Errors
+    ///
+    /// [`FindError`] when the check itself could not run.
+    fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
+        Ok(self.find()?.into_iter().collect())
+    }
 }
 
 /// One skill row as the setup screen shows it (the same shape as X8's
@@ -474,8 +484,13 @@ impl SetupOnce {
             error: None,
         };
 
-        match self.finder.find() {
-            Ok(Some(found)) => {
+        if let Ok(found) = self.finder.find_all() {
+            let chosen = found
+                .iter()
+                .find(|found| found.supported)
+                .or_else(|| found.first())
+                .cloned();
+            if let Some(found) = chosen {
                 if found.supported {
                     if let Ok(rows) = self.skills.list(found.kind) {
                         skills = rows;
@@ -501,12 +516,12 @@ impl SetupOnce {
                     blockers.push(Blocker::AgentNotSupported);
                 }
                 agent = Some(found);
+            } else {
+                blockers.push(Blocker::NoAgent);
             }
-            Ok(None) => blockers.push(Blocker::NoAgent),
-            Err(_) => {
-                find_error = Some(Coded::of("find_failed"));
-                blockers.push(Blocker::FindFailed);
-            }
+        } else {
+            find_error = Some(Coded::of("find_failed"));
+            blockers.push(Blocker::FindFailed);
         }
 
         if !self.accepted.load(Ordering::SeqCst) {
@@ -536,10 +551,12 @@ impl SetupOnce {
     }
 
     fn required_agent(&self) -> Result<FoundAgent, SetupError> {
-        match self.finder.find() {
-            Ok(Some(agent)) if agent.supported => Ok(agent),
-            Ok(Some(_)) => Err(SetupError::AgentNotSupported),
-            Ok(None) => Err(SetupError::NoAgent),
+        match self.finder.find_all() {
+            Ok(found) if found.is_empty() => Err(SetupError::NoAgent),
+            Ok(found) => found
+                .into_iter()
+                .find(|agent| agent.supported)
+                .ok_or(SetupError::AgentNotSupported),
             Err(_) => Err(SetupError::FindFailed),
         }
     }

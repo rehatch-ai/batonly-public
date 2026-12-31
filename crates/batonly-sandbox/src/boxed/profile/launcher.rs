@@ -186,7 +186,12 @@ impl MacBoxLauncher {
         request.settings_home = settings_home.to_path_buf();
         let profile_text = render_profile(&request)?;
         validate_existing_friend(&request.friend_folder)?;
-        validate_agent_program(&request.real_home, &request.agent_program)?;
+        validate_agent_program(
+            &request.real_home,
+            request.agent,
+            &request.agent_program,
+            request.codex_program_dir.as_deref(),
+        )?;
         self.validate_session_root(&request)?;
 
         let settings =
@@ -382,7 +387,12 @@ fn validate_existing_friend(path: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn validate_agent_program(real_home: &Path, program: &Path) -> Result<(), BoxError> {
+fn validate_agent_program(
+    real_home: &Path,
+    agent: ProfileAgent,
+    program: &Path,
+    codex_program_dir: Option<&Path>,
+) -> Result<(), BoxError> {
     let metadata = fs::metadata(program).map_err(|_| {
         BoxError::Invalid(format!("agent program not found: {}", program.display()))
     })?;
@@ -399,7 +409,16 @@ fn validate_agent_program(real_home: &Path, program: &Path) -> Result<(), BoxErr
         )));
     }
     let canonical = fs::canonicalize(program)?;
-    reject_inside_sensitive(real_home, &canonical, "agent program")?;
+    // Codex installed by its shell installer is allowed only inside the one
+    // explicit program folder under ~/.codex; every other sensitive folder
+    // still refuses it.
+    let covered_by_codex_program_dir = agent == ProfileAgent::Codex
+        && codex_program_dir
+            .and_then(|dir| fs::canonicalize(dir).ok())
+            .is_some_and(|dir| canonical.starts_with(&dir));
+    if !covered_by_codex_program_dir {
+        reject_inside_sensitive(real_home, &canonical, "agent program")?;
+    }
     Ok(())
 }
 

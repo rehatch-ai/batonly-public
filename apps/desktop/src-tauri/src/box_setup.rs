@@ -40,8 +40,8 @@ const SHARING_ROOT_DIR: &str = "sharing";
 /// The owner's one-time sign-in folder for each agent kind.
 const OWNER_FRIEND_ID: &str = "owner";
 
-/// Where the installed Claude Code program was found, shared between the
-/// finder and the sign-in adapter so neither runs the finder twice.
+/// Where each installed agent program was found, shared between the finder
+/// and the sign-in adapter so neither runs the finder twice.
 #[derive(Debug, Default)]
 struct AgentPrograms {
     found: Mutex<Vec<(AgentKind, PathBuf)>>,
@@ -88,13 +88,14 @@ fn real_home() -> Option<PathBuf> {
         .filter(|home| home.is_absolute())
 }
 
-/// Finds the installed Claude Code through the merged finder interface and
-/// keeps the program path for the boxed sign-in adapter.
+/// Finds installed Claude Code and Codex through the merged finder
+/// interface and keeps each program path for the boxed sign-in adapter.
 #[derive(Debug)]
 pub struct DesktopAgentFinder {
     scratch: PathBuf,
     path_env: Option<OsString>,
     dirs: Vec<PathBuf>,
+    codex_dirs: Vec<PathBuf>,
     programs: Arc<AgentPrograms>,
 }
 
@@ -102,9 +103,10 @@ impl DesktopAgentFinder {
     fn new(data_dir: &Path, programs: Arc<AgentPrograms>) -> Self {
         let home = real_home();
         Self {
-            scratch: data_dir.join("claude-version-check"),
+            scratch: data_dir.join("agent-version-check"),
             path_env: std::env::var_os("PATH"),
             dirs: find::usual_dirs(home.as_deref()),
+            codex_dirs: find::usual_codex_dirs(home.as_deref()),
             programs,
         }
     }
@@ -114,38 +116,61 @@ impl DesktopAgentFinder {
         Self {
             scratch,
             path_env,
-            dirs,
+            dirs: dirs.clone(),
+            codex_dirs: dirs,
             programs: Arc::new(AgentPrograms::default()),
         }
+    }
+
+    fn found_agents(&self) -> Result<Vec<FoundAgent>, FindError> {
+        batonly_relay_client::device_dir::private_dir(&self.scratch)
+            .map_err(|error| FindError::Unavailable(error.to_string()))?;
+        let found = find::find_both(
+            self.path_env.as_deref(),
+            &self.dirs,
+            &self.codex_dirs,
+            &self.scratch,
+            find::SEARCH_BUDGET,
+            find::VERSION_WAIT,
+        );
+        let mut out = Vec::new();
+        for agent in [find::Agent::ClaudeCode, find::Agent::Codex] {
+            let mut installs = found.iter().filter(|install| install.kind == agent);
+            let chosen = installs
+                .clone()
+                .find(|install| install.verdict == find::Verdict::Supported)
+                .or_else(|| installs.next());
+            if let Some(install) = chosen {
+                let kind = match agent {
+                    find::Agent::ClaudeCode => AgentKind::ClaudeCode,
+                    find::Agent::Codex => AgentKind::Codex,
+                };
+                self.programs.record(kind, install.program.clone());
+                out.push(FoundAgent {
+                    kind,
+                    version: install.version.clone(),
+                    supported: install.verdict == find::Verdict::Supported,
+                });
+            }
+        }
+        Ok(out)
     }
 }
 
 impl AgentFinder for DesktopAgentFinder {
     fn find(&self) -> Result<Option<FoundAgent>, FindError> {
-        batonly_relay_client::device_dir::private_dir(&self.scratch)
-            .map_err(|error| FindError::Unavailable(error.to_string()))?;
-        let found = find::find(
-            self.path_env.as_deref(),
-            &self.dirs,
-            &self.scratch,
-            find::SEARCH_BUDGET,
-            find::VERSION_WAIT,
-        );
+        let found = self.found_agents()?;
         // The first install that can be shared is offered, else the first
         // found (the finder's own choice in the detection screen).
-        let chosen = found
+        Ok(found
             .iter()
-            .find(|install| install.verdict == find::Verdict::Supported)
-            .or_else(|| found.first());
-        Ok(chosen.map(|install| {
-            let kind = AgentKind::ClaudeCode;
-            self.programs.record(kind, install.program.clone());
-            FoundAgent {
-                kind,
-                version: install.version.clone(),
-                supported: install.verdict == find::Verdict::Supported,
-            }
-        }))
+            .find(|agent| agent.supported)
+            .or_else(|| found.first())
+            .cloned())
+    }
+
+    fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
+        self.found_agents()
     }
 }
 
@@ -871,5 +896,41 @@ mod tests {
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.version.as_deref(), Some("2.1.357"));
         assert!(!found.supported);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_finder_finds_codex_and_lists_both_agents() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude_bin = home.join(".local").join("bin");
+        let codex_bin = home.join(".codex").join("bin");
+        for bin in [&claude_bin, &codex_bin] {
+            std::fs::create_dir_all(bin).unwrap();
+        }
+        let claude = claude_bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\necho '2.1.358 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let codex = codex_bin.join("codex");
+        std::fs::write(&codex, "#!/bin/sh\necho 'codex-cli 0.180.0'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let finder = DesktopAgentFinder::with_dirs(
+            dir.path().join("scratch"),
+            None,
+            vec![claude_bin, codex_bin],
+        );
+        let all = finder.find_all().unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].kind, AgentKind::ClaudeCode);
+        assert_eq!(all[1].kind, AgentKind::Codex);
+        assert_eq!(all[1].version.as_deref(), Some("0.180.0"));
+        assert!(all[1].supported);
+        // With only Codex installed, setup finds Codex.
+        std::fs::remove_file(&claude).unwrap();
+        let found = finder.find().unwrap().unwrap();
+        assert_eq!(found.kind, AgentKind::Codex);
+        assert_eq!(found.version.as_deref(), Some("0.180.0"));
+        assert!(found.supported);
     }
 }

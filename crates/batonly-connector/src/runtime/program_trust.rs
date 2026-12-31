@@ -26,12 +26,17 @@
 //!   (walked, and refused when too large for the walk limit). A script
 //!   that is neither is "can't tell". Nothing is run: the version read is
 //!   a later step and only after this check allows the program.
+//! - for Codex ([`Kind::Codex`]): the same, with `@openai/codex` for an
+//!   npm Node script. A shell-installer native binary under `~/.codex` is
+//!   accepted only in its `bin` or `packages/standalone` program folders;
+//!   only that program path and its parent folders are checked and hashed,
+//!   never the rest of `~/.codex` (settings, history, sign-in files).
 //!
-//! [`ClaudeTrust`] also keeps a SHA-256 hash of the program (and of its
-//! Node.js, for a node script). [`ClaudeTrust::before_card`] compares it
-//! again before each use: different bytes mean the program is checked
-//! again before it serves. This shows who can change the program and that
-//! it changed, not what it is.
+//! [`AgentTrust`] (also named [`ClaudeTrust`]/[`CodexTrust`]) keeps a
+//! SHA-256 hash of the program (and of its Node.js, for a node script).
+//! [`AgentTrust::before_card`] compares it again before each use: different
+//! bytes mean the program is checked again before it serves. This shows who
+//! can change the program and that it changed, not what it is.
 //!
 //! Then it checks, on Unix, every file and folder up each real path
 //! ([`unix`]), and walks every entry under the virtual environment and the
@@ -106,6 +111,9 @@ pub enum Kind {
     /// Claude Code: a native binary, or a Node script with its Node.js and
     /// npm package folder.
     ClaudeCode,
+    /// Codex: a native binary (including the shell installer's program
+    /// path under `~/.codex`), or a Node script with its npm package.
+    Codex,
 }
 
 /// Who else can change something the program loads.
@@ -677,7 +685,7 @@ pub fn check_program(bin: &Path, kind: Kind, scratch: &Path, max_time: Duration)
 #[cfg(unix)]
 pub mod openclaw;
 
-/// What a Claude Code program is, read and not run.
+/// What a Claude Code or Codex program is, read and not run.
 pub mod claude;
 
 /// Check the `openclaw` program at `bin` (as the connector will start
@@ -722,10 +730,12 @@ fn check_found_here(
     check_found(bin, found, &System { scratch }, MAX_WALK_ENTRIES, max_time)
 }
 
-/// The trust check of a Claude Code program, with the hash kept for the
-/// per-use comparison ([`Self::before_card`]).
+/// The trust check of an installed agent program (Claude Code or Codex),
+/// with the hash kept for the per-use comparison ([`Self::before_card`]).
 #[derive(Debug, Clone)]
-pub struct ClaudeTrust {
+pub struct AgentTrust {
+    /// Which agent's program this is.
+    pub kind: Kind,
     /// The program path as found (a link is kept).
     pub program: PathBuf,
     /// Native binary or Node script, from [`claude::shape`].
@@ -740,7 +750,13 @@ pub struct ClaudeTrust {
     pub hash: Option<claude::ProgramHash>,
 }
 
-impl ClaudeTrust {
+/// A Claude Code trust result (the same type as [`AgentTrust`]).
+pub type ClaudeTrust = AgentTrust;
+
+/// A Codex trust result (the same type as [`AgentTrust`]).
+pub type CodexTrust = AgentTrust;
+
+impl AgentTrust {
     /// Whether the program may be run as a newly found or chosen one.
     #[must_use]
     pub fn allows_new(&self) -> bool {
@@ -763,12 +779,17 @@ impl ClaudeTrust {
             && self.report.allows_new()
         {
             let shape = claude::shape(&self.program);
-            let found = claude::discover(&self.program, shape, &System { scratch });
+            let found = match self.kind {
+                Kind::Codex => claude::discover_codex(&self.program, shape, &System { scratch }),
+                Kind::PythonLauncher | Kind::ClaudeCode => {
+                    claude::discover(&self.program, shape, &System { scratch })
+                }
+            };
             if claude::hash_for(&self.program, &found, max_time).is_ok_and(|now| &now == old) {
                 return true;
             }
         }
-        let fresh = check_claude(&self.program, scratch, max_time);
+        let fresh = check_agent_system(&self.program, self.kind, scratch, max_time);
         let allowed = fresh.allows_new();
         *self = fresh;
         allowed
@@ -787,11 +808,11 @@ pub enum CandidateVerdict {
     TrustRefused,
 }
 
-/// A Claude Code candidate after both checks.
+/// A candidate after both checks.
 #[derive(Debug, Clone)]
 pub struct CandidateResult {
     /// The trust check and its hash.
-    pub trust: ClaudeTrust,
+    pub trust: AgentTrust,
     /// What the caller should do with it.
     pub verdict: CandidateVerdict,
 }
@@ -806,7 +827,28 @@ pub fn judge_claude_candidate(
     scratch: &Path,
     max_time: Duration,
 ) -> CandidateResult {
-    let trust = check_claude(candidate.program, scratch, max_time);
+    judge_candidate(Kind::ClaudeCode, candidate, scratch, max_time)
+}
+
+/// Judge a Codex candidate the same way: trust check first, then the
+/// finder's version standing. No sign-in, settings or config is read, and
+/// nothing is run.
+#[must_use]
+pub fn judge_codex_candidate(
+    candidate: claude::Candidate<'_>,
+    scratch: &Path,
+    max_time: Duration,
+) -> CandidateResult {
+    judge_candidate(Kind::Codex, candidate, scratch, max_time)
+}
+
+fn judge_candidate(
+    kind: Kind,
+    candidate: claude::Candidate<'_>,
+    scratch: &Path,
+    max_time: Duration,
+) -> CandidateResult {
+    let trust = check_agent_system(candidate.program, kind, scratch, max_time);
     let verdict = if !trust.allows_new() {
         CandidateVerdict::TrustRefused
     } else if candidate.version_ok {
@@ -824,23 +866,62 @@ pub fn judge_claude_candidate(
 /// folder of the connector's own (Windows: icacls writes there for a
 /// moment); `max_time` bounds the walk and the hash.
 #[must_use]
-pub fn check_claude(bin: &Path, scratch: &Path, max_time: Duration) -> ClaudeTrust {
+pub fn check_claude(bin: &Path, scratch: &Path, max_time: Duration) -> AgentTrust {
+    check_agent_system(bin, Kind::ClaudeCode, scratch, max_time)
+}
+
+/// Check the Codex program at `bin` (a shell-installer native binary under
+/// `~/.codex/bin` or `~/.codex/packages/standalone`, or an npm/Homebrew
+/// install) before it is run. Only the program path, its package (for a
+/// Node script) and parent folders are read; the rest of `~/.codex`
+/// (settings, history, sign-in) is never opened, and nothing is run here.
+#[must_use]
+pub fn check_codex(bin: &Path, scratch: &Path, max_time: Duration) -> AgentTrust {
+    check_agent_system(bin, Kind::Codex, scratch, max_time)
+}
+
+fn check_agent_system(bin: &Path, kind: Kind, scratch: &Path, max_time: Duration) -> AgentTrust {
     #[cfg(test)]
     if let Some(h) = stand_in::for_path(bin) {
-        return check_claude_limited(bin, &*h, MAX_WALK_ENTRIES, max_time);
+        return check_trusted_limited(bin, &*h, MAX_WALK_ENTRIES, max_time, kind);
     }
-    check_claude_limited(bin, &System { scratch }, MAX_WALK_ENTRIES, max_time)
+    check_trusted_limited(bin, &System { scratch }, MAX_WALK_ENTRIES, max_time, kind)
 }
 
 /// [`check_claude`] with the walk's bounds given (tests).
+#[cfg(test)]
 pub(crate) fn check_claude_limited(
     bin: &Path,
     host: &dyn Host,
     max_entries: usize,
     max_time: Duration,
-) -> ClaudeTrust {
+) -> AgentTrust {
+    check_trusted_limited(bin, host, max_entries, max_time, Kind::ClaudeCode)
+}
+
+/// [`check_codex`] with the walk's bounds given (tests).
+#[cfg(test)]
+pub(crate) fn check_codex_limited(
+    bin: &Path,
+    host: &dyn Host,
+    max_entries: usize,
+    max_time: Duration,
+) -> AgentTrust {
+    check_trusted_limited(bin, host, max_entries, max_time, Kind::Codex)
+}
+
+fn check_trusted_limited(
+    bin: &Path,
+    host: &dyn Host,
+    max_entries: usize,
+    max_time: Duration,
+    kind: Kind,
+) -> AgentTrust {
     let shape = claude::shape(bin);
-    let found = claude::discover(bin, shape, host);
+    let found = match kind {
+        Kind::Codex => claude::discover_codex(bin, shape, host),
+        Kind::PythonLauncher | Kind::ClaudeCode => claude::discover(bin, shape, host),
+    };
     let mut report = check_found(bin, &found, host, max_entries, max_time);
     let mut hash = None;
     if report.allows_new() {
@@ -851,7 +932,8 @@ pub(crate) fn check_claude_limited(
             report.sort();
         }
     }
-    ClaudeTrust {
+    AgentTrust {
+        kind,
         program: bin.to_path_buf(),
         shape,
         node: found.interpreter.clone(),
@@ -1046,6 +1128,7 @@ pub(crate) fn check_program_limited_as(
     let found = match kind {
         Kind::PythonLauncher => python::discover_as(bin, host, windows),
         Kind::ClaudeCode => claude::discover(bin, claude::shape(bin), host),
+        Kind::Codex => claude::discover_codex(bin, claude::shape(bin), host),
     };
     check_found(bin, &found, host, max_entries, max_time)
 }
