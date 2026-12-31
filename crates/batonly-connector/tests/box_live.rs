@@ -139,6 +139,8 @@ fn daemon_task_request(friend: &str, task: &str) -> TaskRequest {
     TaskRequest {
         friend_id: friend.to_owned(),
         task_id: task.to_owned(),
+        text: String::new(),
+        agent: None,
         attachments: Vec::new(),
         timeout: Duration::from_secs(5),
     }
