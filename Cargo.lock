@@ -489,6 +489,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "batonly-codex-runner"
+version = "0.9.1"
+dependencies = [
+ "base64 0.23.1",
+ "batonly-codex-runner",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "batonly-connector"
 version = "0.9.1"
 dependencies = [
