@@ -461,10 +461,7 @@ impl MacBoxLauncher {
                 });
             }
             if !stop_written && Instant::now() >= deadline {
-                write_private_file(
-                    &stop_path, b"stop
-",
-                )?;
+                write_private_file(&stop_path, b"stop\n")?;
                 stop_written = true;
             }
             if stop_written && started.elapsed() >= request.timeout + Duration::from_secs(5) {
@@ -670,7 +667,6 @@ fn sign_in_env(profile: &ProfileRequest, tmp: &Path) -> BTreeMap<OsString, OsStr
     env
 }
 
-#[cfg(target_os = "macos")]
 fn shell_quote(value: &OsStr) -> Result<String, BoxError> {
     let text = value
         .to_str()
@@ -683,7 +679,6 @@ fn shell_quote(value: &OsStr) -> Result<String, BoxError> {
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
 }
 
-#[cfg(target_os = "macos")]
 fn terminal_script(
     profile: &ProfileRequest,
     request: &SignInBoxRequest<'_>,
@@ -1818,6 +1813,48 @@ env | sort > '{}'\n\
             BoxError::Invalid(_)
         ));
         assert!(!fixture.session_root.exists());
+    }
+
+    #[test]
+    fn terminal_script_quotes_values_syntax_checks_and_has_no_token() {
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let mut profile = template(&fixture, ProfileAgent::Codex);
+        profile.sign_in_flow = true;
+        let prepared = PreparedMacBox {
+            id: BoxId::new("sign-in-test"),
+            profile_path: fixture.root.join("session").join("profile.sb"),
+            profile_text: String::new(),
+            sandbox_exec: fixture.root.join("fake sandbox-exec"),
+        };
+        let marker = fixture.signin.join("codex").join("auth.json");
+        let status = fixture.root.join("signin.status");
+        let stop = fixture.root.join("signin.stop");
+        let signed = || false;
+        let request = SignInBoxRequest {
+            agent: "codex",
+            friend_folder: &fixture.friend,
+            settings_home: &fixture.settings,
+            signin_folder: &fixture.signin,
+            marker_path: &marker,
+            limits: BoxLimits::default(),
+            timeout: Duration::from_secs(30),
+            signed_in: &signed,
+        };
+        let script = terminal_script(&profile, &request, &prepared, &status, &stop).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("export 'CODEX_HOME'='"));
+        assert!(script.contains("export 'HTTPS_PROXY'='http://127.0.0.1:18080'"));
+        assert!(script.contains("login' '--device-auth'"));
+        assert!(script.contains(&format!("'{}'", marker.display())));
+        assert!(!script.contains("token"));
+        let script_path = fixture.root.join("check-script.sh");
+        fs::write(&script_path, script).unwrap();
+        let status = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&script_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[tokio::test]
