@@ -62,25 +62,38 @@ test('stopped before it starts: no store is opened, nothing is told, and what ca
   assert.deepEqual(heard, []);
 });
 
-test('file rules follow the loaded core info: supported 16 KiB text rules before, advertised rules after', async () => {
+test('file rules keep the effective 16 KiB text limit when the core advertises 64 MiB', async () => {
   const { o } = opts({
-    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true } : {}) }),
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) }),
     openStore: async () => { throw new Error('stop after core'); },
   });
   const c = realChannels(o)(args);
   assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
   assert.equal(await c.ready, false);
-  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 64 * 1024 * 1024, anyType: true }));
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  assert.equal(c.fileRules.maxBytes, 16 * 1024);
+  assert.equal(c.fileRules.anyType, false);
   c.stop();
 });
 
-test('a core info without any-type keeps text-only limits even with a larger cap', async () => {
+test('a core that also says any-type is still capped to 16 KiB text on the page until the relay setting lands', async () => {
   const { o } = opts({
-    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 32 * 1024 } : {}) }),
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true } : {}) }),
     openStore: async () => { throw new Error('stop after core'); },
   });
   const c = realChannels(o)(args);
   await c.ready;
-  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 32 * 1024, anyType: false }));
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  c.stop();
+});
+
+test('a smaller core cap than the relay limit is respected', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 8 * 1024 } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  await c.ready;
+  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 8 * 1024, anyType: false }));
   c.stop();
 });
