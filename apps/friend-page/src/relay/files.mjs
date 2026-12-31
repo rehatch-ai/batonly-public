@@ -7,16 +7,20 @@
 // `connect-src` names), so a relay cannot point the page anywhere else; redirects are not followed, and a download
 // is dropped as soon as it passes the size the relay gave (which the caller checks against the reference first).
 //
-// X12c: a transfer has a whole-time limit and a no-progress stall limit. Both reject with RelayError
-// `relay.transfer_timeout` (never the address), abort the request (an XHR is aborted, a fetch body is cancelled) and
-// clear their timers. The caller's signal still wins (its reason is kept, e.g. `file.cancelled`).
+// X12c: a transfer has a whole-time limit and, where progress is observable (bytes sent by an XHR upload, bytes read
+// from a download stream), a no-progress stall limit. Both reject with RelayError `relay.transfer_timeout` (never the
+// address), abort the request (an XHR is aborted, a fetch body is cancelled) and clear their timers. Once an upload
+// has sent all its bytes the stall timer is suspended, so a slow store response is bounded only by the whole-time
+// limit. The fetch upload path (Node/tests) has no bytes-sent progress to watch, so only its whole-time limit applies.
+// The caller's signal still wins (its reason is kept, e.g. `file.cancelled`).
 
 import { RelayError } from "./errors.mjs";
 
 /** The longest a transfer may take (the app's 15-minute transfer limit, relay.md § Blobs). */
 export const TRANSFER_MS = 15 * 60_000;
 
-/** How long a transfer may make no progress before it is stopped as stalled. */
+/** How long a transfer may make no progress (bytes sent by an XHR upload, bytes read from a download stream) before
+ *  it is stopped as stalled. Suspended for an upload once all bytes are sent. */
 export const TRANSFER_STALL_MS = 30_000;
 
 /**
@@ -53,6 +57,11 @@ function abortable(promise, signal) {
   });
 }
 
+/** Drop a response body this page does not use (an upload's answer), so the connection is not left waiting on it. */
+function discardBody(res) {
+  try { void res.body?.cancel?.()?.catch?.(() => {}); } catch { /* no body */ }
+}
+
 /**
  * A transfer stopwatch: the whole-time limit and, when `stallMs` > 0, an idle limit reset by `touch()` on every byte.
  * The caller's signal is followed; its reason is kept. Test-only `transferMs`/`stallMs` may shorten either wait.
@@ -61,6 +70,7 @@ function timed(signal, { transferMs = TRANSFER_MS, stallMs = 0 } = {}) {
   const ctl = new AbortController();
   let totalTimer = null;
   let stallTimer = null;
+  let bytesDone = false;
   const clearTimers = () => {
     if (totalTimer !== null) clearTimeout(totalTimer);
     if (stallTimer !== null) clearTimeout(stallTimer);
@@ -73,9 +83,15 @@ function timed(signal, { transferMs = TRANSFER_MS, stallMs = 0 } = {}) {
     ctl.abort(new RelayError("relay.transfer_timeout", detail));
   };
   const touch = () => {
-    if (!(stallMs > 0) || ctl.signal.aborted) return;
+    if (!(stallMs > 0) || bytesDone || ctl.signal.aborted) return;
     if (stallTimer !== null) clearTimeout(stallTimer);
     stallTimer = setTimeout(() => stop("the transfer stopped moving"), stallMs);
+  };
+  /** All request bytes are sent: stop watching for a sending stall, and only the whole-time limit remains. */
+  const bytesComplete = () => {
+    bytesDone = true;
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = null;
   };
   const onAbort = () => {
     clearTimers();
@@ -91,6 +107,7 @@ function timed(signal, { transferMs = TRANSFER_MS, stallMs = 0 } = {}) {
   return {
     signal: ctl.signal,
     touch,
+    bytesComplete,
     done() {
       clearTimers();
       signal?.removeEventListener("abort", onAbort);
@@ -112,9 +129,10 @@ function stoppedReason(o, t, e) {
  *
  * X12b: in a browser this uses XMLHttpRequest for its upload progress events (`xhr.upload.onprogress`: bytes sent,
  * never content) and its abort; the same checked slot and headers, no credentials, no redirect followed by the page's
- * content policy (`connect-src` names only the file store). Node tests without XMLHttpRequest, and tests that inject
- * `fetch`, use the fetch path (progress is then 0% and 100% only, and there is no stall signal to watch, so only the
- * whole-time limit applies).
+ * content policy (`connect-src` names only the file store). The stall limit covers sending bytes and is suspended once
+ * all bytes are sent (a slow store response is bounded by the whole-time limit). Node tests without XMLHttpRequest,
+ * and tests that inject `fetch`, use the fetch path (progress is then 0% and 100% only, and there is no bytes-sent
+ * progress to watch, so only the whole-time limit applies); its unused response body is cancelled.
  * @param {{url: string, method?: string}} slot
  * @param {Uint8Array} bytes
  * @param {{fileStore: string, fetch?: typeof fetch, xhr?: typeof XMLHttpRequest, signal?: AbortSignal,
@@ -144,6 +162,7 @@ export async function upload(slot, bytes, o) {
       } catch (e) {
         throw stoppedReason(o, t, e) ?? (e instanceof RelayError ? e : new RelayError("relay.transfer", "no answer from the file store"));
       }
+      discardBody(res);
       if (!res.ok) throw new RelayError("relay.transfer", `the file store answered ${res.status}`);
       if (progress) progress(total, total);
     }
@@ -185,13 +204,15 @@ function uploadXhr(Xhr, u, bytes, t, progress, total) {
       const n = Number.isFinite(raw) && raw > 0 ? Math.min(total, raw) : 0;
       if (n <= lastReported) return;
       lastReported = n;
-      t.touch();
+      if (total > 0 && n >= total) t.bytesComplete();
+      else t.touch();
       if (progress && !settled) progress(n, total);
     };
     if (xhr.upload) {
       xhr.upload.onprogress = (e) => {
         if (e?.lengthComputable !== false && Number.isFinite(e?.loaded)) report(e.loaded);
       };
+      xhr.upload.onload = () => t.bytesComplete();
     }
     xhr.onerror = () => finish(reject, new RelayError("relay.transfer", "no answer from the file store"));
     xhr.ontimeout = () => finish(reject, new RelayError("relay.transfer_timeout", "the transfer took too long"));
@@ -215,7 +236,10 @@ function uploadXhr(Xhr, u, bytes, t, progress, total) {
     };
     if (signal.aborted) { onAbort(); return; }
     signal.addEventListener("abort", onAbort, { once: true });
-    try { xhr.send(bytes); } catch { finish(reject, new RelayError("relay.transfer", "no answer from the file store")); }
+    try {
+      xhr.send(bytes);
+      if (total === 0) t.bytesComplete();
+    } catch { finish(reject, new RelayError("relay.transfer", "no answer from the file store")); }
   });
 }
 
@@ -246,7 +270,7 @@ export async function download(got, o) {
       throw stoppedReason(o, t, e) ?? (e instanceof RelayError ? e : new RelayError("relay.transfer", "no answer from the file store"));
     }
     if (!res.ok) {
-      try { void res.body?.cancel?.()?.catch?.(() => {}); } catch { /* no body */ }
+      discardBody(res);
       throw new RelayError("relay.transfer", `the file store answered ${res.status}`);
     }
     const out = new Uint8Array(size);

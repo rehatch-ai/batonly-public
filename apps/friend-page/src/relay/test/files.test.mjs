@@ -125,20 +125,20 @@ test('upload (XHR): a refusal, a network error or another answer address is rela
 test('upload (XHR): the whole-time limit or a stall rejects relay.transfer_timeout, aborts, and names no address', async () => {
   const bytes = new Uint8Array(56);
   const total = fakeXhr({ auto: false });
-  const p1 = upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, xhr: total.XHR, transferMs: 20, stallMs: 0 });
+  const p1 = upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, xhr: total.XHR, transferMs: 200, stallMs: 0 });
   await assert.rejects(p1, (e) => e.code === 'relay.transfer_timeout' && /took too long/.test(e.detail) && !e.message.includes(STORE));
   assert.equal(total.instances[0].aborted, true);
 
   const stall = fakeXhr({ auto: false });
-  const p2 = upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, xhr: stall.XHR, transferMs: 500, stallMs: 20 });
+  const p2 = upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, xhr: stall.XHR, transferMs: 5000, stallMs: 200 });
   stall.instances[0].progress(10, 56);
   await assert.rejects(p2, (e) => e.code === 'relay.transfer_timeout' && /stopped moving/.test(e.detail) && !e.message.includes(STORE));
   assert.equal(stall.instances[0].aborted, true);
 
-  // The fetch path (no progress events) still has the whole-time limit, even if the fetch ignores its signal.
+  // The fetch path (no bytes-sent progress) still has the whole-time limit, even if the fetch ignores its signal.
   const hanging = () => new Promise(() => {});
   await assert.rejects(
-    upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, fetch: hanging, transferMs: 20 }),
+    upload({ url: `${STORE}/u` }, bytes, { fileStore: STORE, fetch: hanging, transferMs: 200 }),
     (e) => e.code === 'relay.transfer_timeout' && /took too long/.test(e.detail),
   );
 });
@@ -147,17 +147,55 @@ test('upload (XHR): bytes sent reset the stall limit', async () => {
   const f = fakeXhr({ auto: false });
   const seen = [];
   const p = upload({ url: `${STORE}/u` }, new Uint8Array(56), {
-    fileStore: STORE, xhr: f.XHR, stallMs: 120, transferMs: 1000, onProgress: (n, t) => seen.push([n, t]),
+    fileStore: STORE, xhr: f.XHR, stallMs: 1000, transferMs: 10_000, onProgress: (n, t) => seen.push([n, t]),
   });
   const xhr = f.instances[0];
-  await delay(50);
-  xhr.progress(10, 56);
-  await delay(50);
-  xhr.progress(20, 56);
-  await delay(50); // 150 ms in all: past the 120 ms stall, but each gap was under it
+  for (let i = 1; i <= 15; i++) {
+    await delay(70); // 1050 ms in all: past the 1000 ms stall, but each gap is far shorter
+    xhr.progress(i * 3, 56);
+  }
   xhr.respond(200);
   await p;
-  assert.deepEqual(seen, [[10, 56], [20, 56], [56, 56]]);
+  assert.deepEqual(seen.map(([n]) => n), [...Array.from({ length: 15 }, (_, i) => (i + 1) * 3), 56]);
+  assert.ok(seen.every(([n, t]) => t === 56 && n <= 56));
+});
+
+test('upload (XHR): once all bytes are sent the stall timer is suspended while the store answers', async () => {
+  // All bytes reported by progress.
+  const byProgress = fakeXhr({ auto: false });
+  const p1 = upload({ url: `${STORE}/u` }, new Uint8Array(56), {
+    fileStore: STORE, xhr: byProgress.XHR, stallMs: 100, transferMs: 10_000,
+  });
+  byProgress.instances[0].progress(56, 56);
+  await delay(300); // past the stall limit: only a healthy slow store answer is left
+  byProgress.instances[0].respond(200);
+  await p1;
+
+  // All bytes reported by the upload's own load event.
+  const byLoad = fakeXhr({ auto: false });
+  const p2 = upload({ url: `${STORE}/u` }, new Uint8Array(56), {
+    fileStore: STORE, xhr: byLoad.XHR, stallMs: 100, transferMs: 10_000,
+  });
+  byLoad.instances[0].upload.onload?.({});
+  await delay(300);
+  byLoad.instances[0].respond(200);
+  await p2;
+});
+
+test('upload: the fetch path cancels unused response bodies, refused or not', async () => {
+  for (const [status, ok] of [[200, true], [403, false]]) {
+    let cancelled = false;
+    const stream = new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array(4)); },
+      cancel() { cancelled = true; },
+    });
+    const fetch = async () => new Response(stream, { status });
+    const p = upload({ url: `${STORE}/u` }, new Uint8Array(56), { fileStore: STORE, fetch, transferMs: 2000 });
+    if (ok) await p;
+    else await assert.rejects(p, (e) => e.code === 'relay.transfer' && /403/.test(e.detail));
+    await delay(20);
+    assert.equal(cancelled, true, `status ${status}`);
+  }
 });
 
 test('upload cancel (XHR): the transfer signal aborts the request and keeps the reason code', async () => {
@@ -188,7 +226,7 @@ test('upload (XHR) with fetch injected too still uses XHR, and a bad slot is ref
 test('download: the whole-time limit and a stalled stream reject relay.transfer_timeout and cancel the body', async () => {
   const hanging = () => new Promise(() => {});
   await assert.rejects(
-    download({ url: `${STORE}/d`, size: 60 }, { fileStore: STORE, fetch: hanging, transferMs: 20 }),
+    download({ url: `${STORE}/d`, size: 60 }, { fileStore: STORE, fetch: hanging, transferMs: 200 }),
     (e) => e.code === "relay.transfer_timeout" && /took too long/.test(e.detail) && !e.message.includes(STORE),
   );
 
@@ -198,22 +236,21 @@ test('download: the whole-time limit and a stalled stream reject relay.transfer_
     cancel() { cancelled = true; },
   });
   await assert.rejects(
-    download({ url: `${STORE}/d`, size: 60 }, { fileStore: STORE, fetch: async () => new Response(stream, { status: 200 }), transferMs: 500, stallMs: 20 }),
+    download({ url: `${STORE}/d`, size: 60 }, { fileStore: STORE, fetch: async () => new Response(stream, { status: 200 }), transferMs: 5000, stallMs: 200 }),
     (e) => e.code === "relay.transfer_timeout" && /stopped moving/.test(e.detail),
   );
-  await delay(5);
+  await delay(20);
   assert.equal(cancelled, true, "the stalled body is dropped");
 
-  // Bytes received reset the stall limit: 150 ms in all with a 120 ms stall, each chunk 50 ms apart.
-  const chunks = [new Uint8Array(20), new Uint8Array(20), new Uint8Array(20)];
+  // Bytes received reset the stall limit: 1050 ms in all with a 1000 ms stall, each chunk 70 ms apart.
   const slow = new ReadableStream({
     async start(c) {
-      for (const chunk of chunks) { await delay(50); c.enqueue(chunk); }
+      for (let i = 0; i < 15; i++) { await delay(70); c.enqueue(new Uint8Array(4)); }
       c.close();
     },
   });
   const got = await download({ url: `${STORE}/d`, size: 60 }, {
-    fileStore: STORE, fetch: async () => new Response(slow, { status: 200 }), transferMs: 1000, stallMs: 120,
+    fileStore: STORE, fetch: async () => new Response(slow, { status: 200 }), transferMs: 10_000, stallMs: 1000,
   });
   assert.equal(got.byteLength, 60);
   assert.equal(got[59], 0);

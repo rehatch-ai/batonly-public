@@ -1035,7 +1035,7 @@ const waitFor = async (f, ms = 2000) => {
 
 test('X12c: an upload past its whole-time limit is stopped as relay.transfer_timeout, its blob deleted, and the sealed file retries', async () => {
   const xhr = fakeXhr();
-  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR, timing: { fileSendMs: 120, fileStallMs: 0 } });
+  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR, timing: { fileSendMs: 400, fileStallMs: 0 } });
   await ch.send({ type: 'seal_file', id: 'f1', file: { name: 'notes.md', bytes: new Uint8Array(16) } });
   const before = w.pushes.length;
   await ch.send({ type: 'pass_card', id: 'p1', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
@@ -1061,7 +1061,7 @@ test('X12c: an upload past its whole-time limit is stopped as relay.transfer_tim
 
 test('X12c: an upload that stops sending bytes stalls out as relay.transfer_timeout, cleans up, and retries', async () => {
   const xhr = fakeXhr();
-  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR, timing: { fileSendMs: 1000, fileStallMs: 35 } });
+  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR, timing: { fileSendMs: 5000, fileStallMs: 400 } });
   await ch.send({ type: 'seal_file', id: 'f1', file: { name: 'notes.md', bytes: new Uint8Array(16) } });
   await ch.send({ type: 'pass_card', id: 'p1', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
   await waitFor(() => xhr.instances.length === 1);
@@ -1144,13 +1144,13 @@ test('X12c: an empty file sealing reports one 0/0 progress and then the sealed h
 });
 
 test('X12c: opening a file that never answers stops at the open limit as relay.transfer_timeout, with no late reply', async () => {
-  const { w, ch } = await filePiece(undefined, { timing: { fileOpenMs: 40, fileStallMs: 0 } });
+  const { w, ch } = await filePiece(undefined, { timing: { fileOpenMs: 300, fileStallMs: 0 } });
   w.msgs.length = 0;
   w.net.fetch = () => new Promise(() => {});
   await ch.send({ type: 'open_file', id: 'p1', version: 1 });
   await waitFor(() => fileReply(w));
   assert.deepEqual(fileReply(w), { type: 'file', replyTo: 'p1', version: 1, code: 'relay.transfer_timeout' });
-  await delay(80);
+  await delay(150);
   assert.equal(w.msgs.filter((m) => m.type === 'file').length, 1, 'one reply only');
   ch.stop();
 });
@@ -1169,4 +1169,19 @@ test('X12c: stop() aborts an upload still running and emits no reply for it', as
   assert.deepEqual(w.msgs, [], 'nothing is said after stop');
   assert.ok(w.calls.some(([op, a]) => op === 'file_forget' && a.handle === 'h-out'), 'the sealed handle is let go');
   ch.stop();
+});
+
+
+test('X12c: stop() while seal_file awaits lets the late handle go and says nothing', async () => {
+  const { w, ch } = await joined(fileCard);
+  let finish = null;
+  w.core.sealFile = () => new Promise((ok) => { finish = ok; });
+  const pending = ch.send({ type: 'seal_file', id: 'fs', file: { name: 'late.md', bytes: new Uint8Array(4) } });
+  await waitFor(() => finish !== null);
+  ch.stop();
+  w.msgs.length = 0;
+  finish({ handle: 'h-late', ciphertext: new Uint8Array(40), size: 4, media_type: 'text/markdown' });
+  await pending;
+  assert.deepEqual(w.msgs, [], 'nothing is emitted after stop');
+  assert.ok(w.calls.some(([op, a]) => op === 'file_forget' && a.handle === 'h-late'), 'the late handle is forgotten');
 });

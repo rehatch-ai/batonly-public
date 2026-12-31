@@ -694,6 +694,7 @@ export function openOwnerChannel(o) {
     const total = Math.max(0, Number(fileSizeOf(msg.file)) || 0);
     let last = -1;
     const progress = (loaded, whole = total) => {
+      if (stopped) return;
       const t = Number(whole);
       const totalNow = Number.isFinite(t) && t > 0 ? t : 0;
       const raw = Number(loaded);
@@ -708,7 +709,13 @@ export function openOwnerChannel(o) {
     try {
       out = await o.core.sealFile(readWithProgress(msg.file, progress));
     } catch (e) {
+      if (stopped) return;
       emit({ type: 'file_refused', replyTo, code: codeOf(e, 'file.failed') });
+      return;
+    }
+    // stop() ran while the core was sealing: let its new handle go instead of keeping it after the stop sweep.
+    if (stopped) {
+      try { o.core.call('file_forget', { handle: out.handle }); } catch { /* already gone */ }
       return;
     }
     progress(total || out?.size || 0, total || out?.size || 0);
