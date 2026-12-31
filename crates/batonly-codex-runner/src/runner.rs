@@ -218,7 +218,7 @@ pub enum RunnerError {
     /// isolated folders, or one is a symbolic link.
     #[error("invalid box layout: {0}")]
     InvalidLayout(String),
-    /// An input file name or count is not acceptable.
+    /// An input file name, count or total is not acceptable.
     #[error("invalid input file: {0}")]
     InvalidInput(String),
     /// Too many input files for one task.
@@ -777,6 +777,7 @@ fn validate_input_files(files: &[TaskFile], limits: &BoxLimits) -> Result<(), Ru
         });
     }
     let mut seen = BTreeSet::new();
+    let mut total = 0_usize;
     for file in files {
         validate_input_name(&file.name)?;
         if !seen.insert(file.name.clone()) {
@@ -792,6 +793,15 @@ fn validate_input_files(files: &[TaskFile], limits: &BoxLimits) -> Result<(), Ru
                 size,
                 max: limits.max_input_file_bytes,
             });
+        }
+        total = total
+            .checked_add(file.bytes.len())
+            .ok_or_else(|| RunnerError::InvalidInput("input files total overflow".into()))?;
+        if total > limits.max_total_input_bytes {
+            return Err(RunnerError::InvalidInput(format!(
+                "input files exceed the total limit of {} bytes: {total}",
+                limits.max_total_input_bytes
+            )));
         }
     }
     Ok(())
