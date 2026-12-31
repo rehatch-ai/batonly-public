@@ -5,7 +5,8 @@
 //! a test fake in [`fake`]:
 //!
 //! - [`BoxLauncher`]: put an agent in a box given the friend's folder, the
-//!   agent's settings home and the box's limits.
+//!   agent's settings home and the box's limits, and run the interactive
+//!   one-time sign-in attached to the owner's terminal.
 //! - [`NetworkGate`]: open the host gate for an allowed host list and get
 //!   the port the box must use.
 //! - [`SignIn`]: read the sign-in state and start a sign-in.
@@ -142,6 +143,54 @@ impl BoxId {
     }
 }
 
+/// One interactive sign-in run inside a box.
+#[derive(Clone, Copy)]
+pub struct SignInBoxRequest<'a> {
+    /// The agent name passed to the launcher (`claude-code` or `codex`).
+    pub agent: &'a str,
+    /// The scratch friend/cwd folder handed to the sign-in box.
+    pub friend_folder: &'a Path,
+    /// The isolated settings home handed to the sign-in box (HOME/tmp).
+    pub settings_home: &'a Path,
+    /// The sharing-only sign-in folder where the provider writes its sign-in
+    /// files; never the owner's real settings or home.
+    pub signin_folder: &'a Path,
+    /// The absolute path of the provider marker inside `signin_folder`,
+    /// checked for existence only, never read.
+    pub marker_path: &'a Path,
+    /// The run's bounds.
+    pub limits: BoxLimits,
+    /// How long the owner has to finish signing in.
+    pub timeout: Duration,
+    /// Polled while the CLI runs; true once the provider marker exists.
+    pub signed_in: &'a dyn Fn() -> bool,
+}
+
+impl std::fmt::Debug for SignInBoxRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInBoxRequest")
+            .field("agent", &self.agent)
+            .field("friend_folder", &self.friend_folder)
+            .field("settings_home", &self.settings_home)
+            .field("signin_folder", &self.signin_folder)
+            .field("marker_path", &self.marker_path)
+            .field("limits", &self.limits)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an interactive sign-in box did. No output or sign-in value is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignInBoxResult {
+    /// The CLI's exit code when it exited normally.
+    pub exit_code: Option<i32>,
+    /// Whether the provider marker existed when the run ended.
+    pub signed_in: bool,
+    /// Whether the sign-in box timed out and was stopped.
+    pub timed_out: bool,
+}
+
 /// Launches an agent inside a box.
 #[async_trait]
 pub trait BoxLauncher: Send + Sync {
@@ -163,6 +212,24 @@ pub trait BoxLauncher: Send + Sync {
         settings_home: &Path,
         limits: BoxLimits,
     ) -> Result<BoxId, BoxError>;
+
+    /// Runs the agent CLI's interactive sign-in flow inside a box under a
+    /// sign-in profile, attached to the owner's terminal so they can type the
+    /// code or passkey. No output or sign-in value is captured or returned.
+    ///
+    /// An implementation must fail closed when no real box is available, let
+    /// the agent write only the sharing-only sign-in folder and scratch
+    /// folders, and stop the CLI once the provider marker exists or the
+    /// timeout expires.
+    ///
+    /// # Errors
+    ///
+    /// [`BoxError::NoRealBox`] in a build without a real box backend,
+    /// [`BoxError::Invalid`] for bad inputs or limits, or a backend error.
+    fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        let _ = request;
+        Err(BoxError::NoRealBox)
+    }
 }
 
 /// The launcher of a build with no real box backend.

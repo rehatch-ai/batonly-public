@@ -201,19 +201,21 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         (_, None) => None,
     };
 
-    reject_inside_sensitive(&request.real_home, &request.agent_program, "agent program")?;
     let codex_root = request.real_home.join(".codex");
     let program_in_codex = request.agent_program.starts_with(&codex_root);
     if program_in_codex {
-        let covered = codex_program_dir
-            .as_ref()
-            .is_some_and(|dir| request.agent_program.starts_with(dir));
-        if request.agent != ProfileAgent::Codex || !covered {
+        let covered = request.agent == ProfileAgent::Codex
+            && codex_program_dir
+                .as_ref()
+                .is_some_and(|dir| request.agent_program.starts_with(dir));
+        if !covered {
             return Err(BoxError::Invalid(format!(
                 "agent program {} is inside the denied real Codex settings; pass its program folder as codex_program_dir",
                 request.agent_program.display()
             )));
         }
+    } else {
+        reject_inside_sensitive(&request.real_home, &request.agent_program, "agent program")?;
     }
 
     let gate_port = request.gate_port.get();

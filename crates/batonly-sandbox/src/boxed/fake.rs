@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use super::{
-    BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, SignIn, SignInState, Skill,
-    Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
+    BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, SignIn, SignInBoxRequest,
+    SignInBoxResult, SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
 };
 
 /// One call recorded by [`FakeBoxLauncher`].
@@ -30,6 +30,7 @@ pub struct LaunchCall {
 #[derive(Debug, Default)]
 pub struct FakeBoxLauncher {
     calls: Mutex<Vec<LaunchCall>>,
+    sign_in_marker: Mutex<Option<(PathBuf, Vec<u8>)>>,
 }
 
 impl FakeBoxLauncher {
@@ -37,6 +38,22 @@ impl FakeBoxLauncher {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes [`Self::run_sign_in`] write `bytes` to `marker` during the
+    /// simulated interactive sign-in, as the agent CLI would.
+    #[must_use]
+    pub fn with_sign_in_marker(
+        self,
+        marker: impl Into<PathBuf>,
+        bytes: impl Into<Vec<u8>>,
+    ) -> Self {
+        *self
+            .sign_in_marker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((marker.into(), bytes.into()));
+        self
     }
 
     /// Every launch call so far, oldest first.
@@ -70,6 +87,34 @@ impl BoxLauncher for FakeBoxLauncher {
             limits,
         });
         Ok(BoxId::new(format!("fake-box-{n}")))
+    }
+
+    fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(LaunchCall {
+                agent: request.agent.to_owned(),
+                friend_folder: request.friend_folder.to_owned(),
+                settings_home: request.settings_home.to_owned(),
+                limits: request.limits,
+            });
+        let marker = self
+            .sign_in_marker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((path, bytes)) = marker {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, bytes)?;
+        }
+        Ok(SignInBoxResult {
+            exit_code: Some(0),
+            signed_in: (request.signed_in)(),
+            timed_out: false,
+        })
     }
 }
 

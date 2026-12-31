@@ -35,7 +35,9 @@ pub use manager::{
     BoxSignIn, BoxSignInConfig, Clock, RefreshOutcome, SignInReport, SignInStatus, SystemClock,
 };
 pub use provider::{FileSignInProvider, ProviderState, SignInProvider};
-pub use upstream::{BoxedUpstream, RefreshReport, SignInUpstream, UpstreamContext};
+pub use upstream::{
+    BoxedUpstream, DEFAULT_SIGN_IN_TIMEOUT, RefreshReport, SignInUpstream, UpstreamContext,
+};
 
 /// A started one-time sign-in attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

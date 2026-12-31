@@ -1,10 +1,11 @@
 //! Sharing root and per agent/friend folder layout.
 //!
 //! The root is kept disjoint from every real settings or sign-in path the
-//! provider names. Each folder has three siblings: `home` (the isolated
-//! settings home handed to the box), `work` (an empty scratch folder for the
-//! sign-in box) and `control` (Batonly's state, lock and lease; never handed
-//! to the box).
+//! provider names. Each folder has four siblings: `home` (the isolated
+//! settings home handed to the box), `signin` (the sharing-only sign-in folder
+//! that holds the provider's sign-in files and is never a real settings
+//! folder), `work` (an empty scratch folder for the sign-in box) and
+//! `control` (Batonly's state, lock and lease; never handed to the box).
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -83,6 +84,7 @@ impl SharingSignInHome {
         validate_component(friend_id, "friend id")?;
         let container = self.root.join(profile).join(friend_id);
         let home = container.join("home");
+        let signin = container.join("signin");
         let control = container.join("control");
         let work = container.join("work");
         for real in provider.real_settings_paths() {
@@ -90,7 +92,7 @@ impl SharingSignInHome {
                 return Err(SignInError::Invalid("a real settings path is empty".into()));
             }
             let real = resolve_for_compare(&real)?;
-            for candidate in [&self.root, &container, &home, &control, &work] {
+            for candidate in [&self.root, &container, &home, &signin, &control, &work] {
                 if overlaps(candidate, &real) {
                     return Err(SignInError::Invalid(
                         "sharing sign-in folder overlaps a real settings or sign-in path".into(),
@@ -102,6 +104,7 @@ impl SharingSignInHome {
             root: self.root.clone(),
             container,
             home,
+            signin,
             control,
             work,
             profile: profile.to_owned(),
@@ -117,6 +120,7 @@ pub struct SharingFolder {
     root: PathBuf,
     container: PathBuf,
     home: PathBuf,
+    signin: PathBuf,
     control: PathBuf,
     work: PathBuf,
     profile: String,
@@ -131,6 +135,14 @@ impl SharingFolder {
         &self.home
     }
 
+    /// The sharing-only sign-in folder handed to the sign-in box. It holds
+    /// only provider sign-in state, never real settings, and is kept for
+    /// refresh and later friend boxes.
+    #[must_use]
+    pub fn signin(&self) -> &Path {
+        &self.signin
+    }
+
     /// Batonly's control folder (state, lock and lease); never given to a box.
     #[must_use]
     pub fn control(&self) -> &Path {
@@ -143,7 +155,7 @@ impl SharingFolder {
         &self.work
     }
 
-    /// The folder holding `home`, `control` and `work`.
+    /// The folder holding `home`, `signin`, `control` and `work`.
     #[must_use]
     pub fn container(&self) -> &Path {
         &self.container
@@ -201,6 +213,7 @@ impl SharingFolder {
         ensure_private_dir(&profile_dir)?;
         ensure_private_dir(&self.container)?;
         ensure_private_dir(&self.home)?;
+        ensure_private_dir(&self.signin)?;
         ensure_private_dir(&self.control)?;
         ensure_private_dir(&self.work)?;
         Ok(())

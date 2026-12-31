@@ -12,7 +12,8 @@ use batonly_box_signin::{
     SignInUpstream, UpstreamContext,
 };
 use batonly_sandbox::boxed::{
-    BoxError, BoxId, BoxLauncher, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInState,
+    BoxError, BoxId, BoxLauncher, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn,
+    SignInBoxRequest, SignInBoxResult, SignInState,
 };
 
 struct FakeClock {
@@ -89,32 +90,49 @@ struct LaunchCall {
     limits: BoxLimits,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SignInCall {
+    agent: String,
+    friend_folder: PathBuf,
+    settings_home: PathBuf,
+    signin_folder: PathBuf,
+    marker_path: PathBuf,
+    limits: BoxLimits,
+}
+
 struct RecordingLauncher {
     launched: Mutex<Vec<LaunchCall>>,
+    sign_ins: Mutex<Vec<SignInCall>>,
     next: AtomicU64,
-    write_on_launch: AtomicBool,
-    marker: String,
-    token: Mutex<String>,
+    write_on_sign_in: Mutex<Option<String>>,
+    write_on_launch_path: Mutex<Option<(PathBuf, String)>>,
 }
 
 impl RecordingLauncher {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             launched: Mutex::new(Vec::new()),
+            sign_ins: Mutex::new(Vec::new()),
             next: AtomicU64::new(0),
-            write_on_launch: AtomicBool::new(false),
-            marker: ".auth.json".into(),
-            token: Mutex::new(String::new()),
+            write_on_sign_in: Mutex::new(None),
+            write_on_launch_path: Mutex::new(None),
         })
     }
 
-    fn write_on_launch(&self, token: &str) {
-        *self.token.lock().unwrap() = token.into();
-        self.write_on_launch.store(true, Ordering::SeqCst);
+    fn write_on_sign_in(&self, token: &str) {
+        *self.write_on_sign_in.lock().unwrap() = Some(token.into());
+    }
+
+    fn write_on_launch_to(&self, path: PathBuf, token: &str) {
+        *self.write_on_launch_path.lock().unwrap() = Some((path, token.into()));
     }
 
     fn launched(&self) -> Vec<LaunchCall> {
         self.launched.lock().unwrap().clone()
+    }
+
+    fn sign_ins(&self) -> Vec<SignInCall> {
+        self.sign_ins.lock().unwrap().clone()
     }
 }
 
@@ -133,15 +151,45 @@ impl BoxLauncher for RecordingLauncher {
             settings_home: settings_home.to_path_buf(),
             limits,
         });
-        if self.write_on_launch.load(Ordering::SeqCst) {
-            fs::write(
-                settings_home.join(&self.marker),
-                self.token.lock().unwrap().as_bytes(),
-            )
-            .map_err(BoxError::Io)?;
+        if let Some((path, token)) = self.write_on_launch_path.lock().unwrap().clone() {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(BoxError::Io)?;
+            }
+            fs::write(path, token.as_bytes()).map_err(BoxError::Io)?;
         }
         let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(BoxId::new(format!("fake-box-{n}")))
+    }
+
+    fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        self.launched.lock().unwrap().push(LaunchCall {
+            agent: request.agent.to_owned(),
+            friend_folder: request.friend_folder.to_path_buf(),
+            settings_home: request.settings_home.to_path_buf(),
+            limits: request.limits,
+        });
+        self.sign_ins.lock().unwrap().push(SignInCall {
+            agent: request.agent.to_owned(),
+            friend_folder: request.friend_folder.to_path_buf(),
+            settings_home: request.settings_home.to_path_buf(),
+            signin_folder: request.signin_folder.to_path_buf(),
+            marker_path: request.marker_path.to_path_buf(),
+            limits: request.limits,
+        });
+        let token = self.write_on_sign_in.lock().unwrap().clone();
+        if let Some(token) = token {
+            if let Some(parent) = request.marker_path.parent() {
+                fs::create_dir_all(parent).map_err(BoxError::Io)?;
+            }
+            fs::write(request.marker_path, token.as_bytes()).map_err(BoxError::Io)?;
+        }
+        let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = n;
+        Ok(SignInBoxResult {
+            exit_code: Some(0),
+            signed_in: (request.signed_in)(),
+            timed_out: false,
+        })
     }
 }
 
@@ -289,14 +337,16 @@ fn folders_are_separate_from_real_settings_and_each_other() {
 
     let paths: HashSet<PathBuf> = [
         friend_a.home().to_path_buf(),
+        friend_a.signin().to_path_buf(),
         friend_b.home().to_path_buf(),
         friend_a_codex.home().to_path_buf(),
     ]
     .into_iter()
     .collect();
-    assert_eq!(paths.len(), 3);
+    assert_eq!(paths.len(), 4);
     for path in [
         friend_a.home(),
+        friend_a.signin(),
         friend_a.control(),
         friend_a.work(),
         friend_b.home(),
@@ -346,6 +396,7 @@ fn folders_are_separate_from_real_settings_and_each_other() {
     )
     .unwrap();
     assert!(manager.folder().home().is_dir());
+    assert!(manager.folder().signin().is_dir());
     assert!(manager.folder().control().is_dir());
     assert!(manager.folder().work().is_dir());
     assert_eq!(
@@ -358,6 +409,7 @@ fn folders_are_separate_from_real_settings_and_each_other() {
         use std::os::unix::fs::PermissionsExt as _;
         for path in [
             manager.folder().home(),
+            manager.folder().signin(),
             manager.folder().control(),
             manager.folder().work(),
         ] {
@@ -387,29 +439,10 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     )
     .unwrap();
 
-    let start_state = block_on(X0SignIn::start(&manager)).unwrap();
-    assert_eq!(start_state, SignInState::NeedsAttention);
-    let report = manager.report().unwrap();
-    let url = match &report.status {
-        SignInStatus::WaitingForUser { url } => url.clone(),
-        other => panic!("unexpected status: {other:?}"),
-    };
-    assert_eq!(url, "https://example.test/sign-in");
-    assert_eq!(
-        block_on(X0SignIn::state(&manager)).unwrap(),
-        SignInState::NeedsAttention
-    );
-    assert!(!manager.folder().home().join(".auth.json").exists());
-
-    let calls = launcher.launched();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].agent, "claude-code");
-    assert_eq!(calls[0].settings_home, manager.folder().home());
-    assert_eq!(calls[0].friend_folder, manager.folder().work());
-
     let token = "FAKE-TOKEN-one-time-7f3a9c";
-    let marker = manager.folder().home().join(".auth.json");
-    fs::write(&marker, format!("{{\"token\":\"{token}\"}}")).unwrap();
+    launcher.write_on_sign_in(token);
+    let start_state = block_on(X0SignIn::start(&manager)).unwrap();
+    assert_eq!(start_state, SignInState::SignedIn);
     let report = manager.report().unwrap();
     match &report.status {
         SignInStatus::SignedIn {
@@ -424,6 +457,36 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     assert_eq!(
         block_on(X0SignIn::state(&manager)).unwrap(),
         SignInState::SignedIn
+    );
+
+    let calls = launcher.sign_ins();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].agent, "claude-code");
+    assert_eq!(calls[0].friend_folder, manager.folder().work());
+    assert_eq!(calls[0].settings_home, manager.folder().home());
+    assert_eq!(calls[0].signin_folder, manager.folder().signin());
+    assert_eq!(
+        calls[0].marker_path,
+        manager.folder().signin().join(".auth.json")
+    );
+    // The scratch folders are cleaned after sign-in; the sharing-only
+    // sign-in folder keeps the credential for refresh and later friends.
+    assert!(!manager.folder().work().join(".auth.json").exists());
+    assert!(
+        fs::read_dir(manager.folder().work())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        fs::read_dir(manager.folder().home())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(manager.folder().signin().join(".auth.json")).unwrap(),
+        token
     );
 
     let report_json = serde_json::to_string(&report).unwrap();
@@ -443,6 +506,7 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        let marker = manager.folder().signin().join(".auth.json");
         fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
         assert!(matches!(
             manager.report().unwrap().status,
@@ -451,12 +515,79 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
         fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    // With no real box the guard refuses to start the sign-in box.
+    // With no real box the guard refuses to start the sign-in box and leaves
+    // no credential behind.
     let absent = BoxedUpstream::new(Arc::new(NoRealBoxLauncher), limits());
     let refused =
         BoxSignIn::open(&home, provider, "friend-b", Arc::new(absent), clock, cfg).unwrap();
     assert!(matches!(refused.start_sign_in(), Err(SignInError::Box(_))));
+    assert!(!refused.folder().signin().join(".auth.json").exists());
     assert_eq!(launcher.launched().len(), 1);
+    assert_eq!(
+        fs::read(real.join(".auth.json")).unwrap(),
+        b"real-owner-signin"
+    );
+}
+
+#[test]
+fn started_sign_in_waits_for_user_then_reports_signed_in_without_token() {
+    let (_tmp, real, home) = setup();
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let clock = FakeClock::new(2_000_000);
+    let cfg = config();
+    let manager = BoxSignIn::open(
+        &home,
+        provider,
+        "friend-a",
+        FakeUpstream::new(),
+        clock,
+        cfg.clone(),
+    )
+    .unwrap();
+    let start = manager.start_sign_in().unwrap();
+    assert_eq!(start.url, "https://example.test/sign-in");
+    assert_eq!(
+        block_on(X0SignIn::state(&manager)).unwrap(),
+        SignInState::NeedsAttention
+    );
+    match &manager.report().unwrap().status {
+        SignInStatus::WaitingForUser { url } => assert_eq!(url, "https://example.test/sign-in"),
+        other => panic!("unexpected status: {other:?}"),
+    }
+    let token = "FAKE-TOKEN-waiting-3c7e";
+    fs::write(manager.folder().signin().join(".auth.json"), token).unwrap();
+    assert_eq!(
+        block_on(X0SignIn::state(&manager)).unwrap(),
+        SignInState::SignedIn
+    );
+    assert!(!scan_tree_contains(manager.folder().control(), token));
+}
+
+#[test]
+fn failed_interactive_sign_in_cleans_the_sharing_folder_and_reports_signed_out() {
+    let (_tmp, real, home) = setup();
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let launcher = RecordingLauncher::new();
+    let manager = BoxSignIn::open(
+        &home,
+        provider,
+        "friend-a",
+        Arc::new(BoxedUpstream::new(launcher.clone(), limits())),
+        FakeClock::new(2_000_000),
+        config(),
+    )
+    .unwrap();
+    let failed = manager.start_sign_in().unwrap_err();
+    assert!(matches!(failed, SignInError::Upstream(_)));
+    assert_eq!(manager.report().unwrap().status, SignInStatus::SignedOut);
+    assert!(!manager.folder().signin().join(".auth.json").exists());
+    assert!(
+        fs::read_dir(manager.folder().signin())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(launcher.sign_ins().len(), 1);
     assert_eq!(
         fs::read(real.join(".auth.json")).unwrap(),
         b"real-owner-signin"
@@ -485,7 +616,7 @@ fn expired_refresh_runs_one_writer_and_cleans_the_lease() {
         )
         .unwrap(),
     );
-    let marker = manager.folder().home().join(".auth.json");
+    let marker = manager.folder().signin().join(".auth.json");
     let token = "FAKE-TOKEN-refresh-9b2d";
     fs::write(&marker, token).unwrap();
     assert!(matches!(
@@ -599,7 +730,7 @@ fn refresh_failure_releases_the_lock_and_can_retry() {
     )
     .unwrap();
     fs::write(
-        manager.folder().home().join(".auth.json"),
+        manager.folder().signin().join(".auth.json"),
         "FAKE-TOKEN-flaky",
     )
     .unwrap();
@@ -667,8 +798,8 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
     .unwrap();
     let token_a = "FAKE-TOKEN-signout-a";
     let token_b = "FAKE-TOKEN-keep-b";
-    fs::write(manager_a.folder().home().join(".auth.json"), token_a).unwrap();
-    fs::write(manager_b.folder().home().join(".auth.json"), token_b).unwrap();
+    fs::write(manager_a.folder().signin().join(".auth.json"), token_a).unwrap();
+    fs::write(manager_b.folder().signin().join(".auth.json"), token_b).unwrap();
     assert!(matches!(
         manager_b.report().unwrap().status,
         SignInStatus::SignedIn { .. }
@@ -676,10 +807,13 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
 
     let container_a = manager_a.folder().container().to_path_buf();
     let home_a = manager_a.folder().home().to_path_buf();
+    let signin_a = manager_a.folder().signin().to_path_buf();
     manager_a.sign_out().unwrap();
     assert_eq!(manager_a.report().unwrap().status, SignInStatus::SignedOut);
     assert!(home_a.is_dir());
     assert!(fs::read_dir(&home_a).unwrap().next().is_none());
+    assert!(signin_a.is_dir());
+    assert!(fs::read_dir(&signin_a).unwrap().next().is_none());
     assert!(!scan_tree_contains(&container_a, token_a));
     assert!(!manager_a.folder().control().join("refresh.lease").exists());
     for entry in fs::read_dir(manager_a.folder().control()).unwrap() {
@@ -687,7 +821,7 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
         assert!(!name.starts_with(".tmp-"), "leftover temp file: {name}");
     }
     assert_eq!(
-        fs::read_to_string(manager_b.folder().home().join(".auth.json")).unwrap(),
+        fs::read_to_string(manager_b.folder().signin().join(".auth.json")).unwrap(),
         token_b
     );
     assert!(matches!(
@@ -696,7 +830,7 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
     ));
 
     let token_a2 = "FAKE-TOKEN-signin-again";
-    fs::write(manager_a.folder().home().join(".auth.json"), token_a2).unwrap();
+    fs::write(manager_a.folder().signin().join(".auth.json"), token_a2).unwrap();
     assert!(matches!(
         manager_a.report().unwrap().status,
         SignInStatus::SignedIn { .. }
@@ -707,7 +841,7 @@ fn sign_out_and_teardown_clean_only_their_own_folder() {
     assert!(!container_a.exists());
     assert!(container_b.exists());
     assert_eq!(
-        fs::read_to_string(manager_b.folder().home().join(".auth.json")).unwrap(),
+        fs::read_to_string(manager_b.folder().signin().join(".auth.json")).unwrap(),
         token_b
     );
     assert_eq!(
@@ -734,17 +868,18 @@ fn boxed_refresh_launches_box_and_updates_expiry_without_token() {
         cfg.clone(),
     )
     .unwrap();
+    launcher.write_on_sign_in("FAKE-TOKEN-box-first");
     manager.start_sign_in().unwrap();
-    let marker = manager.folder().home().join(".auth.json");
+    let marker = manager.folder().signin().join(".auth.json");
     let first_token = "FAKE-TOKEN-box-first";
-    fs::write(&marker, first_token).unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), first_token);
     assert!(matches!(
         manager.report().unwrap().status,
         SignInStatus::SignedIn { .. }
     ));
     manager.force_expire().unwrap();
     let refreshed_token = "FAKE-TOKEN-box-refresh-2";
-    launcher.write_on_launch(refreshed_token);
+    launcher.write_on_launch_to(marker.clone(), refreshed_token);
     let outcome = manager.refresh_if_needed().unwrap();
     assert_eq!(
         outcome,
@@ -791,7 +926,7 @@ fn starting_sign_in_again_clears_the_old_home() {
         config(),
     )
     .unwrap();
-    let marker = manager.folder().home().join(".auth.json");
+    let marker = manager.folder().signin().join(".auth.json");
     let old_token = "FAKE-TOKEN-old-signin-cleared";
     fs::write(&marker, old_token).unwrap();
     assert!(matches!(
@@ -800,6 +935,12 @@ fn starting_sign_in_again_clears_the_old_home() {
     ));
     manager.start_sign_in().unwrap();
     assert!(!marker.exists());
+    assert!(
+        fs::read_dir(manager.folder().signin())
+            .unwrap()
+            .next()
+            .is_none()
+    );
     assert!(
         fs::read_dir(manager.folder().home())
             .unwrap()
@@ -827,7 +968,7 @@ fn symlinked_marker_is_refused_and_sign_out_does_not_follow_it() {
         config(),
     )
     .unwrap();
-    let marker = manager.folder().home().join(".auth.json");
+    let marker = manager.folder().signin().join(".auth.json");
     std::os::unix::fs::symlink(real.join(".auth.json"), &marker).unwrap();
     assert!(matches!(manager.report(), Err(SignInError::Provider(_))));
     manager.sign_out().unwrap();

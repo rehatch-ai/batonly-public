@@ -36,7 +36,8 @@ pub use boxed::profile::{
 };
 pub use boxed::{
     BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, NoRealBoxLauncher, SignIn,
-    SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
+    SignInBoxRequest, SignInBoxResult, SignInState, Skill, Skills, TaskFile, TaskRecord,
+    TaskResult, TaskRunner,
 };
 pub use pull::PullLimit;
 pub use spec::{EgressEntry, ImageRef, Resources, SandboxName, SandboxSpec};
