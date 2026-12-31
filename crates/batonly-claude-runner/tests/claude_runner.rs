@@ -8,15 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use batonly_claude_runner::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
-use batonly_claude_runner::x0::{
-    AgentSpec, BoxLimits, CLAUDE_ALLOWED_HOSTS, MissingBoxLauncher, SkillInfo,
-};
 use batonly_claude_runner::{
-    BoxContext, CLAUDE_ARGS, ClaudeRunner, CredentialsError, RunStatus, RunnerError, ShareOutcome,
-    TaskFile, TaskRequest, credentials_path, force_token_expiry, now_unix_ms, read_token_expiry,
-    refresh_needed, share_credentials, token_is_expired,
+    AgentSpec, BoxContext, BoxError, BoxLimits, CLAUDE_ALLOWED_HOSTS, CLAUDE_ARGS, ClaudeRunner,
+    CredentialsError, NoRealBoxLauncher, RunStatus, RunnerError, ShareOutcome, Skill, TaskControl,
+    TaskFile, TaskRequest, TaskRunRequest, credentials_path, force_token_expiry, now_unix_ms,
+    read_token_expiry, refresh_needed, share_credentials, token_is_expired,
 };
+use batonly_sandbox::boxed::TaskRunner;
+use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -201,12 +200,7 @@ async fn success_captures_args_env_answer_files_and_record() {
     let gate = Arc::new(FakeGate::new(43_123));
     let sign_in = Arc::new(FakeSignIn::signed_in());
     let limits = BoxLimits::default();
-    let runner = ClaudeRunner::new(
-        launcher.clone(),
-        gate.clone(),
-        sign_in.clone(),
-        limits.clone(),
-    );
+    let runner = ClaudeRunner::new(launcher.clone(), gate.clone(), sign_in.clone(), limits);
     let text = "Do the thing\nwith a second line\n";
     let result = runner
         .run_task(fx.request(text, default_inputs()))
@@ -329,10 +323,11 @@ async fn success_captures_args_env_answer_files_and_record() {
         assert_eq!(value, "http://127.0.0.1:43123");
     }
 
-    let expected_hosts: Vec<String> = CLAUDE_ALLOWED_HOSTS
+    let mut expected_hosts: Vec<String> = CLAUDE_ALLOWED_HOSTS
         .iter()
         .map(|host| (*host).to_owned())
         .collect();
+    expected_hosts.sort();
     assert_eq!(gate.host_calls(), vec![expected_hosts]);
     assert_eq!(gate.opens(), 1);
     assert_eq!(gate.closes(), 1);
@@ -521,7 +516,7 @@ async fn missing_real_launcher_refuses_to_run() {
     let gate = Arc::new(FakeGate::new(43_126));
     let sign_in = Arc::new(FakeSignIn::signed_in());
     let runner = ClaudeRunner::new(
-        Arc::new(MissingBoxLauncher),
+        Arc::new(NoRealBoxLauncher),
         gate.clone(),
         sign_in,
         BoxLimits::default(),
@@ -909,7 +904,7 @@ async fn request_validation_and_input_limits_refuse_before_gate_or_spawn() {
     let gate = Arc::new(FakeGate::new(43_130));
     let sign_in = Arc::new(FakeSignIn::signed_in());
     let mut limits = BoxLimits::default();
-    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, limits.clone());
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, limits);
 
     let cases: Vec<TaskRequest> = vec![
         fx.request(
@@ -983,7 +978,7 @@ async fn request_validation_and_input_limits_refuse_before_gate_or_spawn() {
         Arc::new(FakeBoxLauncher::new()),
         gate.clone(),
         Arc::new(FakeSignIn::signed_in()),
-        limits.clone(),
+        limits,
     );
     let error = runner_small_count
         .run_task(fx.request(
@@ -1009,7 +1004,7 @@ async fn request_validation_and_input_limits_refuse_before_gate_or_spawn() {
         Arc::new(FakeBoxLauncher::new()),
         gate.clone(),
         Arc::new(FakeSignIn::signed_in()),
-        limits.clone(),
+        limits,
     );
     let error = runner_small_file
         .run_task(fx.request(
@@ -1113,11 +1108,13 @@ async fn switched_on_skills_are_copied_and_stale_skills_removed() {
     fs::write(fx.settings.join("skills/old.txt"), "old").unwrap();
     let skills = Arc::new(FakeSkills::new(
         vec![
-            SkillInfo {
+            Skill {
+                id: "on".to_owned(),
                 name: "on".to_owned(),
                 switched_on: true,
             },
-            SkillInfo {
+            Skill {
+                id: "off".to_owned(),
                 name: "off".to_owned(),
                 switched_on: false,
             },
@@ -1490,4 +1487,114 @@ fn credential_helpers_read_force_and_share() {
         read_token_expiry(&top.base.join("absent")),
         Err(CredentialsError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn shared_task_runner_runs_with_paths_and_stops() {
+    let fx = Fixture::new();
+    fx.write_credentials(now_unix_ms() + 3_600_000);
+    fx.write_success_cli();
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(43_140));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
+    let request = TaskRunRequest {
+        id: "run-1".into(),
+        agent: AgentSpec::claude(fx.cli.clone()),
+        context: batonly_claude_runner::SignInContext {
+            friend_folder: fx.friend.clone(),
+            settings_home: fx.settings.clone(),
+            sign_in_folder: fx.share.clone(),
+        },
+        text: "shared".into(),
+        files: default_inputs()
+            .into_iter()
+            .map(|file| batonly_sandbox::boxed::TaskFile::new(file.name, file.bytes))
+            .collect(),
+        timeout: None,
+    };
+    let result = TaskRunner::run_task(&runner, request, TaskControl::new())
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "Hello from fake claude");
+    assert_eq!(result.record.id, "run-1");
+    assert_eq!(result.record.summary, "Completed");
+    assert_eq!(
+        result
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["note.txt", "out/nested.txt", "result.txt"]
+    );
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
+
+    assert!(matches!(
+        TaskRunner::run(&ClaudeRunner::refusing(), "x", &[])
+            .await
+            .unwrap_err(),
+        BoxError::Invalid(_)
+    ));
+
+    let fx2 = Fixture::new();
+    let (launcher2, gate2, sign_in2) = fx2.ready();
+    fx2.write_cli(
+        r#"
+printf '%s' "$$" > "{CAP}/pid"
+while :; do sleep 1; done
+"#,
+    );
+    let runner2 = Arc::new(ClaudeRunner::new(
+        launcher2,
+        gate2.clone(),
+        sign_in2,
+        BoxLimits::default(),
+    ));
+    let request2 = TaskRunRequest {
+        id: "run-2".into(),
+        agent: AgentSpec::claude(fx2.cli.clone()),
+        context: batonly_claude_runner::SignInContext {
+            friend_folder: fx2.friend.clone(),
+            settings_home: fx2.settings.clone(),
+            sign_in_folder: fx2.share.clone(),
+        },
+        text: "stop".into(),
+        files: Vec::new(),
+        timeout: Some(Duration::from_secs(30)),
+    };
+    let control = TaskControl::new();
+    let control2 = control.clone();
+    let handle =
+        tokio::spawn(async move { TaskRunner::run_task(&*runner2, request2, control2).await });
+    let pid_path = fx2.capture.join("pid");
+    let mut seen = false;
+    for _ in 0..300 {
+        if pid_path.exists() {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(seen, "agent did not start");
+    control.stop();
+    let error = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    match error {
+        BoxError::Task(message) => assert!(message.contains("stopped"), "{message}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    let pid = read_pid(&pid_path);
+    for _ in 0..200 {
+        if !process_alive(pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!process_alive(pid));
+    assert_eq!(gate2.opens(), 1);
+    assert_eq!(gate2.closes(), 1);
 }

@@ -12,7 +12,8 @@ use batonly_box_signin::{
     SignInUpstream, UpstreamContext,
 };
 use batonly_sandbox::boxed::{
-    BoxError, BoxId, BoxLauncher, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInState,
+    BoxError, BoxId, BoxLauncher, BoxLimits, NoRealBoxLauncher, SignIn as X0SignIn, SignInContext,
+    SignInState,
 };
 
 struct FakeClock {
@@ -39,15 +40,16 @@ fn limits() -> BoxLimits {
         memory_mib: 256,
         wall_clock: Duration::from_secs(60),
         max_output_bytes: 1024 * 1024,
+        ..BoxLimits::default()
     }
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(future)
+fn context_for(manager: &BoxSignIn) -> SignInContext {
+    SignInContext {
+        friend_folder: manager.folder().work().to_path_buf(),
+        settings_home: manager.folder().home().to_path_buf(),
+        sign_in_folder: manager.folder().home().to_path_buf(),
+    }
 }
 
 fn config() -> BoxSignInConfig {
@@ -371,6 +373,35 @@ fn folders_are_separate_from_real_settings_and_each_other() {
 }
 
 #[test]
+fn x0_sign_in_requires_the_matching_sharing_home_context() {
+    let (_tmp, real, home) = setup();
+    let provider = provider_for("claude-code", "claude-code", &real);
+    let clock = FakeClock::new(2_000_000);
+    let manager = BoxSignIn::open(
+        &home,
+        provider,
+        "friend-a",
+        FakeUpstream::new(),
+        clock,
+        config(),
+    )
+    .unwrap();
+    let wrong = SignInContext {
+        friend_folder: manager.folder().work().to_path_buf(),
+        settings_home: manager.folder().home().to_path_buf(),
+        sign_in_folder: manager.folder().control().to_path_buf(),
+    };
+    assert!(matches!(
+        X0SignIn::state(&manager, &wrong).unwrap_err(),
+        BoxError::Invalid(_)
+    ));
+    assert!(matches!(
+        X0SignIn::start(&manager, &wrong).unwrap_err(),
+        BoxError::Invalid(_)
+    ));
+}
+
+#[test]
 fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     let (_tmp, real, home) = setup();
     let provider = provider_for("claude-code", "claude-code", &real);
@@ -387,7 +418,8 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     )
     .unwrap();
 
-    let start_state = block_on(X0SignIn::start(&manager)).unwrap();
+    let context = context_for(&manager);
+    let start_state = X0SignIn::start(&manager, &context).unwrap();
     assert_eq!(start_state, SignInState::NeedsAttention);
     let report = manager.report().unwrap();
     let url = match &report.status {
@@ -396,7 +428,7 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
     };
     assert_eq!(url, "https://example.test/sign-in");
     assert_eq!(
-        block_on(X0SignIn::state(&manager)).unwrap(),
+        X0SignIn::state(&manager, &context).unwrap(),
         SignInState::NeedsAttention
     );
     assert!(!manager.folder().home().join(".auth.json").exists());
@@ -422,7 +454,7 @@ fn one_time_sign_in_uses_box_and_reports_state_without_token() {
         other => panic!("unexpected status: {other:?}"),
     }
     assert_eq!(
-        block_on(X0SignIn::state(&manager)).unwrap(),
+        X0SignIn::state(&manager, &context).unwrap(),
         SignInState::SignedIn
     );
 

@@ -486,8 +486,8 @@ fn links_are_never_followed_or_copied() {
     );
 }
 
-#[tokio::test]
-async fn the_x0_interface_and_agent_home_resolution_work() {
+#[test]
+fn the_x0_interface_and_agent_home_resolution_work() {
     use batonly_sandbox::boxed::{Skill, Skills};
     let t = tempfile::tempdir().unwrap();
     let claude = AgentHome::new(AgentKind::ClaudeCode, t.path().join("claude"));
@@ -495,7 +495,7 @@ async fn the_x0_interface_and_agent_home_resolution_work() {
     let store = BoxSkills::new(t.path().join("state"));
     let handle = AgentSkills::new(store.clone(), claude.clone());
     let skills: &dyn Skills = &handle;
-    let rows = skills.list().await.unwrap();
+    let rows = skills.list().unwrap();
     assert_eq!(
         rows,
         [Skill {
@@ -505,10 +505,16 @@ async fn the_x0_interface_and_agent_home_resolution_work() {
         }]
     );
     store.set_enabled(&claude, "tone", true).unwrap();
-    let rows = skills.list().await.unwrap();
+    let rows = skills.list().unwrap();
     assert!(rows[0].switched_on);
-    let folder = skills.switched_on_folder().await.unwrap();
+    let folder = skills
+        .switched_on_folder()
+        .unwrap()
+        .expect("switched-on folder");
     assert!(folder.join("tone/SKILL.md").is_file());
+    store.set_enabled(&claude, "tone", false).unwrap();
+    assert!(skills.switched_on_folder().unwrap().is_none());
+    store.set_enabled(&claude, "tone", true).unwrap();
     // The setup UI's rows and toggle go through the same store.
     assert_eq!(names(&handle.rows().unwrap()), ["tone"]);
     assert!(handle.set_enabled("tone", false).unwrap());

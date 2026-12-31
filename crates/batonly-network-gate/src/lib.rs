@@ -31,23 +31,7 @@ pub use net::{NonPublicReason, is_public_ip, non_public_reason};
 pub use server::LocalGate;
 pub use x0::{Agent, AllowedHost, GateError, GatePort, NetworkGate};
 
-/// Provider hosts Claude Code may reach through the gate.
-///
-/// The exact hosts from the box allowlist; no wildcards. Add a host only
-/// after recording why, and only if it is provider-owned.
-pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
-    "api.anthropic.com",
-    "console.anthropic.com",
-    "platform.claude.com",
-    "claude.ai",
-    "statsig.anthropic.com",
-];
-
-/// Provider hosts Codex may reach through the gate.
-///
-/// The exact hosts from the box allowlist; no wildcards. Add a host only
-/// after recording why, and only if it is provider-owned.
-pub const CODEX_ALLOWED_HOSTS: &[&str] = &["api.openai.com", "auth.openai.com", "chatgpt.com"];
+pub use batonly_sandbox::boxed::{CLAUDE_ALLOWED_HOSTS, CODEX_ALLOWED_HOSTS};
 
 /// Returns the exact provider host allowlist for `agent`.
 #[must_use]
@@ -62,6 +46,38 @@ pub fn allowed_hosts_for_agent(agent: Agent) -> Vec<AllowedHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_gate_implements_the_shared_boxed_gate_with_close() {
+        use batonly_sandbox::boxed::NetworkGate as BoxedGate;
+
+        let gate = LocalGate::new();
+        let hosts = vec!["api.example.com".to_owned()];
+        let port = BoxedGate::open(&gate, &hosts).unwrap();
+        assert_eq!(port.get(), gate.port().unwrap());
+        assert_eq!(BoxedGate::open(&gate, &hosts).unwrap(), port);
+        assert!(matches!(
+            BoxedGate::open(&gate, &[]),
+            Err(batonly_sandbox::boxed::BoxError::HostNotAllowed(_))
+        ));
+        assert!(matches!(
+            BoxedGate::open(&gate, &["not a host".to_owned()]),
+            Err(batonly_sandbox::boxed::BoxError::HostNotAllowed(_))
+        ));
+        BoxedGate::close(&gate).unwrap();
+        assert!(gate.port().is_none());
+    }
+
+    #[test]
+    fn claude_gate_allowlist_includes_platform_claude_and_statsig() {
+        assert!(CLAUDE_ALLOWED_HOSTS.contains(&"platform.claude.com"));
+        assert!(CLAUDE_ALLOWED_HOSTS.contains(&"statsig.anthropic.com"));
+        assert!(
+            allowed_hosts_for_agent(Agent::ClaudeCode)
+                .iter()
+                .any(|host| host.0 == "platform.claude.com")
+        );
+    }
 
     #[test]
     fn per_agent_allowlists_are_exact_and_valid() {

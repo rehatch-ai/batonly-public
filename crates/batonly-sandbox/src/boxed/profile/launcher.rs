@@ -27,7 +27,10 @@ use async_trait::async_trait;
 use super::{
     ProfileAgent, ProfileRequest, reject_inside_sensitive, render_profile, validate_box_path,
 };
-use crate::boxed::{BoxError, BoxId, BoxLauncher, BoxLimits, require_real_box, resolve_box_path};
+use crate::boxed::{
+    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PreparedBox,
+    require_real_box, resolve_box_path,
+};
 
 /// The system Seatbelt launcher used by the real backend.
 pub const SYSTEM_SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -185,6 +188,11 @@ impl MacBoxLauncher {
         let mut request = self.template.clone();
         request.friend_folder = friend_folder.to_path_buf();
         request.settings_home = settings_home.to_path_buf();
+        self.prepare_request(&request)
+    }
+
+    fn prepare_request(&self, request: &ProfileRequest) -> Result<PreparedMacBox, BoxError> {
+        let mut request = request.clone();
         validate_request_paths(&request, Some(&self.session_root))?;
         request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
         request.friend_folder = resolve_existing_friend(&request.friend_folder)?;
@@ -384,6 +392,74 @@ impl BoxLauncher for MacBoxLauncher {
     ) -> Result<BoxId, BoxError> {
         self.prepare(agent, friend_folder, settings_home, limits)
             .map(|prepared| prepared.id)
+    }
+
+    fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
+        let requested = ProfileAgent::from_launch_name(&agent.name)?;
+        if requested != self.template.agent {
+            return Err(BoxError::Invalid(format!(
+                "launcher is configured for {}, not {}",
+                self.template.agent.as_str(),
+                agent.name
+            )));
+        }
+        self.check_backend()
+    }
+
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        let profile_agent = ProfileAgent::from_launch_name(&request.agent.name)?;
+        if profile_agent != self.template.agent {
+            return Err(BoxError::Invalid(format!(
+                "launcher is configured for {}, not {}",
+                self.template.agent.as_str(),
+                request.agent.name
+            )));
+        }
+        request.limits.check()?;
+        self.check_backend()?;
+        if command.program != request.agent.program {
+            return Err(BoxError::Invalid(
+                "command program must be the boxed agent program".into(),
+            ));
+        }
+        if command.cwd != request.friend_folder {
+            return Err(BoxError::Invalid(
+                "command working folder must be the friend folder".into(),
+            ));
+        }
+        let mut profile = self.template.clone();
+        profile.agent = profile_agent;
+        profile.gate_port = request.gate_port;
+        profile.friend_folder = request.friend_folder;
+        profile.settings_home = request.settings_home;
+        profile.signin_folder = request.sign_in_folder;
+        profile.agent_program.clone_from(&request.agent.program);
+        if let Some(skills_folder) = request.skills_folder {
+            profile.skills_folder = skills_folder;
+        }
+        if profile_agent == ProfileAgent::Codex {
+            let codex_root = profile.real_home.join(".codex");
+            if request.agent.program.starts_with(&codex_root) {
+                let parent = request.agent.program.parent().ok_or_else(|| {
+                    BoxError::Invalid("codex program path has no parent folder".into())
+                })?;
+                if parent == codex_root {
+                    return Err(BoxError::Invalid(
+                        "codex program must be inside a program folder under ~/.codex, not ~/.codex itself"
+                            .into(),
+                    ));
+                }
+                profile.codex_program_dir = Some(parent.to_path_buf());
+            }
+        }
+        let prepared = self.prepare_request(&profile)?;
+        let wrapped = CommandSpec {
+            program: prepared.sandbox_exec.clone(),
+            args: prepared.command_args(&command.program, &command.args),
+            env: command.env,
+            cwd: command.cwd,
+        };
+        Ok(PreparedBox { command: wrapped })
     }
 }
 
@@ -1163,6 +1239,140 @@ mod tests {
             BoxError::Invalid(_)
         ));
         assert!(!log.exists());
+    }
+
+    #[test]
+    fn shared_launcher_prepare_wraps_command_with_request_profile() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let (launcher, log, _env_log) = fake_launcher(&fixture, ProfileAgent::ClaudeCode, "exit 0");
+        let agent = AgentSpec::claude(fixture.program.clone());
+        BoxLauncher::check_ready(&launcher, &agent).unwrap();
+        let custom_skills = fixture.root.join("data/skills/custom");
+        fs::create_dir_all(&custom_skills).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert(
+            OsString::from("HOME"),
+            fixture.settings.as_os_str().to_os_string(),
+        );
+        let command = CommandSpec {
+            program: fixture.program.clone(),
+            args: vec![OsString::from("-p"), OsString::from("--verbose")],
+            env: env.clone(),
+            cwd: fixture.friend.clone(),
+        };
+        let request = BoxRequest {
+            agent,
+            friend_folder: fixture.friend.clone(),
+            settings_home: fixture.settings.clone(),
+            sign_in_folder: fixture.signin.clone(),
+            gate_port: GatePort::new(19_090).unwrap(),
+            limits: BoxLimits::default(),
+            skills_folder: Some(custom_skills.clone()),
+        };
+        let prepared = BoxLauncher::prepare(&launcher, request, command).unwrap();
+        assert_eq!(
+            prepared.command.program,
+            fixture.root.join("fake-sandbox-exec")
+        );
+        assert_eq!(prepared.command.cwd, fixture.friend);
+        assert_eq!(prepared.command.env, env);
+        assert_eq!(prepared.command.args[0], OsString::from("-f"));
+        let profile_path = PathBuf::from(&prepared.command.args[1]);
+        assert_eq!(prepared.command.args[2], fixture.program.as_os_str());
+        assert_eq!(
+            &prepared.command.args[3..],
+            &[OsString::from("-p"), OsString::from("--verbose")]
+        );
+        let profile = fs::read_to_string(&profile_path).unwrap();
+        assert!(profile.contains("(remote ip \"localhost:19090\")"));
+        assert!(profile.contains(&format!("(subpath \"{}\")", custom_skills.display())));
+        assert!(log.is_file());
+
+        let wrong_agent = AgentSpec::codex(fixture.program.clone());
+        assert!(matches!(
+            BoxLauncher::check_ready(&launcher, &wrong_agent).unwrap_err(),
+            BoxError::Invalid(_)
+        ));
+        let wrong_program = CommandSpec {
+            program: fixture.root.join("other"),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: fixture.friend.clone(),
+        };
+        let request = BoxRequest {
+            agent: AgentSpec::claude(fixture.program.clone()),
+            friend_folder: fixture.friend.clone(),
+            settings_home: fixture.settings.clone(),
+            sign_in_folder: fixture.signin.clone(),
+            gate_port: GatePort::new(19_090).unwrap(),
+            limits: BoxLimits::default(),
+            skills_folder: None,
+        };
+        assert!(matches!(
+            BoxLauncher::prepare(&launcher, request, wrong_program.clone()).unwrap_err(),
+            BoxError::Invalid(_)
+        ));
+        let mut wrong_program = wrong_program;
+        wrong_program.program = fixture.program.clone();
+        wrong_program.cwd = fixture.root.clone();
+        let request = BoxRequest {
+            agent: AgentSpec::claude(fixture.program.clone()),
+            friend_folder: fixture.friend.clone(),
+            settings_home: fixture.settings.clone(),
+            sign_in_folder: fixture.signin.clone(),
+            gate_port: GatePort::new(19_090).unwrap(),
+            limits: BoxLimits::default(),
+            skills_folder: None,
+        };
+        assert!(matches!(
+            BoxLauncher::prepare(&launcher, request, wrong_program).unwrap_err(),
+            BoxError::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn shared_launcher_prepare_derives_codex_program_folder_and_terminal_delta() {
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let program_dir = fixture.real_home.join(".codex").join("bin");
+        fs::create_dir_all(&program_dir).unwrap();
+        let program = program_dir.join("codex");
+        write_executable(&program, "#!/bin/sh\nexit 0\n");
+        let mut template = template(&fixture, ProfileAgent::Codex);
+        template.sign_in_flow = true;
+        let log = fixture.root.join("sandbox.args");
+        let env_log = fixture.root.join("sandbox.env");
+        let sandbox = fixture.root.join("fake-sandbox-exec");
+        write_script(&sandbox, &log, &env_log, "exit 0");
+        let launcher = MacBoxLauncher::for_test(template, &sandbox)
+            .with_session_root(&fixture.session_root)
+            .with_preflight_timeout(Duration::from_secs(2));
+        let agent = AgentSpec::codex(program.clone());
+        BoxLauncher::check_ready(&launcher, &agent).unwrap();
+        let command = CommandSpec {
+            program: program.clone(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: fixture.friend.clone(),
+        };
+        let request = BoxRequest {
+            agent,
+            friend_folder: fixture.friend.clone(),
+            settings_home: fixture.settings.clone(),
+            sign_in_folder: fixture.signin.clone(),
+            gate_port: GatePort::new(18_080).unwrap(),
+            limits: BoxLimits::default(),
+            skills_folder: Some(fixture.skills.clone()),
+        };
+        let prepared = BoxLauncher::prepare(&launcher, request, command).unwrap();
+        let profile_path = PathBuf::from(&prepared.command.args[1]);
+        let profile = fs::read_to_string(profile_path).unwrap();
+        assert!(profile.contains("production codex profile"));
+        assert!(profile.contains("Codex shell-installer program folder only"));
+        assert!(profile.contains(&format!("(subpath \"{}\")", program_dir.display())));
+        assert!(profile.contains("(allow file-read-metadata (literal \"/etc\"))"));
+        assert!(profile.contains("(regex #\"^/dev/ttys[0-9]+$\")"));
+        let real_codex = fixture.real_home.join(".codex");
+        assert!(profile.contains(&format!("(subpath \"{}\")", real_codex.display())));
     }
 
     #[tokio::test]
