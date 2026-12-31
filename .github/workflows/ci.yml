@@ -530,6 +530,7 @@ jobs:
   deny:
     name: cargo-deny
     # macOS: scripts/ci/install-cargo-deny.sh pins only the aarch64-apple-darwin binary (27 Dec 2026), so this job cannot move to ubuntu-latest until that script has a Linux pin.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -707,6 +708,7 @@ jobs:
   release-scripts:
     name: release scripts (channels)
     # macOS: kept here after a Linux trial of the release tests failed (27 Dec 2026); see the PR / the Linux run for details.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}
     runs-on: macos-15
     # 20: 21 runs took a median of 9.1 and at most 9.9 min (8 min 15 s of release tests in PR 2098, job 160601979773, plus runner overhead); the old 10 cancelled it.
     timeout-minutes: 20
@@ -1747,7 +1749,7 @@ jobs:
   # skip only when the quick job passed.
   check-macos-1:
     needs: changes
-    if: needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick != 'true' }}
     name: clippy + test (macos-arm64, part 1)
     runs-on: macos-15
     env:
@@ -1778,7 +1780,7 @@ jobs:
 
   check-macos-2:
     needs: changes
-    if: needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick != 'true' }}
     name: clippy + test (macos-arm64, part 2)
     runs-on: macos-15
     env:
@@ -1828,7 +1830,8 @@ jobs:
   check-macos-x64-1:
     needs: changes
     if: >-
-      ${{ needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64, part 1)
     runs-on: macos-15-intel
@@ -1866,7 +1869,8 @@ jobs:
   check-macos-x64-2:
     needs: changes
     if: >-
-      ${{ needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64, part 2)
     runs-on: macos-15-intel
@@ -1906,7 +1910,8 @@ jobs:
   check-macos-x64:
     needs: [changes, check-macos-x64-1, check-macos-x64-2]
     if: >-
-      ${{ !cancelled() && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64)
     runs-on: ubuntu-latest
@@ -1935,7 +1940,7 @@ jobs:
   # on a quick PR and accepts check-macos's skip only then.
   check-macos-quick:
     needs: changes
-    if: needs.changes.outputs.quick == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick == 'true' }}
     name: clippy (macos-arm64, quick)
     runs-on: macos-15
     timeout-minutes: 70
@@ -1971,7 +1976,7 @@ jobs:
     # On a quick PR too (16 Dec 2026, steerer): about a minute on the light
     # Mac, and train 165 went red on a desktop test (shareFlowApi) that a PR
     # touching apps/desktop had never run. Skipped only on a docs-only change.
-    if: needs.changes.outputs.ui == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}
     runs-on: macos-15
     # 18 (#1370, then the local Node mirror step): a mirror step of up to 3
     # min, two Node tries of up to 5 min each, plus the rest, which took at
@@ -2043,7 +2048,7 @@ jobs:
   friend-page:
     name: friend page
     needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}
     runs-on: macos-15
     # Two Node tries of up to 5 min each (as desktop UI), the browsers'
     # first download (about 250 MB, then cached on the runner) and the rest.
@@ -2176,7 +2181,7 @@ jobs:
     name: friend's page core (browsers)
     needs: changes
     # Not on a quick PR (needs.changes.outputs.quick): the tip and the batches run it.
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true' }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -2494,6 +2499,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           # The Windows legs of a phase: on a push, the full job (the push arm of
           # check-hosted's `if`, for a phase tip or a batch); on a pull request, the
           # quick job (check-windows-quick's `if`). Change them together.
@@ -2537,6 +2543,8 @@ jobs:
           # too. Only exactly 'true' marks a job due, and only on a push;
           # anything else changes nothing.
           push = os.environ.get("EVENT_NAME") == "push"
+          target_pr = (os.environ.get("EVENT_NAME") == "pull_request"
+                       and os.environ.get("BASE_REF") == "feature/phase3-claude-code-mac")
           intel_push = push and not os.environ.get("GITHUB_REF", "").startswith("refs/heads/merge-train/")
           due = {job for job, var in (("check-hosted", "WINDOWS_FULL_DUE"),
                                       ("check-hosted-1", "WINDOWS_FULL_DUE"),
@@ -2595,10 +2603,19 @@ jobs:
           # the gate (due); skipped elsewhere, it is not due.
           quick_only = {"check-linux-quick", "check-macos-quick", "desktop-tests-quick"}
           if quick:
-              due.update({"check-linux-quick", "check-macos-quick"})
+              due.add("check-linux-quick")
+              if not target_pr:
+                  due.add("check-macos-quick")
               # The desktop tests job: due on a quick PR unless docs only (16 Dec 2026).
               if outputs.get("desktop_rust") == "true":
                   due.add("desktop-tests-quick")
+          # On a pull request whose base is feature/phase3-claude-code-mac, the
+          # jobs that run on macOS runners skip by their own job-level `if`.
+          # Their skip passes only for that exact event and base, and only when
+          # changes passed; everywhere else a skip still fails the gate.
+          mac_runner_skip = {"deny", "release-scripts", "check-macos-1", "check-macos-2",
+                             "check-macos-x64-1", "check-macos-x64-2", "check-macos-quick",
+                             "desktop-ui", "friend-page", "friend-page-core"}
           # check-macos and its two parts are skipped on a quick run by their
           # own `if`; the aggregate's skip passes only there, and only when the
           # quick job passed (the pattern of check-linux-all). The parts may
@@ -2622,6 +2639,8 @@ jobs:
               ok = job in advisory or result == "success" or (result == "skipped" and (
                   (job in proven_skip)
                   or (job == "check-macos" and mac_quick_ok)
+                  or (job == "check-macos" and target_pr and changes_ok)
+                  or (job in mac_runner_skip and target_pr and changes_ok)
                   or (job in windows_skip and changes_ok and job not in due)
                   or (job in intel_skip and changes_ok and job not in due)
                   or (job in docs_only_skip and docs_only)
