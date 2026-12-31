@@ -287,6 +287,20 @@ impl BoxFixture {
             use std::os::unix::fs::PermissionsExt as _;
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [
+                &box_data,
+                &box_data.join("sharing"),
+                &box_data.join("sharing/claude-code"),
+                &box_data.join("sharing/claude-code/owner"),
+                &box_data.join("switched-on"),
+                &box_data.join("switched-on/claude-code"),
+            ] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
         fs::write(
             box_data.join("box-setup.json"),
             serde_json::to_vec_pretty(&json!({
@@ -302,6 +316,15 @@ impl BoxFixture {
             .unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(
+                box_data.join("box-setup.json"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
         Self {
             dir,
             connector_data,
