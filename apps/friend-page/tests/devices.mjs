@@ -95,6 +95,10 @@ async function open(browser, options = {}) {
   return { context, page, errors };
 }
 
+// Two animation frames: the first frame commits the new layout and touch-action to the compositor, the second runs
+// after it. Native touch scrolling uses that committed state, not the main thread's DOM (C41).
+const committed = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const nextFrame = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 // The focused element, as a short name: its class and its words.
 const focused = (page) => page.evaluate(() => {
   const a = document.activeElement;
@@ -337,6 +341,7 @@ try {
           // By touch: touch events, as a phone sends them (the card takes the gesture: touch-action none).
           const { context, page } = await open(browser, { viewport: { width: 375, height: 667 }, reducedMotion: motion, hasTouch: true, isMobile: true });
           await page.evaluate(() => window.draw("filled"));
+          await committed(page);
           const box = await page.locator(".crd").boundingBox();
           const x = box.x + box.width / 2;
           const y = box.y + box.height / 2;
@@ -348,13 +353,29 @@ try {
           expect(touched === "pass_card", `${what}: a slide up by touch passes the card (${touched})`);
           // A front taller than its face: one finger scrolls the card, and nothing is passed.
           await page.evaluate(() => { window.draw("tall"); });
+          // The tall front is measured and the slide taken off before the finger starts; then let the compositor
+          // commit that layout and touch-action (with reduced motion no transition frames run to carry it).
+          await page.waitForFunction(() => {
+            const card = document.querySelector(".hands-card");
+            const stage = document.querySelector(".pass-stage");
+            return !!card && !!stage && stage.hasAttribute("data-no-slide") && card.scrollHeight > card.clientHeight;
+          });
+          await committed(page);
           const tb = await page.locator(".hands-card").boundingBox();
           const tx = tb.x + tb.width / 2;
           const ty = tb.y + tb.height * 0.8;
           await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: tx, y: ty }] });
-          for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: tx, y: ty - (120 * i) / 12 }] });
+          for (let i = 1; i <= 12; i++) {
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: tx, y: ty - (120 * i) / 12 }] });
+            await nextFrame(page); // a finger's moves arrive a frame apart, not coalesced into one input burst
+          }
           await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-          await page.waitForTimeout(300);
+          // Native scrolling is asynchronous: wait for the card to scroll (if it never does, the check below fails with top 0).
+          await page.waitForFunction(() => {
+            const card = document.querySelector(".hands-card");
+            const face = document.querySelector(".face.ft");
+            return card.scrollTop + face.scrollTop > 0;
+          }, null, { timeout: 2000 }).catch(() => {});
           const scrolled = await page.evaluate(() => ({ top: document.querySelector(".hands-card").scrollTop + document.querySelector(".face.ft").scrollTop, sent: window.sent.map((m) => m.type).join() }));
           expect(scrolled.top > 0 && scrolled.sent === "", `${what}: a front taller than its face scrolls under one finger and is not passed (${JSON.stringify(scrolled)})`);
           await context.close();
