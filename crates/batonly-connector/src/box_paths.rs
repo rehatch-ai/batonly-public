@@ -255,8 +255,7 @@ impl BoxPaths {
             return Err(BoxSetupError::Unreadable);
         }
         let text = std::fs::read_to_string(&path).map_err(|_| BoxSetupError::Unreadable)?;
-        let record: Record =
-            serde_json::from_str(&text).map_err(|_| BoxSetupError::Unreadable)?;
+        let record: Record = serde_json::from_str(&text).map_err(|_| BoxSetupError::Unreadable)?;
         if record.version != SETUP_RECORD_VERSION || !record.completed {
             return Err(BoxSetupError::Unreadable);
         }
@@ -270,7 +269,8 @@ impl BoxPaths {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(BoxSetupError::ProgramMissing)?;
-        let program_meta = std::fs::metadata(&program).map_err(|_| BoxSetupError::ProgramMissing)?;
+        let program_meta =
+            std::fs::metadata(&program).map_err(|_| BoxSetupError::ProgramMissing)?;
         if !program_meta.is_file() {
             return Err(BoxSetupError::ProgramMissing);
         }
@@ -400,7 +400,11 @@ mod tests {
         fs::write(&bin, "#!/bin/sh\n").unwrap();
         fs::create_dir_all(app.join("sharing/claude-code/owner")).unwrap();
         fs::create_dir_all(app.join("switched-on/claude-code")).unwrap();
-        fs::write(app.join("box-setup.json"), setup_json(bin.to_str().unwrap())).unwrap();
+        fs::write(
+            app.join("box-setup.json"),
+            setup_json(bin.to_str().unwrap()),
+        )
+        .unwrap();
 
         let root = box_data_dir_in(&provider, None, Some(home));
         assert_eq!(root, app);
@@ -460,10 +464,16 @@ mod tests {
             "{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\"}",
         )
         .unwrap();
-        assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::ProgramMissing);
+        assert_eq!(
+            paths.load_setup().unwrap_err(),
+            BoxSetupError::ProgramMissing
+        );
 
-        fs::write(paths.setup_record(), "{\"version\":1,\"completed\":false,\"agent\":\"codex\"}")
-            .unwrap();
+        fs::write(
+            paths.setup_record(),
+            "{\"version\":1,\"completed\":false,\"agent\":\"codex\"}",
+        )
+        .unwrap();
         assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::Unreadable);
 
         fs::write(
@@ -471,7 +481,10 @@ mod tests {
             setup_json("/definitely/not/a/real/program"),
         )
         .unwrap();
-        assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::ProgramMissing);
+        assert_eq!(
+            paths.load_setup().unwrap_err(),
+            BoxSetupError::ProgramMissing
+        );
 
         let bad_agent = format!(
             "{{\"version\":1,\"completed\":true,\"agent\":\"other\",\"program\":\"/bin/sh\"}}"

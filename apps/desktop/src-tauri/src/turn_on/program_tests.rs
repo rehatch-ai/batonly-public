@@ -60,7 +60,10 @@ fn a_complete_box_setup_is_ready_and_preferred() {
     });
     assert_eq!(pick(&both), Some(RuntimeChoice::Boxed));
     // Incomplete/absent record is not ready.
-    assert_eq!(pick(&json!({"openclaw": null, "hermes": null, "boxed": null})), None);
+    assert_eq!(
+        pick(&json!({"openclaw": null, "hermes": null, "boxed": null})),
+        None
+    );
     assert_eq!(pick(&json!({"boxed": {}})), None);
 }
 

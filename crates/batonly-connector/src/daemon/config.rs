@@ -3024,12 +3024,7 @@ pub async fn build_runtime_for_mode3(
             let box_root = crate::box_paths::resolve_box_root(&connector_data_dir);
             let setup = crate::box_paths::BoxPaths::new(&box_root)
                 .load_setup()
-                .map_err(|e| {
-                    ConfigError(format!(
-                        "[runtime] kind = \"boxed\": {}",
-                        e.code()
-                    ))
-                })?;
+                .map_err(|e| ConfigError(format!("[runtime] kind = \"boxed\": {}", e.code())))?;
             let home = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
@@ -3044,9 +3039,10 @@ pub async fn build_runtime_for_mode3(
                     "[runtime] kind = \"boxed\": the user home folder is unavailable".into(),
                 )
             })?;
-            let agent = crate::box_runtime::BoxAgent::from_id(setup.agent.id()).ok_or_else(|| {
-                ConfigError("[runtime] kind = \"boxed\": box_agent_unsupported".into())
-            })?;
+            let agent =
+                crate::box_runtime::BoxAgent::from_id(setup.agent.id()).ok_or_else(|| {
+                    ConfigError("[runtime] kind = \"boxed\": box_agent_unsupported".into())
+                })?;
             let request = crate::box_runtime::BoxRuntimeRequest {
                 connector_data_dir,
                 box_data_dir: box_root,
