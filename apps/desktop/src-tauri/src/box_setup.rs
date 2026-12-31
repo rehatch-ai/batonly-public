@@ -13,6 +13,7 @@
 //! real box refuses sign-in with `no_real_box`; no agent runs outside a box.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -86,6 +87,15 @@ fn real_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
+        .map(|home| fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Resolves a data folder to its real path (for example macOS `/var` to
+/// `/private/var`) so the box profile and folder checks see the same form as
+/// the filesystem.
+fn resolved_data_dir(data_dir: &Path) -> PathBuf {
+    let _ = fs::create_dir_all(data_dir);
+    fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
 }
 
 /// Finds the installed Claude Code through the merged finder interface and
@@ -491,13 +501,14 @@ impl BoxSetupState {
     /// adapters, storing its completion record under `data_dir`.
     #[must_use]
     pub fn new(data_dir: &Path) -> Self {
+        let data_dir = resolved_data_dir(data_dir);
         let programs = Arc::new(AgentPrograms::default());
         Self {
             setup: Arc::new(SetupOnce::new(
-                data_dir,
-                Arc::new(DesktopAgentFinder::new(data_dir, Arc::clone(&programs))),
-                Arc::new(DesktopSkills::new(data_dir)),
-                Arc::new(DesktopSignIn::new(data_dir, real_home(), programs)),
+                &data_dir,
+                Arc::new(DesktopAgentFinder::new(&data_dir, Arc::clone(&programs))),
+                Arc::new(DesktopSkills::new(&data_dir)),
+                Arc::new(DesktopSignIn::new(&data_dir, real_home(), programs)),
             )),
         }
     }
@@ -570,7 +581,6 @@ pub async fn box_setup_continue(state: State<'_, BoxSetupState>) -> Result<Setup
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::sync::Arc;
 
     use batonly_box_setup::fake::{FakeFinder, found_claude};
@@ -854,6 +864,19 @@ mod tests {
         assert!(!view.can_continue);
         assert_eq!(view.sign_in.error.unwrap().code, "no_real_box");
         assert_eq!(setup.continue_setup().unwrap_err().code(), "no_real_box");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolved_data_dir_follows_symlinked_data_folders() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let real = root.join("real-data");
+        fs::create_dir_all(&real).unwrap();
+        let link = root.join("linked-data");
+        symlink(&real, &link).unwrap();
+        assert_eq!(resolved_data_dir(&link), real);
     }
 
     #[cfg(unix)]
