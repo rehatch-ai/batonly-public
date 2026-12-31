@@ -4252,7 +4252,7 @@ pub(crate) mod tests {
         .unwrap();
         grant["signatures"] = json!([sig]);
         let card = card_from(&b, &grant, 1, &json!({}));
-        let env = b.envelope(&mut a, "card.update", json!({ "cards": [card.clone()] }));
+        let env = b.envelope(&a, "card.update", json!({ "cards": [card.clone()] }));
         let got = a.receive(&env).unwrap();
         assert!(matches!(got, Received::Accepted { .. }), "{got:?}");
         assert!(a.cards(&bid).unwrap().is_empty(), "no grant yet");
@@ -4261,12 +4261,12 @@ pub(crate) mod tests {
             1,
             "a card before its grant asks again"
         );
-        let env = b.envelope(&mut a, "grant.issue", json!({ "grant": grant }));
+        let env = b.envelope(&a, "grant.issue", json!({ "grant": grant }));
         assert!(matches!(
             a.receive(&env).unwrap(),
             Received::Accepted { .. }
         ));
-        let env = b.envelope(&mut a, "card.update", json!({ "cards": [card] }));
+        let env = b.envelope(&a, "card.update", json!({ "cards": [card] }));
         assert!(matches!(
             a.receive(&env).unwrap(),
             Received::Accepted { .. }
