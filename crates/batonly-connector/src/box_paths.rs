@@ -346,6 +346,7 @@ fn check_owner_only(meta: &std::fs::Metadata) -> Result<(), BoxSetupError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn check_owner_only(_meta: &std::fs::Metadata) -> Result<(), BoxSetupError> {
     Ok(())
 }
