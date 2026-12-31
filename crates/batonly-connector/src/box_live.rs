@@ -903,6 +903,16 @@ fn build_launcher(
     if let Some(program) = program {
         use batonly_sandbox::boxed::profile::{MacBoxLauncher, ProfileAgent, ProfileRequest};
         let placeholder = config.data_dir.join("box-placeholder");
+        let codex_program_dir = if agent == ProbeAgent::Codex {
+            let codex_root = config.real_home.join(".codex");
+            program
+                .starts_with(&codex_root)
+                .then(|| program.parent().map(Path::to_path_buf))
+                .flatten()
+                .filter(|parent| parent != &codex_root)
+        } else {
+            None
+        };
         let template = ProfileRequest {
             agent: match agent {
                 ProbeAgent::ClaudeCode => ProfileAgent::ClaudeCode,
@@ -915,7 +925,7 @@ fn build_launcher(
             real_home: config.real_home.clone(),
             agent_program: program.to_path_buf(),
             skills_folder: managed_skills.to_path_buf(),
-            codex_program_dir: None,
+            codex_program_dir,
             sign_in_flow: false,
         };
         let session_root = sessions.join(agent.id());
