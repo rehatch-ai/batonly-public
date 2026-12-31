@@ -3,6 +3,10 @@
 //! reader), takes the newest error if it is recent, and gives the screen a short code, not the log's text. The line
 //! itself goes to app.log, once per distinct line (for a store that can't be opened it names the store's full
 //! path, as the connector's log does: both are local files; the screen only ever gets the code).
+//!
+//! A Beta Terms refusal is logged without `error:` by an older connector (`terms::NOT_AGREED`): the service's
+//! `terms-refused-at` record times it, and it is read here as `connector_needs_update`, since an installed connector
+//! that refuses the terms record the app saved knows only the older terms and must be updated.
 
 use std::sync::Mutex;
 
@@ -15,6 +19,10 @@ use crate::windows::{self, Window};
 /// How old the newest error may be and still count: the connector repeats it every 30 s, so a line this old is from
 /// a run that has since ended.
 const FRESH_MS: i64 = 100_000;
+/// How old a Beta Terms refusal may be and still count: a restarted service retries every 30 s, but the connector
+/// writes the refusal once, then at most once an hour (`terms::REFUSAL_EVERY_S`), with its time in `terms-refused-at`.
+/// This is that hour plus a five-minute margin.
+const TERMS_FRESH_MS: i64 = 3_900_000;
 /// Lines of the log read.
 const LINES: usize = 40;
 
@@ -23,7 +31,9 @@ const LINES: usize = 40;
 pub struct StartError {
     /// `openclaw_config_missing`, `openclaw_settings_not_removed`, `store_unopenable`, `copies_need_openrouter`,
     /// `key_store_canceled` (C106, Mac: the owner denied the connector's keychain prompt),
-    /// `key_store_identity_gone` (C89: the key store no longer holds this device's identity), or `other`.
+    /// `key_store_identity_gone` (C89: the key store no longer holds this device's identity),
+    /// `connector_needs_update` (the installed connector is older than the Beta Terms record on this computer), or
+    /// `other`.
     pub code: &'static str,
     /// `openclaw_settings_not_removed` (C61): the settings Batonly tried to
     /// remove by itself, on the owner's remembered yes. Only names that may
@@ -76,6 +86,34 @@ fn error_of(line: &str) -> Option<(i64, &str)> {
     Some((at, text))
 }
 
+/// Whether `line` is the Beta Terms refusal an installed connector wrote: the bare
+/// `terms::NOT_AGREED` line (an older `batonly connector run` wrote it without a timestamp) or the same text after
+/// a timestamp, with or without `error: ` (the standalone connector). Only a fresh `terms-refused-at` record on the
+/// data folder makes it count: the record is written with the line and removed when a connector starts with the terms
+/// accepted, so an old line left in the log after an update does not keep saying this.
+fn is_terms_refusal(line: &str) -> bool {
+    let refused = batonly_connector::terms::NOT_AGREED;
+    if line == refused {
+        return true;
+    }
+    let Some((_, rest)) = line.split_once(' ') else {
+        return false;
+    };
+    rest == refused || rest.strip_prefix("error: ") == Some(refused)
+}
+
+/// When the terms refusal was written, in ms since 1970, from the connector's `terms-refused-at` record under `dir`.
+fn terms_refused_at_ms(dir: &std::path::Path) -> Option<i64> {
+    let path =
+        batonly_connector::daemon::connector_dir(dir).join(batonly_connector::terms::REFUSED_FILE);
+    let secs = std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    i64::try_from(secs).ok()?.checked_mul(1000)
+}
+
 /// The newest error in `lines` if it is recent at `now_ms`: its code and its text (for app.log).
 #[cfg(test)] // the screen reads `newest_error_since`; the tests read the whole log
 pub(crate) fn newest_error(lines: &[String], now_ms: i64) -> Option<(StartError, String)> {
@@ -84,12 +122,60 @@ pub(crate) fn newest_error(lines: &[String], now_ms: i64) -> Option<(StartError,
 
 /// [`newest_error`], ignoring lines logged at or before `since_ms` (when sharing was last turned on): a start error
 /// from before the press is not why this start failed. The log is never rotated, so its old lines stay.
+#[cfg(test)]
 pub(crate) fn newest_error_since(
     lines: &[String],
     now_ms: i64,
     since_ms: Option<i64>,
 ) -> Option<(StartError, String)> {
-    let (at, text) = lines.iter().rev().find_map(|l| error_of(l))?;
+    newest_error_since_with_terms(lines, now_ms, since_ms, None)
+}
+
+/// A log line that can be why sharing did not start.
+enum RecentLine<'a> {
+    Terms,
+    Error(i64, &'a str),
+}
+
+/// The terms refusal as the screen hears it: one code, and the line for app.log. The record times it; an old refusal
+/// left in the log after an update or after a connector starts with the terms accepted does not count.
+fn terms_update(at: Option<i64>, now_ms: i64) -> Option<(StartError, String)> {
+    let at = at?;
+    if (now_ms - at).abs() > TERMS_FRESH_MS {
+        return None;
+    }
+    Some((
+        StartError {
+            code: "connector_needs_update",
+            settings: Vec::new(),
+            agent: None,
+        },
+        batonly_connector::terms::NOT_AGREED.to_owned(),
+    ))
+}
+
+/// [`newest_error_since`] with `terms_at_ms`, when the connector's terms refusal was written (its `terms-refused-at`
+/// record). A terms refusal is not dropped by `since_ms`: a press does not make an older connector understand the
+/// terms record, and it keeps refusing until it is updated (the record goes away when a connector starts with the
+/// terms accepted).
+fn newest_error_since_with_terms(
+    lines: &[String],
+    now_ms: i64,
+    since_ms: Option<i64>,
+    terms_at_ms: Option<i64>,
+) -> Option<(StartError, String)> {
+    let found = lines.iter().rev().find_map(|line| {
+        if is_terms_refusal(line) {
+            return Some(RecentLine::Terms);
+        }
+        error_of(line).map(|(at, text)| RecentLine::Error(at, text))
+    })?;
+    if matches!(found, RecentLine::Terms) {
+        return terms_update(terms_at_ms, now_ms);
+    }
+    let RecentLine::Error(at, text) = found else {
+        return None;
+    };
     if (now_ms - at).abs() > FRESH_MS || since_ms.is_some_and(|s| at <= s) {
         return None;
     }
@@ -153,10 +239,11 @@ pub(crate) fn start_error_in(dir: &std::path::Path, now_ms: i64) -> Option<(Star
         return Some(denied());
     }
     let lines = batonly_connector::service::log_tail(dir, LINES).ok()?;
-    newest_error_since(
+    newest_error_since_with_terms(
         &lines,
         now_ms,
         batonly_connector::daemon::keychain_denied::last_start_ms(dir),
+        terms_refused_at_ms(dir),
     )
 }
 
@@ -243,6 +330,10 @@ mod keychain_tests;
 #[cfg(test)]
 #[path = "start_error_stale_tests.rs"]
 mod stale_tests;
+
+#[cfg(test)]
+#[path = "start_error_terms_tests.rs"]
+mod terms_tests;
 
 #[cfg(test)]
 mod tests {
