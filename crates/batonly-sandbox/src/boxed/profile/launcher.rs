@@ -120,7 +120,7 @@ impl MacBoxLauncher {
     ///
     /// The capability is a test fake and is refused when debug assertions are
     /// off; normal builds cannot construct it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[must_use]
     pub(crate) fn for_test(template: ProfileRequest, sandbox_exec: impl Into<PathBuf>) -> Self {
         let mut launcher = Self::new(template);
@@ -130,7 +130,7 @@ impl MacBoxLauncher {
     }
 
     /// Test-only preflight timeout override.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[must_use]
     pub(crate) fn with_preflight_timeout(mut self, timeout: Duration) -> Self {
         self.preflight_timeout = timeout.max(Duration::from_millis(1));
