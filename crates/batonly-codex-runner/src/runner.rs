@@ -785,23 +785,29 @@ impl Layout {
         ];
         let resolved: Vec<PathBuf> = folders
             .iter()
-            .map(|(_, path)| resolve_for_compare(path))
-            .collect();
+            .map(|(name, path)| {
+                resolve_box_path(path).map_err(|e| RunnerError::io(format!("resolving {name}"), e))
+            })
+            .collect::<Result<_, _>>()?;
         for (index, (name, path)) in folders.iter().enumerate() {
-            if path.exists() {
-                let meta = fs::symlink_metadata(path)
-                    .map_err(|e| RunnerError::io(format!("reading {name}"), e))?;
-                if meta.file_type().is_symlink() {
-                    return Err(RunnerError::InvalidLayout(format!(
-                        "{name} is a symbolic link: {}",
-                        path.display()
-                    )));
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(RunnerError::InvalidLayout(format!(
+                            "{name} is a symbolic link: {}",
+                            path.display()
+                        )));
+                    }
+                    if !meta.is_dir() {
+                        return Err(RunnerError::InvalidLayout(format!(
+                            "{name} is not a directory: {}",
+                            path.display()
+                        )));
+                    }
                 }
-                if !meta.is_dir() {
-                    return Err(RunnerError::InvalidLayout(format!(
-                        "{name} is not a directory: {}",
-                        path.display()
-                    )));
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(RunnerError::io(format!("reading {name}"), error));
                 }
             }
             for (offset, (other_name, other)) in folders.iter().enumerate().skip(index + 1) {
@@ -821,9 +827,9 @@ impl Layout {
             }
         }
         Ok(Self {
-            friend_folder,
-            settings_home,
-            sign_in_folder,
+            friend_folder: resolved[0].clone(),
+            settings_home: resolved[1].clone(),
+            sign_in_folder: resolved[2].clone(),
         })
     }
 }
@@ -849,28 +855,52 @@ fn normalize_path(path: &Path) -> Result<PathBuf, RunnerError> {
     Ok(out)
 }
 
-/// Resolve every existing ancestor of an absolute path (following symbolic
-/// links) and append the missing tail, so containment checks compare real
-/// locations rather than only lexical paths.
-fn resolve_for_compare(path: &Path) -> PathBuf {
-    let mut existing = path;
-    let mut tail = Vec::new();
+/// Resolves every existing ancestor of `path` and appends the missing tail,
+/// so path checks, profiles and child environments all see one canonical form
+/// across symlinked system roots (macOS `/var` and `/private/var`).
+fn resolve_box_path(path: &Path) -> io::Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(canonical) = fs::canonicalize(existing) {
-            let mut out = canonical;
-            for part in tail.iter().rev() {
-                out.push(part);
+        match fs::canonicalize(&existing) {
+            Ok(canonical) => {
+                let mut out = plain_path(canonical);
+                for part in tail.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
             }
-            return out;
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    return Ok(path.to_path_buf());
+                };
                 tail.push(name);
-                existing = parent;
+                if !existing.pop() {
+                    return Ok(path.to_path_buf());
+                }
             }
-            _ => return path.to_path_buf(),
+            Err(error) => return Err(error),
         }
     }
+}
+
+fn plain_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 fn validate_input_files(files: &[TaskFile], limits: &BoxLimits) -> Result<(), RunnerError> {

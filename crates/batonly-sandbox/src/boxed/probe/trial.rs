@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 
+use crate::boxed::resolve_box_path;
+
 use super::model::{
     CODE_AGENT_TASK, CODE_BOX_READY, CODE_KEYCHAIN, CODE_NETWORK, CODE_READ_ISOLATION,
     CODE_RECORDED_GATE, CODE_RECORDED_SIGNIN, CODE_SIGN_IN, CODE_TOKEN_REFRESH,
@@ -247,10 +249,66 @@ impl Workspace {
             &layout.off_skills,
             &layout.sign_in,
         ] {
+            match fs::symlink_metadata(dir) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err(ProbeError::Workspace(format!(
+                        "probe folder is not a real directory: {}",
+                        dir.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ProbeError::Workspace(format!(
+                        "read {}: {error}",
+                        dir.display()
+                    )));
+                }
+            }
             fs::create_dir_all(dir).map_err(|error| {
                 ProbeError::Workspace(format!("create {}: {error}", dir.display()))
             })?;
+            let meta = fs::symlink_metadata(dir).map_err(|error| {
+                ProbeError::Workspace(format!("read {}: {error}", dir.display()))
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(ProbeError::Workspace(format!(
+                    "probe folder is not a real directory: {}",
+                    dir.display()
+                )));
+            }
         }
+        let resolve = |path: &Path| {
+            resolve_box_path(path).map_err(|error| {
+                ProbeError::Workspace(format!("resolve {}: {error}", path.display()))
+            })
+        };
+        let resolved = ProbeLayout {
+            work_root: resolve(&layout.work_root)?,
+            friend_a: resolve(&layout.friend_a)?,
+            friend_b: resolve(&layout.friend_b)?,
+            settings_a: resolve(&layout.settings_a)?,
+            settings_b: resolve(&layout.settings_b)?,
+            sign_in: resolve(&layout.sign_in)?,
+            off_skills: resolve(&layout.off_skills)?,
+            real_home: resolve_box_path(&layout.real_home)
+                .unwrap_or_else(|_| layout.real_home.clone()),
+        };
+        for (label, path) in [
+            ("first friend folder", &resolved.friend_a),
+            ("second friend folder", &resolved.friend_b),
+            ("first settings home", &resolved.settings_a),
+            ("second settings home", &resolved.settings_b),
+            ("switched-off skills folder", &resolved.off_skills),
+        ] {
+            if !path.starts_with(&resolved.work_root) {
+                return Err(ProbeError::Workspace(format!(
+                    "{label} escaped the probe workspace: {}",
+                    path.display()
+                )));
+            }
+        }
+        let layout = &resolved;
         let keychain = KeychainProbe {
             service: format!("batonly-probe-{nonce}"),
             account: "batonly-probe-canary".to_owned(),
@@ -685,6 +743,9 @@ impl Workspace {
 impl<S: ProbeShell + 'static> ProbeRunner for TrialProbeRunner<S> {
     async fn run(&self, request: &ProbeRequest) -> Result<Vec<ProbeCheckResult>, ProbeError> {
         let mut workspace = Workspace::create(&request.layout, request.agent)?;
+        let mut resolved_request = request.clone();
+        resolved_request.layout = workspace.layout.clone();
+        let request = &resolved_request;
         let mut results = Vec::new();
         let ready = self.shell.check_ready(request).await;
         match ready {
