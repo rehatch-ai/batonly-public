@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createFakeDocument } from './fake-dom.mjs';
 import { mountHands } from '../hands-view.mjs';
 import { FILE_NAME_SHOWN, chooseFile, createDrafts, fileLine, shortName, toPassMessage, view } from '../../card/card-model.mjs';
-import { FRIEND_FILE_RULES, FUTURE_FILE_RULES_FIXTURE, makeFileRules } from '../../card/file-rules.mjs';
+import { FRIEND_FILE_RULES, FUTURE_FILE_RULES_FIXTURE, fileRulesFromCore, makeFileRules } from '../../card/file-rules.mjs';
 import { createPieceDrafts, fileToOpen, openedFile, pieceView } from '../../card/piece-model.mjs';
 import { words } from '../../card/strings.mjs';
 
@@ -427,4 +427,34 @@ test('attachments are never executed or read by the page: any type, its name and
     assert.ok(!('download' in one.container.all().reduce((a, n) => (n.attrs.has('download') ? { ...a, download: n } : a), {})), name);
     assert.equal(one.sent.filter((m) => m.type === 'seal_file').length, 1, name);
   }
+});
+
+
+test('with the core advertising 64 MiB, the page still shows and pre-checks the effective 16 KiB text-document limit', () => {
+  const core = { call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) };
+  const rules = fileRulesFromCore(core);
+  assert.equal(rules.maxBytes, 16 * 1024);
+  assert.equal(rules.anyType, false);
+  const s = setup({ fileRules: rules });
+  assert.equal(s.q('.file-limits').textContent, 'A text document, up to about 5 pages.');
+  // 63.9 MiB under the core's cap is still over the effective relay limit: refused by the page with the honest line.
+  let read = false;
+  const big = { name: 'long.txt', type: 'text/plain', size: 1024 * 1024, arrayBuffer() { read = true; return new ArrayBuffer(0); } };
+  s.choose(big);
+  assert.equal(read, false);
+  assert.deepEqual(s.sent, []);
+  assert.equal(s.q('.file-said').textContent, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
+  // At 16 KiB it goes to the core; one byte over is refused.
+  const at = setup({ fileRules: rules });
+  at.choose({ name: 'notes.txt', type: 'text/plain', size: 16 * 1024 });
+  assert.equal(at.sent.at(-1).type, 'seal_file');
+  const over = setup({ fileRules: rules });
+  over.choose({ name: 'notes.txt', type: 'text/plain', size: 16 * 1024 + 1 });
+  assert.deepEqual(over.sent, []);
+  assert.equal(over.q('.file-said').textContent, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
+  // Non-text types are still refused on the page while the effective rules are text-only.
+  const photo = setup({ fileRules: rules });
+  photo.choose({ name: 'photo.png', type: 'image/png', size: 3 });
+  assert.deepEqual(photo.sent, []);
+  assert.equal(photo.q('.file-said').textContent, "Sam's agent can't read photos yet. Choose a text file.");
 });

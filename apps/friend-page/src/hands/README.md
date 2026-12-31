@@ -123,10 +123,11 @@ send Safari's own string). A new name while the piece shows keeps the line, with
 - It reads the stand-in's `task`, `error` and `presence` (`paused`, `ownerName`) and sends `pass_card`, `answer`,
   `ask_change` and `take_back`. C67 maps the real engine onto these.
 - The friend's file (C38, X12b): it sends `seal_file`, `drop_file`, `open_file` and `cancel_upload`, and reads
-  `file_sealed`, `file_refused`, `file_progress` and `file` (engine/owner-channel.mjs). The card shows the shipped
-  core's supported limits (16 KiB text documents) until the loaded core advertises a larger cap or any type; the file
-  rules are passed in from the channel and gate the wording and the page's early refusal. When any type is accepted the
-  picker takes any file type. The card shows preparing progress, the table shows upload progress with Cancel while the
+  `file_sealed`, `file_refused`, `file_progress` and `file` (engine/owner-channel.mjs). The card shows the effective
+  limits: 16 KiB text documents while the relay still caps a page's upload at 16 KiB (the core accepts 64 MiB of any
+  type, but the page caps wording and pre-check to the relay's current cap), with the file rules passed in from the
+  channel gating the wording and the page's early refusal. When the relay setting and page wiring later allow any type,
+  the picker takes any file type. The card shows preparing progress, the table shows upload progress with Cancel while the
   pass is on its way, and a cancelled or failed upload keeps the file so passing again retries it. A pass refused for
   its file (`relay.*`, `file.*`) is said under "+ Add a file", not on a slip.
 - The list reads `presence.paused` and keeps it in `list-kept` (the paused line at the top, across a reload).

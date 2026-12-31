@@ -1,26 +1,36 @@
-// The friend page's view of the friend-file rules (`batonly-core/src/file.rs`
-// `FRIEND_FILE_MAX_BYTES`, `check_friend_file`, and the core's `info` op).
+// The friend page's view of the friend-file limits (`batonly-core/src/file.rs`
+// `FRIEND_FILE_MAX_BYTES`, `check_friend_file`, the core's `info` op and the
+// relay's browser upload cap).
 //
-// The page must never promise more than the loaded core and relay accept. At
-// this head the shipped core and relay take 16 KiB text documents only, so the
-// default and fallback rules below say exactly that. Future rules are read
-// from the core's `info` only when it advertises them (`friend_file_any_type`
-// and a larger `friend_file_max_bytes`); until then the page keeps the honest
-// 16 KiB text-document limits and its pre-check matches the core's order.
-// The core still checks every file itself: this page-side check only refuses a
-// file before it is read and drives the lines the friend reads.
+// The core now accepts up to 64 MiB of any type as opaque bytes, but the relay
+// still refuses a page's sealed upload over 16 KiB (`BROWSER_FILE_MAX_BYTES` in
+// `crates/batonly-relay/src/config.rs`), and the connector's card path is still
+// 16 KiB text documents. The page must never promise more than the whole path
+// accepts: it caps the loaded core's cap at the relay's current 16 KiB and
+// keeps the text-document wording and early photo/PDF/Word refusal until the
+// relay-setting slice raises the relay cap and the page/connector wiring for
+// any type follows. The core still checks every file itself; this page-side
+// check only refuses a file before it is read and drives the lines the friend
+// reads.
 
-/** What the shipped core and relay actually accept at this head: 16 KiB of
- *  text, checked by name, names up to 255 UTF-8 bytes. */
-export const SUPPORTED_CORE_FILE_RULES = Object.freeze({
-  maxBytes: 16 * 1024,
+/** The relay's current browser-upload cap (`BROWSER_FILE_MAX_BYTES` in
+ *  `crates/batonly-relay/src/config.rs`, 16 KiB). Raise this (and the any-type
+ *  wording/pre-check) only with the relay-setting slice. */
+export const RELAY_PAGE_FILE_MAX_BYTES = 16 * 1024;
+
+/** The effective page limits at this head: the relay's 16 KiB text-document
+ *  limit (even when the core advertises its 64 MiB any-type cap), with names
+ *  up to 255 UTF-8 bytes. */
+export const EFFECTIVE_PAGE_FILE_RULES = Object.freeze({
+  maxBytes: RELAY_PAGE_FILE_MAX_BYTES,
   anyType: false,
   maxNameBytes: 255,
 });
 
 /** Test-only fixture for the future any-type/new-cap rules. Production never
- *  defaults to it: rules for a larger cap or any type are used only when the
- *  loaded core's `info` advertises them (`fileRulesFromCore`). */
+ *  defaults to it and `fileRulesFromCore` does not use it: the page stays on
+ *  the effective 16 KiB text-document rules until the relay setting and page
+ *  wiring allow more. */
 export const FUTURE_FILE_RULES_FIXTURE = Object.freeze({
   maxBytes: 8 * 1024 * 1024,
   anyType: true,
@@ -29,9 +39,9 @@ export const FUTURE_FILE_RULES_FIXTURE = Object.freeze({
 
 /** Make a frozen rules object from defaults, checking its cap. */
 export function makeFileRules({
-  maxBytes = SUPPORTED_CORE_FILE_RULES.maxBytes,
-  anyType = SUPPORTED_CORE_FILE_RULES.anyType,
-  maxNameBytes = SUPPORTED_CORE_FILE_RULES.maxNameBytes,
+  maxBytes = EFFECTIVE_PAGE_FILE_RULES.maxBytes,
+  anyType = EFFECTIVE_PAGE_FILE_RULES.anyType,
+  maxNameBytes = EFFECTIVE_PAGE_FILE_RULES.maxNameBytes,
 } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('file rules: maxBytes must be a positive whole number');
   if (!Number.isSafeInteger(maxNameBytes) || maxNameBytes <= 0) throw new RangeError('file rules: maxNameBytes must be a positive whole number');
@@ -39,25 +49,29 @@ export function makeFileRules({
   return Object.freeze({ maxBytes, anyType, maxNameBytes });
 }
 
-/** The page's default rules: the shipped core's supported limits. */
+/** The page's default rules: the effective 16 KiB text-document limit. */
 export const FRIEND_FILE_RULES = makeFileRules();
 
 /**
- * Read the rules from a loaded core when its `info` exposes them. Missing or
- * unrecognized values keep the supported 16 KiB text-document rules; any type
- * is used only when the core explicitly says `friend_file_any_type: true`.
+ * Read the rules from a loaded core when its `info` exposes them, capped to the
+ * relay's current browser-upload limit. The core's `friend_file_max_bytes` is
+ * 64 MiB today, but a friend's upload still hits the relay's 16 KiB cap, so the
+ * page uses `min(core cap, RELAY_PAGE_FILE_MAX_BYTES)` and keeps text-only
+ * rules (`anyType: false`) until the relay-setting slice raises the relay cap.
+ * Missing or unrecognized values keep the effective 16 KiB text rules.
  */
 export function fileRulesFromCore(core) {
   try {
     const info = core?.call?.('info') ?? {};
+    const coreMax = Number.isSafeInteger(info.friend_file_max_bytes) && info.friend_file_max_bytes > 0
+      ? info.friend_file_max_bytes
+      : EFFECTIVE_PAGE_FILE_RULES.maxBytes;
     return makeFileRules({
-      maxBytes: Number.isSafeInteger(info.friend_file_max_bytes) && info.friend_file_max_bytes > 0
-        ? info.friend_file_max_bytes
-        : SUPPORTED_CORE_FILE_RULES.maxBytes,
-      anyType: info.friend_file_any_type === true,
+      maxBytes: Math.min(coreMax, RELAY_PAGE_FILE_MAX_BYTES),
+      anyType: false,
       maxNameBytes: Number.isSafeInteger(info.friend_file_name_max_bytes) && info.friend_file_name_max_bytes > 0
         ? info.friend_file_name_max_bytes
-        : SUPPORTED_CORE_FILE_RULES.maxNameBytes,
+        : EFFECTIVE_PAGE_FILE_RULES.maxNameBytes,
     });
   } catch {
     return FRIEND_FILE_RULES;

@@ -142,6 +142,12 @@ pub enum TaskError {
     Io(#[from] std::io::Error),
 }
 
+enum Chosen {
+    Done(Result<RunnerExit, TaskError>),
+    Timeout,
+    Stop(StopMode),
+}
+
 /// The automatic task-run core, cheap to clone.
 #[derive(Clone)]
 pub struct BoxTaskRun {
@@ -239,6 +245,7 @@ impl BoxTaskRun {
     /// A name or path is unsafe, the task already exists, or filesystem
     /// staging fails. Runner failures, timeouts and stops are returned as a
     /// terminal [`TaskRecord`].
+    #[allow(clippy::too_many_lines)] // one entry point stages, runs, cleans and records
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskError> {
         validate_component(&request.friend_id).map_err(|()| {
             TaskError::InvalidName(format!(
@@ -356,12 +363,6 @@ impl BoxTaskRun {
 
         let wait_fut = self.inner.runner.wait(run_request.clone());
         tokio::pin!(wait_fut);
-
-        enum Chosen {
-            Done(Result<RunnerExit, TaskError>),
-            Timeout,
-            Stop(StopMode),
-        }
 
         let chosen = {
             let sleep = tokio::time::sleep(request.timeout);

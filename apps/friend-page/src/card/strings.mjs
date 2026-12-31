@@ -1,21 +1,22 @@
 // The words on a card in the friend's hand (C34). One place, so Dee's words are changed here and nowhere else.
 // Every line below is quoted from the phase plan (C23, C33, C34, C36, C41) or is Dee's (C38: the friend's file, 15 Dec),
 // except the progress, cancel and cancelled lines, which are plain working words until Dee gives final ones;
-// the older limits and refusals are kept while the shipped core and relay still take 16 KiB text documents only.
+// the older limits and refusals are kept while the page's effective limit is the relay's 16 KiB text documents (the
+// core accepts 64 MiB of any type, but the relay still caps a page's upload at 16 KiB until the relay-setting slice).
 //
 // OPEN_WORDS lists what the plan does not give yet. Until Dee gives them, the page shows nothing for them
 // (no text), and the PR says so. Do not fill them in from here.
 
 import { displayName } from '../list/owner-name.mjs';
 import { inApp } from '../place.mjs';
-import { FRIEND_FILE_RULES, SUPPORTED_CORE_FILE_RULES, fileSizeLabel } from './file-rules.mjs';
+import { EFFECTIVE_PAGE_FILE_RULES, FRIEND_FILE_RULES, fileSizeLabel } from './file-rules.mjs';
 
 export const OPEN_WORDS = Object.freeze([]); // Dee gave the last three texts on 14 Dec
 
 // `ownerName` is null when the app could read no name: the page then says "your friend" (C33).
 export function words(ownerName, fileRules = FRIEND_FILE_RULES) {
   const fileLimit = fileSizeLabel(fileRules.maxBytes);
-  const supportedTextOnly = !fileRules.anyType && fileRules.maxBytes === SUPPORTED_CORE_FILE_RULES.maxBytes;
+  const supportedTextOnly = !fileRules.anyType && fileRules.maxBytes === EFFECTIVE_PAGE_FILE_RULES.maxBytes;
   const owner = displayName(ownerName); // a long name is shortened for display (C33)
   const agent = owner ? `${owner}'s agent` : "your friend's agent";
   const Agent = owner ? `${owner}'s agent` : "Your friend's agent"; // at the start of a sentence

@@ -1,10 +1,9 @@
-//! Slice-local stand-ins for the box interfaces (X0).
+//! Gate-facing box interface types.
 //!
-//! X0's shared interface crate is not merged yet. This module mirrors the
-//! gate part of the planned interfaces so the production local gate can be
-//! built now: allowed hosts in, a loopback port out, and a clean close. When
-//! X0 lands, these names are replaced by its shared definitions; the gate
-//! implementation does not depend on anything else from this module.
+//! This module defines the small interface the network gate exposes to the
+//! rest of the application: allowed hosts in, a loopback port out, and a
+//! clean close. The gate implementation depends only on these types, not on
+//! any other box interface code.
 
 use serde::{Deserialize, Serialize};
 
@@ -46,10 +45,10 @@ pub enum GateError {
     Failed(String),
 }
 
-/// Opens a local gate that admits only the allowed hosts and closes it.
+/// A local gate that admits only the allowed hosts and closes cleanly.
 ///
-/// X2 needs a clean teardown after every run, so this slice adds [`close`]
-/// beside the X0 draft's `open`.
+/// [`open`](Self::open) starts the gate and [`close`](Self::close) stops the
+/// listener and closes active connections after a run.
 pub trait NetworkGate: Send + Sync {
     /// Starts (or reuses, for the same host set) the gate on `127.0.0.1` and
     /// returns the loopback port boxes use as their HTTPS proxy.
