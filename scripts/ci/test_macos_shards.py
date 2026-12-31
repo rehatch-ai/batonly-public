@@ -61,7 +61,8 @@ class MacosShards(unittest.TestCase):
 
     def test_parts_keep_events_runner_limits_and_security_shape(self):
         for block in self.parts.values():
-            self.assertEqual(field(block, "if"), "needs.changes.outputs.quick != 'true'")
+            self.assertEqual(field(block, "if"),
+                             "needs.changes.outputs.quick != 'true' && !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')")
             self.assertEqual(field(block, "runs-on"), "macos-15")
             self.assertEqual(field(block, "timeout-minutes"), "45")
             self.assertEqual(field(block, "needs"), "changes")

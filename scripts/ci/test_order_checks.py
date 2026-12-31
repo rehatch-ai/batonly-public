@@ -7,7 +7,8 @@
 - The Rust tests (and the helpers they read the files with) are pinned by a
   hash of their text: when one changes, this test fails and says which, so
   the script is brought in step before the hash is updated.
-- ci.yml runs the script in `release scripts (channels)`, a job with no `if`.
+- ci.yml runs the script in `release scripts (channels)`, a job whose only `if`
+  is the phase-3 PR macOS skip (it runs on every other pull request and push).
 
 Run: python3 -I scripts/ci/test_order_checks.py (standard library only, 3.9).
 """
@@ -359,7 +360,7 @@ class Workflow(unittest.TestCase):
         job = "\n" + text.split("\n  release-scripts:\n", 1)[1]
         job = re.split(r"\n  [a-z0-9-]+:\n", job, maxsplit=1)[0]
         self.assertIn("\n    name: release scripts (channels)\n", job)
-        self.assertNotIn("\n    if:", job)  # every pull request, docs only included
+        self.assertIn("\n    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}\n", job)  # every other pull request, docs only included
         self.assertIn("\n    permissions:\n      contents: read\n", job)
         step = ("\n      - name: order and sorted-list checks (no build)\n"
                 "        run: python3 -I scripts/ci/order-checks.py\n")
