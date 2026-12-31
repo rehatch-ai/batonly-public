@@ -180,7 +180,7 @@ third_party  crates/batonly-relay/LICENSE  # the Business Source License 1.1 tem
 third_party  docs/spikes/8-open-questions.md  # a quotation of Tencent's licence header in a spike note
 
 # The owner account name: the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
-account_name  .github/CODEOWNERS  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
+account_name  .github/CODEOWNERS  # the owner account name left in the workshop's own address and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
 account_name  Cargo.toml  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
 account_name  SECURITY.md  # the maintainer's public GitHub login, named in the approved DEPLOYERS sentence; left (Sam, 27 Dec 2026)
 account_name  apps/desktop/src-tauri/src/feedback.rs  # the feedback page address (the beta feedback issue form) under the personal account, until the project moves; allowed until then (Sam, 24 Dec 2026)
@@ -204,8 +204,8 @@ account_name  scripts/ci/test_merge_gate.py  # the owner account name left in th
 account_name  scripts/ci/test_tree_proven.py  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
 account_name  scripts/ci/test_windows_quick_runner.py  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
 account_name  scripts/ci/tip-status.py  # the owner account name left in the workshop's own address, CODEOWNERS and sample data; the app update address already moved to rehatch-ai (R28); allowed until each line is decided (Sam, 24 Dec 2026)
-account_name  scripts/ci/landing-gate.json  # the owner account is one of the two accounts the public gate files name (confirmed by Steerer, 26 Dec 2026; exact file)
-account_name  scripts/ci/test_landing_gate.py  # made-up pull request data naming one of the same two accounts (confirmed by Steerer, 26 Dec 2026; exact file)
+account_name  scripts/ci/landing-gate.json  # the pinned approver account is named in the public gate settings (confirmed by Steerer, 26 Dec 2026; exact file)
+account_name  scripts/ci/test_landing_gate.py  # made-up pull request data naming the pinned account (confirmed by Steerer, 26 Dec 2026; exact file)
 
 # R29: spike set-up files; Randy read them on 24 Dec 2026 (0 real secrets, local test values)
 secret  spikes/1-openclaw-a2a/env.sh  # Randy read, 24 Dec 2026: local spike values, 0 real; Sam's yes on item 1381
