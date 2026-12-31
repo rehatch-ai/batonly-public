@@ -27,6 +27,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+#[cfg(any(all(test, unix), target_os = "macos"))]
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -667,11 +669,12 @@ fn sign_in_env(profile: &ProfileRequest, tmp: &Path) -> BTreeMap<OsString, OsStr
     env
 }
 
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn shell_quote(value: &OsStr) -> Result<String, BoxError> {
     let text = value
         .to_str()
         .ok_or_else(|| BoxError::Invalid("sign-in terminal path is not valid UTF-8".into()))?;
-    if text.chars().any(|ch| ch.is_control()) {
+    if text.chars().any(char::is_control) {
         return Err(BoxError::Invalid(
             "sign-in terminal value contains a control character".into(),
         ));
@@ -679,6 +682,7 @@ fn shell_quote(value: &OsStr) -> Result<String, BoxError> {
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
 }
 
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn terminal_script(
     profile: &ProfileRequest,
     request: &SignInBoxRequest<'_>,
@@ -687,38 +691,40 @@ fn terminal_script(
     stop_path: &Path,
 ) -> Result<String, BoxError> {
     let mut script = String::from("#!/bin/sh\n");
-    script.push_str(&format!(
-        "printf '%s\\n' {} >&2\n",
+    let _ = writeln!(
+        script,
+        "printf '%s\\n' {} >&2",
         shell_quote(OsStr::new(sign_in_instruction(profile.agent)))?
-    ));
+    );
     let env = sign_in_env(profile, &request.settings_home.join("tmp"));
     for (key, value) in env {
-        script.push_str(&format!(
-            "export {}={}\n",
+        let _ = writeln!(
+            script,
+            "export {}={}",
             shell_quote(&key)?,
             shell_quote(&value)?
-        ));
+        );
     }
-    script.push_str(&format!(
-        "cd {} || exit 1\n",
+    let _ = writeln!(
+        script,
+        "cd {} || exit 1",
         shell_quote(request.friend_folder.as_os_str())?
-    ));
-    script.push_str(&format!(
-        "status={}\nstop={}\nmarker={}\nsandbox={}\nprofile={}\nprogram={}\n",
+    );
+    let _ = writeln!(
+        script,
+        "status={}\nstop={}\nmarker={}\nsandbox={}\nprofile={}\nprogram={}",
         shell_quote(status_path.as_os_str())?,
         shell_quote(stop_path.as_os_str())?,
         shell_quote(request.marker_path.as_os_str())?,
         shell_quote(prepared.sandbox_exec.as_os_str())?,
         shell_quote(prepared.profile_path.as_os_str())?,
         shell_quote(profile.agent_program.as_os_str())?,
-    ));
-    script.push_str(&format!(
-        "\"$sandbox\" -f \"$profile\" \"$program\"{} &\n",
-        sign_in_args(profile.agent)
-            .iter()
-            .map(|arg| shell_quote(arg).map(|quoted| format!(" {quoted}")))
-            .collect::<Result<String, _>>()?
-    ));
+    );
+    let args = sign_in_args(profile.agent)
+        .iter()
+        .map(|arg| shell_quote(arg).map(|quoted| format!(" {quoted}")))
+        .collect::<Result<String, _>>()?;
+    let _ = writeln!(script, "\"$sandbox\" -f \"$profile\" \"$program\"{args} &");
     script.push_str(
         "child=$!\ncode=1\nwhile kill -0 \"$child\" 2>/dev/null; do\n  if [ -s \"$marker\" ]; then\n    sleep 1\n    kill -TERM \"$child\" 2>/dev/null\n    break\n  fi\n  if [ -f \"$stop\" ]; then\n    kill -TERM \"$child\" 2>/dev/null\n    sleep 1\n    kill -KILL \"$child\" 2>/dev/null\n    code=124\n    wait \"$child\" 2>/dev/null\n    printf '%s\\n' \"$code\" > \"$status\"\n    exit 0\n  fi\n  sleep 0.2\ndone\nwait \"$child\" 2>/dev/null\nstatus_code=$?\nif [ -s \"$marker\" ]; then code=0; else code=$status_code; fi\nprintf '%s\\n' \"$code\" > \"$status\"\n"
     );
