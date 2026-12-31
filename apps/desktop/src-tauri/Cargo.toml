@@ -23,6 +23,7 @@ tauri-build = { version = "2.7", features = [] }
 [dependencies]
 # Reads an update package's signature (base64 of a minisign signature file) for its channel, `updates.rs`.
 base64.workspace = true
+batonly-box-setup.workspace = true
 batonly-client.workspace = true
 batonly-connector.workspace = true
 batonly-core.workspace = true
