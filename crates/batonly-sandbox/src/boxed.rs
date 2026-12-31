@@ -144,8 +144,12 @@ impl BoxId {
 /// Launches an agent inside a box.
 #[async_trait]
 pub trait BoxLauncher: Send + Sync {
-    /// Starts `agent` in a new box. The agent sees only `friend_folder` and
-    /// has its own settings in `settings_home`; `limits` bound the run.
+    /// Starts `agent` in a new box using `friend_folder` as the friend's
+    /// folder, `settings_home` as the agent's settings home, and `limits`
+    /// as the run's bounds.
+    ///
+    /// An implementation must confine the agent to the box, give it only
+    /// that friend folder and settings home, and enforce the limits.
     ///
     /// # Errors
     ///
@@ -177,7 +181,7 @@ impl BoxLauncher for NoRealBoxLauncher {
         limits: BoxLimits,
     ) -> Result<BoxId, BoxError> {
         let _ = (agent, friend_folder, settings_home, limits);
-        require_real_box()
+        Err(BoxError::NoRealBox)
     }
 }
 
@@ -186,11 +190,9 @@ impl BoxLauncher for NoRealBoxLauncher {
 /// # Errors
 ///
 /// [`BoxError::NoRealBox`] when [`HAS_REAL_BOX`] is false.
-pub fn require_real_box() -> Result<BoxId, BoxError> {
+pub fn require_real_box() -> Result<(), BoxError> {
     if HAS_REAL_BOX {
-        Err(BoxError::Unavailable(
-            "a real box backend must implement BoxLauncher".into(),
-        ))
+        Ok(())
     } else {
         Err(BoxError::NoRealBox)
     }
@@ -220,7 +222,10 @@ impl GatePort {
     }
 }
 
-/// Opens the only way out of a box.
+/// Opens the host gate through which a box's network traffic must pass.
+///
+/// An implementation must make the returned port the box's only network
+/// path and permit only `allowed_hosts`; an empty list allows no host.
 #[async_trait]
 pub trait NetworkGate: Send + Sync {
     /// Opens the gate for `allowed_hosts` and returns the port the box must
@@ -268,7 +273,10 @@ pub trait SignIn: Send + Sync {
 /// One file passed into or out of a task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskFile {
-    /// A relative path inside the task's folder.
+    /// The path inside the task's folder, as supplied by the caller.
+    ///
+    /// Implementations must check it is relative and free of traversal
+    /// before writing or reading it.
     pub path: String,
     /// The file's bytes.
     pub bytes: Vec<u8>,

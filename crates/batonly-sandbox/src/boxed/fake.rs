@@ -119,6 +119,9 @@ impl NetworkGate for FakeGate {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(allowed_hosts.to_vec());
+        if allowed_hosts.is_empty() {
+            return Err(BoxError::HostNotAllowed("no hosts allowed".into()));
+        }
         Ok(self.port)
     }
 }

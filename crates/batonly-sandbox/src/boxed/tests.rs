@@ -69,6 +69,10 @@ async fn fake_gate_records_allowed_hosts_and_returns_port() {
     assert_eq!(port, GatePort::new(18_081).unwrap());
     assert_eq!(port.get(), 18_081);
     assert_eq!(fake.calls(), vec![hosts]);
+    assert!(matches!(
+        fake.open(&[]).await,
+        Err(BoxError::HostNotAllowed(_))
+    ));
     assert!(GatePort::new(0).is_err());
 }
 
