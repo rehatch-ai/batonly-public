@@ -527,6 +527,7 @@ mod signin {
     #[test]
     fn signin_layout_refuses_traversal_overlap_and_unsafe_provider_paths() {
         let (tmp, real, home) = setup();
+        assert!(tmp.path().is_dir());
         let provider_a = provider(&real);
         for bad in ["", ".", "..", "../escape", "a/b", "a\\b", "a b", "a:b"] {
             assert!(home.folder(provider_a.as_ref(), bad).is_err(), "{bad:?}");
