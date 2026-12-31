@@ -9885,7 +9885,7 @@ async fn run_from_config_in(
                 o.box_task_probe_gate = Some(live.probe_gate);
             }
             Err(error) => {
-                batonly_core::elog!("batonly-connector: live box tasks are unavailable: {error}")
+                batonly_core::elog!("batonly-connector: live box tasks are unavailable: {error}");
             }
         }
     }
