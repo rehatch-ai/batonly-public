@@ -244,12 +244,16 @@ async fn success_captures_args_env_answer_files_and_record() {
         env.get("CLAUDE_CONFIG_DIR"),
         Some(&fx.settings.display().to_string())
     );
-    for key in ["TMPDIR", "TMP", "TEMP"] {
+    for key in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
         assert_eq!(
             env.get(key),
             Some(&fx.settings.join("tmp").display().to_string())
         );
     }
+    assert_eq!(
+        env.get("SSL_CERT_FILE"),
+        Some(&"/private/etc/ssl/cert.pem".to_owned())
+    );
     for key in [
         "HTTPS_PROXY",
         "https_proxy",
@@ -269,7 +273,7 @@ async fn success_captures_args_env_answer_files_and_record() {
             !key.starts_with("ANTHROPIC")
                 && !key.starts_with("OPENAI")
                 && !key.starts_with("AWS")
-                && !key.starts_with("CLAUDE_CODE_")
+                && (!key.starts_with("CLAUDE_CODE_") || key == "CLAUDE_CODE_TMPDIR")
                 && key != "SSH_AUTH_SOCK",
             "unexpected environment key leaked: {key}"
         );
@@ -299,6 +303,8 @@ async fn success_captures_args_env_answer_files_and_record() {
         "TMPDIR",
         "TMP",
         "TEMP",
+        "CLAUDE_CODE_TMPDIR",
+        "SSL_CERT_FILE",
         "PATH",
         "HTTPS_PROXY",
         "https_proxy",
@@ -1177,6 +1183,237 @@ async fn launcher_wrapper_is_what_actually_runs() {
     assert_eq!(fake_args, expected);
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(gate.closes(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_tasks_share_one_gate_and_last_release_closes_it() {
+    let fx = Fixture::new();
+    let (launcher, gate, sign_in) = fx.ready();
+    fx.write_cli(
+        r#"
+case "$(pwd)" in
+  *friend-b*) task_id=b ;;
+  *) task_id=a ;;
+esac
+touch "{CAP}/ready-$task_id"
+while [ ! -f "{CAP}/go-$task_id" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#,
+    );
+    let friend_b = fx.base.join("friend-b");
+    let settings_b = fx.base.join("settings-b");
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
+    let mut request_a = fx.request("a", Vec::new());
+    request_a.timeout = Some(Duration::from_secs(10));
+    let request_b = TaskRequest {
+        agent: AgentSpec::claude(fx.cli.clone()),
+        context: BoxContext {
+            friend_folder: friend_b,
+            settings_home: settings_b,
+            sign_in_folder: fx.share.clone(),
+        },
+        text: "b".to_owned(),
+        files: Vec::new(),
+        timeout: Some(Duration::from_secs(10)),
+    };
+
+    let running_a = runner.start_task(&request_a).unwrap();
+    assert!(wait_for_file(&fx.capture.join("ready-a")));
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 0);
+
+    let running_b = runner.start_task(&request_b).unwrap();
+    assert!(wait_for_file(&fx.capture.join("ready-b")));
+    assert_eq!(gate.opens(), 1, "the second task reuses the open gate");
+    assert_eq!(gate.closes(), 0);
+    assert_eq!(gate.host_calls().len(), 1);
+
+    fs::write(fx.capture.join("go-a"), "go").unwrap();
+    let result_a = running_a.wait().await.unwrap();
+    assert_eq!(result_a.answer, "ok");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(
+        gate.closes(),
+        0,
+        "the first finished task must not close the shared gate"
+    );
+
+    fs::write(fx.capture.join("go-b"), "go").unwrap();
+    let result_b = running_b.wait().await.unwrap();
+    assert_eq!(result_b.answer, "ok");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(
+        gate.closes(),
+        1,
+        "the last task closes the shared gate exactly once"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_cancel_keeps_gate_open_for_remaining_task() {
+    let fx = Fixture::new();
+    let (launcher, gate, sign_in) = fx.ready();
+    fx.write_cli(
+        r#"
+case "$(pwd)" in
+  *friend-b*) task_id=b ;;
+  *) task_id=a ;;
+esac
+touch "{CAP}/ready-$task_id"
+while [ ! -f "{CAP}/go-$task_id" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#,
+    );
+    let friend_b = fx.base.join("friend-b");
+    let settings_b = fx.base.join("settings-b");
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
+    let mut request_a = fx.request("a", Vec::new());
+    request_a.timeout = Some(Duration::from_secs(10));
+    let request_b = TaskRequest {
+        agent: AgentSpec::claude(fx.cli.clone()),
+        context: BoxContext {
+            friend_folder: friend_b,
+            settings_home: settings_b,
+            sign_in_folder: fx.share.clone(),
+        },
+        text: "b".to_owned(),
+        files: Vec::new(),
+        timeout: Some(Duration::from_secs(10)),
+    };
+
+    let running_a = runner.start_task(&request_a).unwrap();
+    assert!(wait_for_file(&fx.capture.join("ready-a")));
+    let running_b = runner.start_task(&request_b).unwrap();
+    assert!(wait_for_file(&fx.capture.join("ready-b")));
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 0);
+
+    running_a.cancel();
+    let error = running_a.wait().await.unwrap_err();
+    assert!(matches!(
+        error,
+        RunnerError::RunFailed {
+            status: RunStatus::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(
+        gate.closes(),
+        0,
+        "cancel must not close the other task's gate"
+    );
+
+    fs::write(fx.capture.join("go-b"), "go").unwrap();
+    let result_b = running_b.wait().await.unwrap();
+    assert_eq!(result_b.answer, "ok");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
+}
+
+#[tokio::test]
+async fn different_host_set_while_gate_is_open_fails_closed() {
+    let fx = Fixture::new();
+    let (launcher, gate, sign_in) = fx.ready();
+    fx.write_cli(
+        r#"
+case "$(pwd)" in
+  *friend-b*) task_id=b ;;
+  *) task_id=a ;;
+esac
+touch "{CAP}/ready-$task_id"
+while [ ! -f "{CAP}/go-$task_id" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#,
+    );
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
+    let mut request_a = fx.request("a", Vec::new());
+    request_a.timeout = Some(Duration::from_secs(10));
+    let running_a = runner.start_task(&request_a).unwrap();
+    assert!(wait_for_file(&fx.capture.join("ready-a")));
+
+    let mut request_b = fx.request("b", Vec::new());
+    request_b.agent = AgentSpec::claude(fx.cli.clone()).with_allowed_hosts(&["other.example"]);
+    request_b.context.friend_folder = fx.base.join("friend-b");
+    request_b.context.settings_home = fx.base.join("settings-b");
+    request_b.timeout = Some(Duration::from_secs(10));
+    let Err(error) = runner.start_task(&request_b) else {
+        panic!("different host set should fail closed");
+    };
+    match error {
+        RunnerError::Gate(message) => assert!(message.contains("different host set"), "{message}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 0);
+    assert_eq!(gate.host_calls().len(), 1);
+    assert!(!fx.capture.join("ready-b").exists());
+
+    fs::write(fx.capture.join("go-a"), "go").unwrap();
+    let result_a = running_a.wait().await.unwrap();
+    assert_eq!(result_a.answer, "ok");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
+}
+
+#[test]
+fn credential_file_permissions_are_hardened() {
+    let fx = Fixture::new();
+    let expiry = 5_000_u64;
+    fx.write_credentials(expiry);
+    let source = fx.share.join(".credentials.json");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::create_dir_all(&fx.settings).unwrap();
+    assert_eq!(
+        share_credentials(&fx.settings, &fx.share),
+        Ok(ShareOutcome::Linked)
+    );
+    assert_eq!(
+        fs::metadata(&source).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let link = credentials_path(&fx.settings);
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(read_token_expiry(&fx.settings).unwrap(), Some(expiry));
+
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o666)).unwrap();
+    let edit = force_token_expiry(&fx.settings, 42).unwrap();
+    assert_eq!(edit.previous_ms, Some(expiry));
+    assert_eq!(edit.new_ms, 42);
+    assert_eq!(
+        fs::metadata(&source).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(read_token_expiry(&fx.settings).unwrap(), Some(42));
+    assert!(
+        fs::read_to_string(&source)
+            .unwrap()
+            .contains("refresh-secret")
+    );
+}
+
+#[test]
+fn credential_symlink_source_is_rejected() {
+    let fx = Fixture::new();
+    let real = fx.base.join("real-credentials");
+    fs::write(&real, "{}").unwrap();
+    std::os::unix::fs::symlink(&real, fx.share.join(".credentials.json")).unwrap();
+    fs::create_dir_all(&fx.settings).unwrap();
+    assert!(matches!(
+        share_credentials(&fx.settings, &fx.share),
+        Err(CredentialsError::Conflict(_))
+    ));
 }
 
 #[test]

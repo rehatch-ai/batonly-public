@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -326,38 +326,121 @@ impl Drop for RunningInner {
             handle.abort();
         }
         if let Some(mut gate) = self.gate.take() {
-            let _ = gate.close();
+            let _ = gate.release();
         }
         // `guard` drops after this and kills the process group; `child` has
         // kill_on_drop, so the direct child goes too.
     }
 }
 
-struct GateLease {
+/// Reference-counted lease over the runner's single open network gate.
+///
+/// Concurrent tasks with the same allowed host set share one `open` and one
+/// port; the last task to release its lease calls `close`. A different host
+/// set while a gate is open fails closed instead of changing or closing the
+/// active gate.
+struct SharedGate {
     gate: Arc<dyn NetworkGate>,
-    open: bool,
+    state: Mutex<SharedGateState>,
+}
+
+#[derive(Default)]
+struct SharedGateState {
+    active: usize,
+    port: Option<u16>,
+    hosts: Vec<String>,
+}
+
+impl SharedGate {
+    fn new(gate: Arc<dyn NetworkGate>) -> Self {
+        Self {
+            gate,
+            state: Mutex::new(SharedGateState::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedGateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn acquire(self: &Arc<Self>, allowed_hosts: &[String]) -> Result<GateLease, GateError> {
+        let mut hosts = allowed_hosts.to_vec();
+        hosts.sort();
+        hosts.dedup();
+        let mut state = self.lock();
+        if state.active > 0 {
+            if state.hosts != hosts {
+                return Err(GateError::Open(
+                    "network gate is already open for a different host set".to_owned(),
+                ));
+            }
+            state.active = state
+                .active
+                .checked_add(1)
+                .ok_or_else(|| GateError::Open("too many concurrent gate users".to_owned()))?;
+            let port = state
+                .port
+                .ok_or_else(|| GateError::Open("gate is open without a port".to_owned()))?;
+            return Ok(GateLease {
+                shared: Arc::clone(self),
+                port,
+                released: false,
+            });
+        }
+        let port = self.gate.open(&hosts)?;
+        state.active = 1;
+        state.port = Some(port);
+        state.hosts = hosts;
+        Ok(GateLease {
+            shared: Arc::clone(self),
+            port,
+            released: false,
+        })
+    }
+
+    fn release(&self) -> Result<(), GateError> {
+        let mut state = self.lock();
+        if state.active == 0 {
+            return Ok(());
+        }
+        state.active -= 1;
+        if state.active > 0 {
+            return Ok(());
+        }
+        let result = self.gate.close();
+        state.port = None;
+        state.hosts.clear();
+        result
+    }
+}
+
+struct GateLease {
+    shared: Arc<SharedGate>,
+    port: u16,
+    released: bool,
 }
 
 impl GateLease {
-    fn new(gate: Arc<dyn NetworkGate>) -> Self {
-        Self { gate, open: true }
+    fn port(&self) -> u16 {
+        self.port
     }
 
-    fn close(&mut self) -> Result<(), GateError> {
-        if self.open {
-            self.open = false;
-            self.gate.close()
-        } else {
-            Ok(())
+    fn release(&mut self) -> Result<(), GateError> {
+        if self.released {
+            return Ok(());
         }
+        self.released = true;
+        self.shared.release()
     }
 }
 
 impl Drop for GateLease {
     fn drop(&mut self) {
-        if self.open {
-            self.open = false;
-            let _ = self.gate.close();
+        if !self.released {
+            self.released = true;
+            let _ = self.shared.release();
         }
     }
 }
@@ -381,7 +464,7 @@ struct Capture {
 #[derive(Clone)]
 pub struct ClaudeRunner {
     launcher: Arc<dyn BoxLauncher>,
-    gate: Arc<dyn NetworkGate>,
+    gate: Arc<SharedGate>,
     sign_in: Arc<dyn SignIn>,
     skills: Option<Arc<dyn Skills>>,
     limits: BoxLimits,
@@ -399,7 +482,7 @@ impl ClaudeRunner {
     ) -> Self {
         Self {
             launcher,
-            gate,
+            gate: Arc::new(SharedGate::new(gate)),
             sign_in,
             skills: None,
             limits,
@@ -496,11 +579,11 @@ impl ClaudeRunner {
         fs::create_dir_all(&tmp_dir)
             .map_err(|e| RunnerError::Io(format!("create {}: {e}", tmp_dir.display())))?;
 
-        let port = self
+        let mut gate_lease = self
             .gate
-            .open(&request.agent.allowed_hosts)
+            .acquire(&request.agent.allowed_hosts)
             .map_err(|e| RunnerError::Gate(e.to_string()))?;
-        let mut gate_lease = GateLease::new(Arc::clone(&self.gate));
+        let port = gate_lease.port();
 
         let command = build_command(request, &request.agent, &tmp_dir, port);
         let prepared = match self.launcher.prepare(
@@ -515,7 +598,7 @@ impl ClaudeRunner {
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = gate_lease.close();
+                let _ = gate_lease.release();
                 return Err(match error {
                     BoxError::Unavailable(reason) => RunnerError::BoxUnavailable(reason),
                     BoxError::Failed(reason) => RunnerError::BoxFailed(reason),
@@ -523,7 +606,7 @@ impl ClaudeRunner {
             }
         };
         if prepared.command.program.as_os_str().is_empty() {
-            let _ = gate_lease.close();
+            let _ = gate_lease.release();
             return Err(RunnerError::BoxFailed(
                 "box launcher returned an empty program".to_owned(),
             ));
@@ -533,7 +616,7 @@ impl ClaudeRunner {
         let mut child = match spawn_boxed(&prepared) {
             Ok(child) => child,
             Err(error) => {
-                let _ = gate_lease.close();
+                let _ = gate_lease.release();
                 return Err(RunnerError::Spawn(error.to_string()));
             }
         };
@@ -847,9 +930,13 @@ fn build_command(
         OsString::from("CLAUDE_CONFIG_DIR"),
         settings.as_os_str().to_owned(),
     );
-    for key in ["TMPDIR", "TMP", "TEMP"] {
+    for key in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
         env.insert(OsString::from(key), tmp_dir.as_os_str().to_owned());
     }
+    env.insert(
+        OsString::from("SSL_CERT_FILE"),
+        OsString::from("/private/etc/ssl/cert.pem"),
+    );
     env.insert(OsString::from("PATH"), safe_path());
     let proxy = OsString::from(format!("http://127.0.0.1:{gate_port}"));
     for key in [
@@ -933,7 +1020,7 @@ async fn wait_inner(
         .take()
         .expect("RunningInner is only built with a stop receiver");
     let outcome = wait_for_child(&mut child, &inner.guard, &inner.context.timeout, stop_rx).await;
-    let gate_close = inner.gate.as_mut().map_or(Ok(()), GateLease::close);
+    let gate_close = inner.gate.as_mut().map_or(Ok(()), GateLease::release);
 
     let writer = inner.writer.take();
     let stdout_handle = inner.stdout.take();

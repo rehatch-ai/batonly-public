@@ -32,6 +32,9 @@ pub enum CredentialsError {
     /// A different file is already linked in the settings home.
     #[error("credentials conflict: {0}")]
     Conflict(String),
+    /// The credential file has unsafe ownership or permissions.
+    #[error("credentials permissions unsafe: {0}")]
+    Permissions(String),
     /// Sharing could not be set up on this platform.
     #[error("credentials sharing unsupported: {0}")]
     Unsupported(String),
@@ -198,6 +201,7 @@ pub fn share_credentials(
             source.display()
         )));
     }
+    harden_credential_permissions(&source, &source_meta)?;
     fs::create_dir_all(settings_home).map_err(|e| io_error(settings_home, &e))?;
     link_or_copy(&source, &target)
 }
@@ -234,7 +238,11 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
 #[cfg(not(unix))]
 fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, CredentialsError> {
     let existed = target.exists();
-    let same = existed && fs::read(target).ok().as_deref() == fs::read(source).ok().as_deref();
+    let same = existed
+        && match (fs::read(target), fs::read(source)) {
+            (Ok(target_bytes), Ok(source_bytes)) => target_bytes == source_bytes,
+            _ => false,
+        };
     if !same {
         fs::copy(source, target).map_err(|e| io_error(target, &e))?;
     }
@@ -247,6 +255,14 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
 
 fn write_json_following_symlink(path: &Path, value: &Value) -> Result<(), CredentialsError> {
     let target = fs::canonicalize(path).map_err(|e| io_error(path, &e))?;
+    let target_meta = fs::metadata(&target).map_err(|e| io_error(&target, &e))?;
+    if !target_meta.is_file() {
+        return Err(CredentialsError::Malformed(format!(
+            "{} is not a regular file",
+            target.display()
+        )));
+    }
+    check_credential_owner(&target, &target_meta)?;
     let parent = target
         .parent()
         .ok_or_else(|| CredentialsError::Io(format!("{} has no parent", target.display())))?;
@@ -259,13 +275,63 @@ fn write_json_following_symlink(path: &Path, value: &Value) -> Result<(), Creden
         now_unix_ms()
     ));
     write_private(&temp, &bytes)?;
-    if let Ok(meta) = fs::metadata(&target) {
-        let _ = fs::set_permissions(&temp, meta.permissions());
-    }
+    set_private_permissions(&temp)?;
     fs::rename(&temp, &target).map_err(|e| {
         let _ = fs::remove_file(&temp);
         io_error(&target, &e)
-    })
+    })?;
+    set_private_permissions(&target)
+}
+
+#[cfg(unix)]
+fn harden_credential_permissions(path: &Path, meta: &fs::Metadata) -> Result<(), CredentialsError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    check_credential_owner(path, meta)?;
+    let mode = meta.mode();
+    if mode & 0o7777 != 0o600 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| io_error(path, &e))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn harden_credential_permissions(
+    _path: &Path,
+    _meta: &fs::Metadata,
+) -> Result<(), CredentialsError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_credential_owner(path: &Path, meta: &fs::Metadata) -> Result<(), CredentialsError> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = rustix::process::geteuid().as_raw();
+    if meta.uid() != euid {
+        return Err(CredentialsError::Permissions(format!(
+            "{} is owned by uid {}, not uid {}",
+            path.display(),
+            meta.uid(),
+            euid
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_credential_owner(_path: &Path, _meta: &fs::Metadata) -> Result<(), CredentialsError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_private_permissions(path: &Path) -> Result<(), CredentialsError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| io_error(path, &e))
+}
+
+#[cfg(not(unix))]
+fn set_private_permissions(_path: &Path) -> Result<(), CredentialsError> {
+    Ok(())
 }
 
 #[cfg(unix)]

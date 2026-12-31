@@ -197,16 +197,23 @@ impl BoxLauncher for MissingBoxLauncher {
 
 /// Network gate interface (X0): named provider hosts in, loopback gate port
 /// out.
+///
+/// `open` and `close` are one raw session: the runner wraps them in a
+/// reference-counted shared lease so concurrent tasks on one runner share one
+/// open gate and only the last task closes it. `open` is called once while
+/// any task is active for the same host set, and `close` once when the last
+/// such task finishes, cancels or is dropped.
 pub trait NetworkGate: Send + Sync {
-    /// Start (or reuse) the gate for these hosts and return the localhost port
-    /// the boxed agent must use as its HTTPS proxy.
+    /// Start the gate for these hosts and return the localhost port the boxed
+    /// agent must use as its HTTPS proxy.
     ///
     /// # Errors
     ///
     /// The gate could not be started or the hosts were refused.
     fn open(&self, allowed_hosts: &[String]) -> Result<u16, GateError>;
 
-    /// Stop the gate and release its listener. Called after every run.
+    /// Stop the gate and release its listener. Called once the last task
+    /// sharing the open gate has released its lease.
     ///
     /// # Errors
     ///
