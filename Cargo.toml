@@ -10,6 +10,7 @@ members = [
     "crates/batonly-proxy",
     "crates/batonly-update",
     "crates/batonly-sandbox",
+    "crates/batonly-box-signin",
     "crates/batonly-claude-runner",
     "crates/batonly-codex-runner",
     "crates/batonly-network-gate",
@@ -52,6 +53,7 @@ batonly-client = { path = "crates/batonly-client" }
 batonly-relay = { path = "crates/batonly-relay" }
 batonly-relay-client = { path = "crates/batonly-relay-client" }
 batonly-sandbox = { path = "crates/batonly-sandbox" }
+batonly-box-signin = { path = "crates/batonly-box-signin" }
 batonly-winpipe = { path = "crates/batonly-winpipe" }
 batonly-winjob = { path = "crates/batonly-winjob" }
 batonly-connector = { path = "crates/batonly-connector" }
