@@ -178,9 +178,9 @@ async fn capture_command(
     timeout: Duration,
 ) -> Result<ProbeOutput, String> {
     let mut builder = Command::new(program);
+    builder.env_clear();
     builder
         .args(args)
-        .env_clear()
         .envs(env)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
