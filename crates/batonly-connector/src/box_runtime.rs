@@ -12,8 +12,8 @@ use crate::box_live::{BoxLiveConfig, LiveBox};
 use crate::clock::SystemClock;
 use crate::daemon::box_tasks::BoxTasks;
 use crate::daemon::config::ConfigError;
-use crate::runtime::boxed::{BoxAdapter, BoxAdapterConfig};
 use crate::runtime::RuntimeAdapter;
+use crate::runtime::boxed::{BoxAdapter, BoxAdapterConfig};
 
 pub use crate::runtime::boxed::BoxAdapter as BoxedAdapter;
 
@@ -134,11 +134,7 @@ pub fn build_box_runtime(
         .connector_data_dir
         .join("connector")
         .join("box-tasks");
-    let tasks = BoxTasks::from_runner(
-        state_dir,
-        live.live_daemon_runner(),
-        Arc::new(SystemClock),
-    )
-    .with_probe_gate(live.both_product_probe_gate());
+    let tasks = BoxTasks::from_runner(state_dir, live.live_daemon_runner(), Arc::new(SystemClock))
+        .with_probe_gate(live.both_product_probe_gate());
     box_adapter_from_tasks(Arc::new(tasks), request)
 }

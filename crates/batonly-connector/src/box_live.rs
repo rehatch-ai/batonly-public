@@ -621,7 +621,7 @@ impl DaemonTaskRunner for LiveDaemonRunner {
 fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<TaskFile>) -> Result<(), TaskError> {
         let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;
@@ -633,15 +633,13 @@ fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
             if meta.is_dir() {
                 walk(root, &path, out)?;
             } else if meta.is_file() {
-                let rel = path
-                    .strip_prefix(root)
-                    .map_err(|_| TaskError::UnsafePath("attachment left input folder".to_owned()))?;
+                let rel = path.strip_prefix(root).map_err(|_| {
+                    TaskError::UnsafePath("attachment left input folder".to_owned())
+                })?;
                 let mut name = String::new();
                 for component in rel.components() {
                     let Component::Normal(part) = component else {
-                        return Err(TaskError::UnsafePath(
-                            "unsafe attachment path".to_owned(),
-                        ));
+                        return Err(TaskError::UnsafePath("unsafe attachment path".to_owned()));
                     };
                     let part = part.to_str().ok_or_else(|| {
                         TaskError::UnsafePath("attachment name is not UTF-8".to_owned())
@@ -665,11 +663,7 @@ fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
     Ok(out)
 }
 
-fn write_results(
-    output_dir: &Path,
-    files: &[TaskFile],
-    answer: &str,
-) -> Result<(), TaskError> {
+fn write_results(output_dir: &Path, files: &[TaskFile], answer: &str) -> Result<(), TaskError> {
     fs::create_dir_all(output_dir)?;
     let mut names = std::collections::BTreeSet::new();
     for file in files {
@@ -679,7 +673,9 @@ fn write_results(
         }
         let dest = output_dir.join(&rel);
         if !dest.starts_with(output_dir) {
-            return Err(TaskError::UnsafePath("result left output folder".to_owned()));
+            return Err(TaskError::UnsafePath(
+                "result left output folder".to_owned(),
+            ));
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
@@ -1039,7 +1035,10 @@ impl LiveBox {
                 .unwrap_or_else(|| PathBuf::from("/nonexistent/codex")),
         ));
 
-        let probes = Arc::new(BoxProbes::new(claude.probe_gate.clone(), codex.probe_gate.clone()));
+        let probes = Arc::new(BoxProbes::new(
+            claude.probe_gate.clone(),
+            codex.probe_gate.clone(),
+        ));
         Ok(Self {
             probes,
             claude_runner,
@@ -1370,9 +1369,7 @@ pub fn box_app_data_dir(connector_data_dir: &Path) -> PathBuf {
     };
     let app = home.join(".config").join("batonly");
     let provider = home.join(".config").join("batonly-provider");
-    let same = |a: &Path, b: &Path| {
-        std::path::absolute(a).ok() == std::path::absolute(b).ok()
-    };
+    let same = |a: &Path, b: &Path| std::path::absolute(a).ok() == std::path::absolute(b).ok();
     if same(connector_data_dir, &app) {
         return app;
     }
@@ -1383,9 +1380,14 @@ pub fn box_app_data_dir(connector_data_dir: &Path) -> PathBuf {
 }
 
 fn has_box_app_state(app: &Path) -> bool {
-    ["box-setup.json", "sharing", "skills-switches", "switched-on"]
-        .iter()
-        .any(|name| app.join(name).exists())
+    [
+        "box-setup.json",
+        "sharing",
+        "skills-switches",
+        "switched-on",
+    ]
+    .iter()
+    .any(|name| app.join(name).exists())
 }
 
 /// Builds the live daemon box wiring for `data_dir`, discovering both
@@ -1433,12 +1435,7 @@ pub fn daemon_box_live(data_dir: &Path) -> Result<DaemonBoxLive, BoxLiveError> {
             "no installed box agent program was found".into(),
         ));
     }
-    daemon_box_live_with_programs(
-        &real_home,
-        &app_dir,
-        claude_program,
-        codex_program,
-    )
+    daemon_box_live_with_programs(&real_home, &app_dir, claude_program, codex_program)
 }
 
 /// Builds the live daemon box wiring from explicit paths (tests and callers

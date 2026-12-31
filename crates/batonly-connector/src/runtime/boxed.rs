@@ -16,12 +16,12 @@ use base64::Engine as _;
 use batonly_core::a2a::{Artifact, Message, Part};
 use batonly_core::types::{DeviceId, Timestamp};
 
+use super::files;
 use super::{
     AdapterCapabilities, AdapterError, CancelOutcome, CancelSupport, FileLimits, Readiness,
     RuntimeAdapter, RuntimeFile, RuntimeHandle, RuntimeInfo, RuntimeProtocol, RuntimeState,
     RuntimeSubmission, RuntimeUpdate, TaskPresence,
 };
-use super::files;
 use crate::box_task_control::{StopKind, TaskControlError};
 use crate::cards::CARD_FILE_BYTES;
 use crate::daemon::box_task_run::{Attachment, TaskRecord, TaskRequest, TaskState};
@@ -45,6 +45,7 @@ struct Slot {
 }
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
+type SlotView = (String, String, Option<Result<TaskRecord, String>>);
 
 /// The card-path runtime adapter over a shared [`BoxTasks`] service.
 pub struct BoxAdapter {
@@ -77,7 +78,7 @@ impl BoxAdapter {
         &self.config.box_data_dir
     }
 
-    fn slot(&self, task_id: &str) -> Option<(String, String, Option<Result<TaskRecord, String>>)> {
+    fn slot(&self, task_id: &str) -> Option<SlotView> {
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -107,11 +108,7 @@ fn message_text(message: &Message) -> String {
 }
 
 fn safe_file_name(raw: Option<&str>, index: usize) -> String {
-    let base = raw
-        .unwrap_or("")
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("");
+    let base = raw.unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("");
     let mut out = String::new();
     for ch in base.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
@@ -128,7 +125,7 @@ fn safe_file_name(raw: Option<&str>, index: usize) -> String {
     }
 }
 
-fn input_attachments(files: &[RuntimeFile]) -> Result<Vec<Attachment>, AdapterError> {
+fn input_attachments(files: &[RuntimeFile]) -> Vec<Attachment> {
     let mut used = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
@@ -153,7 +150,7 @@ fn input_attachments(files: &[RuntimeFile]) -> Result<Vec<Attachment>, AdapterEr
             bytes: file.bytes.to_vec(),
         });
     }
-    Ok(out)
+    out
 }
 
 fn media_type_for(name: &str) -> String {
@@ -278,7 +275,7 @@ impl RuntimeAdapter for BoxAdapter {
         let friend_id = submission.peer.to_string();
         let task_id = submission.task_id.clone();
         let text = message_text(&submission.message);
-        let attachments = input_attachments(&submission.files)?;
+        let attachments = input_attachments(&submission.files);
         let request = TaskRequest {
             friend_id: friend_id.clone(),
             task_id: task_id.clone(),
@@ -288,10 +285,7 @@ impl RuntimeAdapter for BoxAdapter {
             timeout: crate::box_task_control::DEFAULT_MAX_TASK_DURATION,
         };
         {
-            let mut slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             slots.insert(
                 task_id.clone(),
                 Slot {
@@ -349,10 +343,7 @@ impl RuntimeAdapter for BoxAdapter {
                 runtime_may_continue: false,
             });
         }
-        match self
-            .tasks
-            .stop_with(&friend_id, &task_id, StopKind::Stop)
-        {
+        match self.tasks.stop_with(&friend_id, &task_id, StopKind::Stop) {
             Ok(_) => {}
             Err(BoxTaskError::Control(TaskControlError::TaskNotRunning(_))) => {
                 return Ok(CancelOutcome {
@@ -392,7 +383,11 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     fn file_limits(&self) -> Option<FileLimits> {
-        Some(files::limits(false, 0, CARD_FILE_BYTES as usize))
+        Some(files::limits(
+            false,
+            0,
+            usize::try_from(CARD_FILE_BYTES).unwrap_or(usize::MAX),
+        ))
     }
 
     async fn stop(&self) {}
