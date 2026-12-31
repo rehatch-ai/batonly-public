@@ -588,13 +588,7 @@ fn create_session_dir(session_root: &Path) -> Result<PathBuf, BoxError> {
             .map_or(0, |d| d.as_nanos());
         let name = format!("macos-box-{}-{seq}-{nanos}", std::process::id());
         let dir = session_root.join(name);
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        match builder.create(&dir) {
+        match create_private_dir(&dir) {
             Ok(()) => {
                 if let Err(err) = set_private_dir_mode(&dir) {
                     let _ = fs::remove_dir(&dir);
@@ -638,17 +632,29 @@ fn open_private_file(path: &Path) -> Result<File, BoxError> {
     Ok(file)
 }
 
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().create(path)
+}
+
+#[cfg(unix)]
 fn set_private_dir_mode(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn set_private_dir_mode(path: &Path) -> std::io::Result<()> {
+    let permissions = fs::metadata(path)?.permissions();
+    fs::set_permissions(path, permissions)
 }
 
 fn read_brief(path: &Path) -> Option<String> {
