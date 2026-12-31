@@ -12,8 +12,9 @@
 //! renders a sign-in-only profile (`sign_in_flow`) with the documented
 //! `/dev/ttysNNN` terminal ioctl allowance and runs the agent CLI attached to
 //! the owner's terminal, or in a local macOS Terminal window when the app
-//! has no attached terminal. The CLI's output and sign-in value are never
-//! captured, copied or logged; only the provider marker's existence is
+//! has no attached terminal. Both paths clear the inherited environment and
+//! give the CLI only the minimal sign-in environment. The CLI's output and
+//! sign-in value are never captured, copied or logged; only the provider marker's existence is
 //! checked. The CLI is stopped once the marker appears or the timeout
 //! expires, the private session folder is removed, and the sharing-only
 //! sign-in folder is kept for refresh and later friends. Without a real box
@@ -712,15 +713,6 @@ fn terminal_script(
         "printf '%s\\n' {} >&2",
         shell_quote(OsStr::new(sign_in_instruction(profile.agent)))?
     );
-    let env = sign_in_env(profile, &request.settings_home.join("tmp"));
-    for (key, value) in env {
-        let _ = writeln!(
-            script,
-            "export {}={}",
-            shell_quote(&key)?,
-            shell_quote(&value)?
-        );
-    }
     let _ = writeln!(
         script,
         "cd {} || exit 1",
@@ -736,13 +728,29 @@ fn terminal_script(
         shell_quote(prepared.profile_path.as_os_str())?,
         shell_quote(profile.agent_program.as_os_str())?,
     );
+    // The desktop app has no attached terminal, so this script is the primary
+    // sign-in path. Start the CLI with `env -i` and only the explicit minimal
+    // environment from `sign_in_env`, never the Terminal/login-shell
+    // environment (which can carry SSH agents, exported API keys or tokens).
+    let mut env_args = OsString::new();
+    for (key, value) in sign_in_env(profile, &request.settings_home.join("tmp")) {
+        let mut pair = key;
+        pair.push("=");
+        pair.push(value);
+        env_args.push(" ");
+        env_args.push(shell_quote(&pair)?);
+    }
     let args = sign_in_args(profile.agent)
         .iter()
         .map(|arg| shell_quote(arg).map(|quoted| format!(" {quoted}")))
         .collect::<Result<String, _>>()?;
-    let _ = writeln!(script, "\"$sandbox\" -f \"$profile\" \"$program\"{args} &");
+    let _ = writeln!(
+        script,
+        "/usr/bin/env -i{} \"$sandbox\" -f \"$profile\" \"$program\"{args} &",
+        env_args.to_string_lossy()
+    );
     script.push_str(
-        "child=$!\ncode=1\nwhile kill -0 \"$child\" 2>/dev/null; do\n  if [ -s \"$marker\" ]; then\n    sleep 1\n    kill -TERM \"$child\" 2>/dev/null\n    break\n  fi\n  if [ -f \"$stop\" ]; then\n    kill -TERM \"$child\" 2>/dev/null\n    sleep 1\n    kill -KILL \"$child\" 2>/dev/null\n    code=124\n    wait \"$child\" 2>/dev/null\n    printf '%s\\n' \"$code\" > \"$status\"\n    exit 0\n  fi\n  sleep 0.2\ndone\nwait \"$child\" 2>/dev/null\nstatus_code=$?\nif [ -s \"$marker\" ]; then code=0; else code=$status_code; fi\nprintf '%s\\n' \"$code\" > \"$status\"\n"
+        "child=$!\ncode=1\nwhile kill -0 \"$child\" 2>/dev/null; do\n  if [ -s \"$marker\" ]; then\n    /bin/sleep 1\n    kill -TERM \"$child\" 2>/dev/null\n    break\n  fi\n  if [ -f \"$stop\" ]; then\n    kill -TERM \"$child\" 2>/dev/null\n    /bin/sleep 1\n    kill -KILL \"$child\" 2>/dev/null\n    code=124\n    wait \"$child\" 2>/dev/null\n    printf '%s\\n' \"$code\" > \"$status\"\n    exit 0\n  fi\n  /bin/sleep 0.2\ndone\nwait \"$child\" 2>/dev/null\nstatus_code=$?\nif [ -s \"$marker\" ]; then code=0; else code=$status_code; fi\nprintf '%s\\n' \"$code\" > \"$status\"\n"
     );
     Ok(script)
 }
@@ -1900,8 +1908,10 @@ env | sort > '{}'\n\
         };
         let script = terminal_script(&profile, &request, &prepared, &status, &stop).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("export 'CODEX_HOME'='"));
-        assert!(script.contains("export 'HTTPS_PROXY'='http://127.0.0.1:18080'"));
+        assert!(script.contains("/usr/bin/env -i"));
+        assert!(!script.contains("export "));
+        assert!(script.contains("'CODEX_HOME="));
+        assert!(script.contains("'HTTPS_PROXY=http://127.0.0.1:18080'"));
         assert!(script.contains("login' '--device-auth'"));
         assert!(script.contains(&format!("'{}'", marker.display())));
         assert!(!script.contains("token"));
@@ -1913,6 +1923,100 @@ env | sort > '{}'\n\
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_script_clears_inherited_host_environment_before_launch() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let mut profile = template(&fixture, ProfileAgent::Codex);
+        profile.sign_in_flow = true;
+        let sandbox = fixture.root.join("fake-sandbox-exec");
+        let child_env_log = fixture.root.join("child.env");
+        let marker = fixture.signin.join("codex").join("auth.json");
+        let sandbox_script = format!(
+            "#!/bin/sh\nenv | sort > '{}'\nmkdir -p '{}'\nprintf '{{}}' > '{}'\nexit 0\n",
+            child_env_log.display(),
+            marker.parent().unwrap().display(),
+            marker.display(),
+        );
+        write_executable(&sandbox, &sandbox_script);
+        let prepared = PreparedMacBox {
+            id: BoxId::new("sign-in-env-test"),
+            profile_path: fixture.root.join("session").join("profile.sb"),
+            profile_text: String::new(),
+            sandbox_exec: sandbox,
+        };
+        let status = fixture.root.join("signin.status");
+        let stop = fixture.root.join("signin.stop");
+        let signed = || false;
+        let request = SignInBoxRequest {
+            agent: "codex",
+            friend_folder: &fixture.friend,
+            settings_home: &fixture.settings,
+            signin_folder: &fixture.signin,
+            marker_path: &marker,
+            limits: BoxLimits::default(),
+            timeout: Duration::from_secs(30),
+            signed_in: &signed,
+        };
+        let script = terminal_script(&profile, &request, &prepared, &status, &stop).unwrap();
+        assert!(!script.contains("HOSTILE"));
+        assert!(!script.contains("SSH_AUTH_SOCK"));
+        assert!(!script.contains("OPENAI_API_KEY"));
+        let script_path = fixture.root.join("signin.command");
+        fs::write(&script_path, script).unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let exit = Command::new("/bin/sh")
+            .arg(&script_path)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", "/hostile/home")
+            .env("SSH_AUTH_SOCK", "/tmp/HOSTILE-SSH-AGENT")
+            .env("OPENAI_API_KEY", "sk-HOSTILE-OPENAI-CANARY")
+            .env("ANTHROPIC_API_KEY", "sk-ant-HOSTILE-CANARY")
+            .env("AWS_SECRET_ACCESS_KEY", "HOSTILE-AWS-CANARY")
+            .env("SOME_UNLISTED_VAR", "HOSTILE-UNLISTED-CANARY")
+            .status()
+            .unwrap();
+        assert!(exit.success());
+        let env_text = fs::read_to_string(&child_env_log).unwrap();
+        for hostile in [
+            "SSH_AUTH_SOCK",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "SOME_UNLISTED_VAR",
+            "HOSTILE-",
+        ] {
+            assert!(!env_text.contains(hostile), "hostile env leaked: {hostile}");
+        }
+        let mut child_env = BTreeMap::new();
+        for line in env_text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                child_env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        assert_eq!(
+            child_env.get("HOME").map(String::as_str),
+            fixture.settings.to_str()
+        );
+        assert_eq!(
+            child_env.get("CODEX_HOME").map(String::as_str),
+            fixture.signin.join("codex").to_str()
+        );
+        assert_eq!(
+            child_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:18080")
+        );
+        for key in child_env.keys() {
+            for prefix in ["CARGO", "RUST", "ANTHROPIC", "OPENAI", "AWS", "SSH"] {
+                assert!(!key.starts_with(prefix), "host env leaked: {key}");
+            }
+        }
+        assert_eq!(fs::read_to_string(&status).unwrap().trim(), "0");
+        assert!(marker.is_file());
     }
 
     #[tokio::test]
