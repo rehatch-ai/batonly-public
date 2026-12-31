@@ -14,10 +14,11 @@
 //! - [`Skills`]: list skills and name the folder whose skills are switched
 //!   on.
 //!
-//! No agent runs on an owner's computer outside a box. This crate has no
-//! real box backend yet: [`NoRealBoxLauncher`] refuses every launch, so a
-//! release build without a real box refuses to run, and the fakes only
-//! exist in test builds.
+//! No agent runs on an owner's computer outside a box. On macOS the real
+//! `sandbox-exec` launcher backend is compiled in; on other platforms there
+//! is no real box backend, [`NoRealBoxLauncher`] refuses every launch, and
+//! `require_real_box` refuses, so a release build without a real box refuses
+//! to run. The fakes only exist in test builds.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,7 +26,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 /// Whether a real box backend is compiled into this build.
-pub const HAS_REAL_BOX: bool = false;
+pub const HAS_REAL_BOX: bool = cfg!(target_os = "macos");
 
 /// The default box limits: enough for an ordinary task, with a wall clock
 /// and output cap so a stuck run cannot hold the owner's computer forever.
@@ -189,7 +190,8 @@ impl BoxLauncher for NoRealBoxLauncher {
 ///
 /// # Errors
 ///
-/// [`BoxError::NoRealBox`] when [`HAS_REAL_BOX`] is false.
+/// [`BoxError::NoRealBox`] when [`HAS_REAL_BOX`] is false (on platforms other
+/// than macOS).
 pub fn require_real_box() -> Result<(), BoxError> {
     if HAS_REAL_BOX {
         Ok(())

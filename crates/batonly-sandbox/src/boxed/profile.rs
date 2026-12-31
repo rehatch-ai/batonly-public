@@ -49,18 +49,23 @@
 //!
 //! # Fail-closed launching
 //!
-//! [`MacBoxLauncher::launch`] renders the profile, then checks
-//! [`require_real_box`]. In a build with no real box backend (including a
-//! release build without one) it returns [`BoxError::NoRealBox`] and never
-//! starts an agent outside a box.
+//! [`MacBoxLauncher::launch`] renders the profile, writes it to a private
+//! session folder, and applies it with a fail-closed `sandbox-exec -f
+//! <profile> /usr/bin/true` preflight before returning a session id. A
+//! missing `sandbox-exec`, a non-zero preflight or a timeout refuses the
+//! launch and removes the session folder. In a build or on a machine with no
+//! real box backend it returns [`BoxError::NoRealBox`] and never starts an
+//! agent outside a box.
+
+mod launcher;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use async_trait::async_trait;
+pub use launcher::{MacBoxLauncher, PreparedMacBox, SYSTEM_SANDBOX_EXEC};
 
-use super::{BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, require_real_box};
+use super::{BoxError, GatePort};
 
 /// Which agent a macOS box profile is rendered for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -530,65 +535,6 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     Ok(profile)
 }
 
-/// A [`BoxLauncher`] backed by a rendered macOS `sandbox-exec` profile.
-///
-/// The template holds everything except the per-call friend folder and
-/// settings home. [`Self::render`] renders the production profile for a
-/// launch. [`BoxLauncher::launch`] fails closed with [`BoxError::NoRealBox`]
-/// in this build because [`super::HAS_REAL_BOX`] is false; no agent may run
-/// outside a box.
-#[derive(Clone, Debug)]
-pub struct MacBoxLauncher {
-    template: ProfileRequest,
-}
-
-impl MacBoxLauncher {
-    /// Builds a launcher from a profile template. The per-call friend folder
-    /// and settings home are replaced when a launch or render is requested.
-    #[must_use]
-    pub fn new(template: ProfileRequest) -> Self {
-        Self { template }
-    }
-
-    /// Renders the production profile for `friend_folder` and `settings_home`.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::Invalid`] when the template or the per-call paths are
-    /// unsafe or malformed.
-    pub fn render(&self, friend_folder: &Path, settings_home: &Path) -> Result<String, BoxError> {
-        let mut request = self.template.clone();
-        request.friend_folder = friend_folder.to_path_buf();
-        request.settings_home = settings_home.to_path_buf();
-        render_profile(&request)
-    }
-}
-
-#[async_trait]
-impl BoxLauncher for MacBoxLauncher {
-    async fn launch(
-        &self,
-        agent: &str,
-        friend_folder: &Path,
-        settings_home: &Path,
-        limits: BoxLimits,
-    ) -> Result<BoxId, BoxError> {
-        let requested = ProfileAgent::from_launch_name(agent)?;
-        if requested != self.template.agent {
-            return Err(BoxError::Invalid(format!(
-                "launcher is configured for {}, not {agent}",
-                self.template.agent.as_str()
-            )));
-        }
-        limits.check()?;
-        let _profile = self.render(friend_folder, settings_home)?;
-        require_real_box()?;
-        // A build with HAS_REAL_BOX == true must wire the process launch in a
-        // later slice; refusing here is still fail-closed.
-        Err(BoxError::Unsupported("starting a macOS sandbox-exec box"))
-    }
-}
-
 fn validate_box_path(label: &str, path: &Path) -> Result<(), BoxError> {
     let text = path
         .to_str()
@@ -750,6 +696,7 @@ fn add_ancestors(path: &Path, ancestors: &mut BTreeSet<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxed::{BoxLauncher, BoxLimits};
 
     fn request(agent: ProfileAgent) -> ProfileRequest {
         ProfileRequest {
@@ -1021,7 +968,14 @@ mod tests {
 
     #[tokio::test]
     async fn mac_launcher_fails_closed_without_a_real_box() {
-        let launcher = MacBoxLauncher::new(request(ProfileAgent::ClaudeCode));
+        let template = request(ProfileAgent::ClaudeCode);
+        #[cfg(target_os = "macos")]
+        let launcher = MacBoxLauncher::for_test(
+            template,
+            std::env::temp_dir().join("box-test-missing-sandbox-exec"),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let launcher = MacBoxLauncher::new(template);
         let err = launcher
             .launch(
                 "claude",
