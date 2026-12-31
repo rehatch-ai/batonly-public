@@ -11,8 +11,9 @@ use async_trait::async_trait;
 
 use super::{
     AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort,
-    NetworkGate, PreparedBox, SignIn, SignInContext, SignInState, Skill, Skills, TaskControl,
-    TaskFile, TaskRecord, TaskResult, TaskRunRequest, TaskRunner,
+    NetworkGate, PreparedBox, SignIn, SignInBoxRequest, SignInBoxResult, SignInContext,
+    SignInState, Skill, Skills, TaskControl, TaskFile, TaskRecord, TaskResult, TaskRunRequest,
+    TaskRunner,
 };
 
 /// One launch call recorded by [`FakeBoxLauncher`].
@@ -54,6 +55,7 @@ pub struct FakeBoxLauncher {
     calls: Mutex<Vec<LaunchCall>>,
     requests: Mutex<Vec<BoxRequest>>,
     prepared: Mutex<Vec<CommandSpec>>,
+    sign_in_marker: Mutex<Option<(PathBuf, Vec<u8>)>>,
 }
 
 impl FakeBoxLauncher {
@@ -68,7 +70,24 @@ impl FakeBoxLauncher {
             calls: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
             prepared: Mutex::new(Vec::new()),
+            sign_in_marker: Mutex::new(None),
         }
+    }
+
+    /// Makes [`Self::run_sign_in`] write `bytes` to `marker` during the
+    /// simulated interactive sign-in, as the agent CLI would.
+    #[must_use]
+    pub fn with_sign_in_marker(
+        self,
+        marker: impl Into<PathBuf>,
+        bytes: impl Into<Vec<u8>>,
+    ) -> Self {
+        *self
+            .sign_in_marker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((marker.into(), bytes.into()));
+        self
     }
 
     /// A launcher whose box is unavailable (release-like refusal).
@@ -190,6 +209,37 @@ impl BoxLauncher for FakeBoxLauncher {
             });
         }
         Ok(PreparedBox { command })
+    }
+
+    fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        if let Err(error) = &self.ready {
+            return Err(clone_box_error(error));
+        }
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(LaunchCall {
+                agent: request.agent.to_owned(),
+                friend_folder: request.friend_folder.to_owned(),
+                settings_home: request.settings_home.to_owned(),
+                limits: request.limits,
+            });
+        let marker = self
+            .sign_in_marker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((path, bytes)) = marker {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, bytes)?;
+        }
+        Ok(SignInBoxResult {
+            exit_code: Some(0),
+            signed_in: (request.signed_in)(),
+            timed_out: false,
+        })
     }
 }
 

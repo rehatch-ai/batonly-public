@@ -8,17 +8,32 @@
 //! `sandbox-exec`, non-zero preflight or timeout failure refuses the launch
 //! and removes the session folder; no agent runs outside a box.
 //!
+//! Interactive one-time sign-in uses [`BoxLauncher::run_sign_in`]. It
+//! renders a sign-in-only profile (`sign_in_flow`) with the documented
+//! `/dev/ttysNNN` terminal ioctl allowance and runs the agent CLI attached to
+//! the owner's terminal, or in a local macOS Terminal window when the app
+//! has no attached terminal. Both paths clear the inherited environment and
+//! give the CLI only the minimal sign-in environment. The CLI's output and
+//! sign-in value are never captured, copied or logged; only the provider marker's existence is
+//! checked. The CLI is stopped once the marker appears or the timeout
+//! expires, the private session folder is removed, and the sharing-only
+//! sign-in folder is kept for refresh and later friends. Without a real box
+//! it refuses with [`BoxError::NoRealBox`] before creating any folder.
+//!
 //! On macOS the real backend is the system `/usr/bin/sandbox-exec` and
 //! [`HAS_REAL_BOX`](crate::boxed::HAS_REAL_BOX) is true. On other platforms
 //! the real launcher refuses with [`BoxError::NoRealBox`]. A test fake script
 //! can only be built in unit tests and is refused when debug assertions are
 //! off. The profile file is kept only for a session whose preflight passed.
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+#[cfg(any(all(test, unix), target_os = "macos"))]
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::io::{IsTerminal as _, Read as _, Write as _};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +44,7 @@ use super::{
 };
 use crate::boxed::{
     AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PreparedBox,
-    require_real_box, resolve_box_path,
+    SignInBoxRequest, SignInBoxResult, require_real_box, resolve_box_path,
 };
 
 /// The system Seatbelt launcher used by the real backend.
@@ -37,6 +52,17 @@ pub const SYSTEM_SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Default preflight timeout for applying the profile to `/usr/bin/true`.
 pub const DEFAULT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the CLI may stay open after the sign-in marker appears before
+/// the launcher stops it.
+const SIGN_IN_SETTLE: Duration = Duration::from_millis(500);
+
+/// How long a stopped sign-in child gets after SIGTERM before SIGKILL.
+const SIGN_IN_STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Default terminal program path on macOS.
+#[cfg(target_os = "macos")]
+const SYSTEM_OPEN: &str = "/usr/bin/open";
 
 const PREFLIGHT_DETAIL_BYTES: u64 = 1024;
 const PREFLIGHT_DETAIL_CHARS: usize = 300;
@@ -87,6 +113,8 @@ pub struct MacBoxLauncher {
     session_root: PathBuf,
     sandbox_exec: PathBuf,
     preflight_timeout: Duration,
+    #[cfg(target_os = "macos")]
+    terminal_window: bool,
     #[cfg(test)]
     test_fake: bool,
 }
@@ -106,6 +134,8 @@ impl MacBoxLauncher {
             session_root,
             sandbox_exec: PathBuf::from(SYSTEM_SANDBOX_EXEC),
             preflight_timeout: DEFAULT_PREFLIGHT_TIMEOUT,
+            #[cfg(target_os = "macos")]
+            terminal_window: false,
             #[cfg(test)]
             test_fake: false,
         }
@@ -116,6 +146,15 @@ impl MacBoxLauncher {
     #[must_use]
     pub fn with_session_root(mut self, session_root: impl Into<PathBuf>) -> Self {
         self.session_root = session_root.into();
+        self
+    }
+
+    /// Opens a local Terminal window for interactive sign-in when the app has
+    /// no attached terminal (the normal case for a desktop app).
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn with_terminal_window(mut self, open: bool) -> Self {
+        self.terminal_window = open;
         self
     }
 
@@ -183,15 +222,19 @@ impl MacBoxLauncher {
             )));
         }
         limits.check()?;
-        self.check_backend()?;
-
         let mut request = self.template.clone();
         request.friend_folder = friend_folder.to_path_buf();
         request.settings_home = settings_home.to_path_buf();
         self.prepare_request(&request)
+            .map(|(prepared, _resolved)| prepared)
     }
 
-    fn prepare_request(&self, request: &ProfileRequest) -> Result<PreparedMacBox, BoxError> {
+    #[allow(clippy::too_many_lines)]
+    fn prepare_request(
+        &self,
+        request: &ProfileRequest,
+    ) -> Result<(PreparedMacBox, ProfileRequest), BoxError> {
+        self.check_backend()?;
         let mut request = request.clone();
         validate_request_paths(&request, Some(&self.session_root))?;
         request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
@@ -261,12 +304,15 @@ impl MacBoxLauncher {
             || "macos-box".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         ));
-        Ok(PreparedMacBox {
-            id,
-            profile_path,
-            profile_text,
-            sandbox_exec: self.sandbox_exec.clone(),
-        })
+        Ok((
+            PreparedMacBox {
+                id,
+                profile_path,
+                profile_text,
+                sandbox_exec: self.sandbox_exec.clone(),
+            },
+            request,
+        ))
     }
 
     fn check_backend(&self) -> Result<(), BoxError> {
@@ -321,6 +367,163 @@ impl MacBoxLauncher {
             )));
         }
         Ok(())
+    }
+
+    fn sign_in_profile(&self, request: &SignInBoxRequest<'_>) -> Result<ProfileRequest, BoxError> {
+        let requested = ProfileAgent::from_launch_name(request.agent)?;
+        if requested != self.template.agent {
+            return Err(BoxError::Invalid(format!(
+                "launcher is configured for {}, not {}",
+                self.template.agent.as_str(),
+                request.agent
+            )));
+        }
+        if request.timeout.is_zero() {
+            return Err(BoxError::Invalid(
+                "sign-in timeout must be greater than zero".into(),
+            ));
+        }
+        validate_sign_in_marker(request.signin_folder, request.marker_path)?;
+        let mut profile = self.template.clone();
+        profile.friend_folder = request.friend_folder.to_path_buf();
+        profile.settings_home = request.settings_home.to_path_buf();
+        profile.signin_folder = request.signin_folder.to_path_buf();
+        profile.sign_in_flow = true;
+        if requested == ProfileAgent::Codex {
+            let codex_root = profile.real_home.join(".codex");
+            if profile.agent_program.starts_with(&codex_root) {
+                let parent = profile.agent_program.parent().ok_or_else(|| {
+                    BoxError::Invalid("codex program path has no parent folder".into())
+                })?;
+                if parent == codex_root {
+                    return Err(BoxError::Invalid(
+                        "codex program must be inside a program folder under ~/.codex, not ~/.codex itself"
+                            .into(),
+                    ));
+                }
+                profile.codex_program_dir = Some(parent.to_path_buf());
+            }
+        }
+        Ok(profile)
+    }
+
+    fn run_sign_in_direct(
+        profile: &ProfileRequest,
+        request: &SignInBoxRequest<'_>,
+        prepared: &PreparedMacBox,
+    ) -> Result<SignInBoxResult, BoxError> {
+        let tmp = request.settings_home.join("tmp");
+        let env = sign_in_env(profile, &tmp);
+        let args = sign_in_args(profile.agent);
+        let mut command = Command::new(&prepared.sandbox_exec);
+        command
+            .args(prepared.command_args(&profile.agent_program, &args))
+            .env_clear()
+            .envs(&env)
+            .current_dir(request.friend_folder)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
+        if std::io::stdin().is_terminal() {
+            eprintln!("{}", sign_in_instruction(profile.agent));
+        }
+        let mut child = command.spawn().map_err(BoxError::Io)?;
+        let started = Instant::now();
+        let mut marker_since: Option<Instant> = None;
+        loop {
+            let marked = (request.signed_in)();
+            if marked && marker_since.is_none() {
+                marker_since = Some(Instant::now());
+            }
+            if let Some(status) = child.try_wait()? {
+                return Ok(SignInBoxResult {
+                    exit_code: status.code(),
+                    signed_in: marked || (request.signed_in)(),
+                    timed_out: false,
+                });
+            }
+            if let Some(since) = marker_since
+                && since.elapsed() >= SIGN_IN_SETTLE
+            {
+                let status = stop_child(&mut child)?;
+                return Ok(SignInBoxResult {
+                    exit_code: status.code(),
+                    signed_in: true,
+                    timed_out: false,
+                });
+            }
+            if started.elapsed() >= request.timeout {
+                let status = stop_child(&mut child)?;
+                return Ok(SignInBoxResult {
+                    exit_code: status.code(),
+                    signed_in: (request.signed_in)(),
+                    timed_out: true,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run_sign_in_in_terminal(
+        profile: &ProfileRequest,
+        request: &SignInBoxRequest<'_>,
+        prepared: &PreparedMacBox,
+    ) -> Result<SignInBoxResult, BoxError> {
+        let session_dir = prepared
+            .profile_path
+            .parent()
+            .ok_or_else(|| BoxError::Invalid("sign-in session has no folder".into()))?;
+        let script_path = session_dir.join("signin.command");
+        let status_path = session_dir.join("signin.status");
+        let stop_path = session_dir.join("signin.stop");
+        let body = terminal_script(profile, request, prepared, &status_path, &stop_path)?;
+        write_private_file(&script_path, body.as_bytes())?;
+        set_private_executable(&script_path)?;
+        let opened = Command::new(SYSTEM_OPEN)
+            .arg("-a")
+            .arg("Terminal")
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| {
+                BoxError::Unavailable(format!("could not open a terminal for sign-in: {error}"))
+            })?;
+        if !opened.success() {
+            return Err(BoxError::Unavailable(
+                "could not open a terminal for sign-in".into(),
+            ));
+        }
+        let started = Instant::now();
+        let mut stop_written = false;
+        let deadline = started + request.timeout;
+        loop {
+            if let Ok(text) = fs::read_to_string(&status_path) {
+                let exit_code = text.trim().parse::<i32>().ok();
+                return Ok(SignInBoxResult {
+                    exit_code,
+                    signed_in: (request.signed_in)(),
+                    timed_out: stop_written,
+                });
+            }
+            if !stop_written && Instant::now() >= deadline {
+                write_private_file(&stop_path, b"stop\n")?;
+                stop_written = true;
+            }
+            if stop_written && started.elapsed() >= request.timeout + Duration::from_secs(5) {
+                return Err(BoxError::Unavailable(
+                    "the sign-in terminal did not stop after the timeout".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn run_preflight(
@@ -394,6 +597,41 @@ impl BoxLauncher for MacBoxLauncher {
             .map(|prepared| prepared.id)
     }
 
+    #[allow(clippy::too_many_lines)]
+    fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
+        request.limits.check()?;
+        let profile = self.sign_in_profile(request)?;
+        let (prepared, resolved_profile) = self.prepare_request(&profile)?;
+        let marker_path = request
+            .marker_path
+            .strip_prefix(request.signin_folder)
+            .map_or_else(
+                |_| resolved_profile.signin_folder.join(request.marker_path),
+                |rel| resolved_profile.signin_folder.join(rel),
+            );
+        let resolved_request = SignInBoxRequest {
+            agent: request.agent,
+            friend_folder: &resolved_profile.friend_folder,
+            settings_home: &resolved_profile.settings_home,
+            signin_folder: &resolved_profile.signin_folder,
+            marker_path: &marker_path,
+            limits: request.limits,
+            timeout: request.timeout,
+            signed_in: request.signed_in,
+        };
+        let session_dir = prepared
+            .profile_path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| BoxError::Invalid("sign-in session has no folder".into()))?;
+        let _cleanup = SessionCleanup(session_dir);
+        #[cfg(target_os = "macos")]
+        if self.terminal_window && !std::io::stdin().is_terminal() {
+            return Self::run_sign_in_in_terminal(&resolved_profile, &resolved_request, &prepared);
+        }
+        Self::run_sign_in_direct(&resolved_profile, &resolved_request, &prepared)
+    }
+
     fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
         let requested = ProfileAgent::from_launch_name(&agent.name)?;
         if requested != self.template.agent {
@@ -452,7 +690,7 @@ impl BoxLauncher for MacBoxLauncher {
                 profile.codex_program_dir = Some(parent.to_path_buf());
             }
         }
-        let prepared = self.prepare_request(&profile)?;
+        let (prepared, _resolved) = self.prepare_request(&profile)?;
         let wrapped = CommandSpec {
             program: prepared.sandbox_exec.clone(),
             args: prepared.command_args(&command.program, &command.args),
@@ -461,6 +699,227 @@ impl BoxLauncher for MacBoxLauncher {
         };
         Ok(PreparedBox { command: wrapped })
     }
+}
+
+struct SessionCleanup(PathBuf);
+
+impl Drop for SessionCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn validate_sign_in_marker(signin_folder: &Path, marker: &Path) -> Result<(), BoxError> {
+    validate_box_path("sign-in marker", marker)?;
+    let rel = marker.strip_prefix(signin_folder).map_err(|_| {
+        BoxError::Invalid(format!(
+            "sign-in marker {} must be inside the sharing sign-in folder {}",
+            marker.display(),
+            signin_folder.display()
+        ))
+    })?;
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(BoxError::Invalid(
+            "sign-in marker must name a file inside the sharing sign-in folder".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn sign_in_args(agent: ProfileAgent) -> Vec<OsString> {
+    match agent {
+        ProfileAgent::ClaudeCode => Vec::new(),
+        ProfileAgent::Codex => vec![OsString::from("login"), OsString::from("--device-auth")],
+    }
+}
+
+fn sign_in_instruction(agent: ProfileAgent) -> &'static str {
+    match agent {
+        ProfileAgent::ClaudeCode => {
+            "Claude Code sign-in inside the closed-off space: type /login, open the printed web address in your browser, finish signing in, and wait here. This closes by itself when you are signed in."
+        }
+        ProfileAgent::Codex => {
+            "Codex sign-in inside the closed-off space: open the printed web address in your browser, enter the code, and wait here. This closes by itself when you are signed in."
+        }
+    }
+}
+
+fn sign_in_env(profile: &ProfileRequest, tmp: &Path) -> BTreeMap<OsString, OsString> {
+    let mut env = BTreeMap::new();
+    let mut set = |key: &str, value: &OsStr| {
+        env.insert(OsString::from(key), value.to_os_string());
+    };
+    let path = OsStr::new("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    set("PATH", path);
+    set("HOME", profile.settings_home.as_os_str());
+    set("USER", OsStr::new("batonly"));
+    set("LOGNAME", OsStr::new("batonly"));
+    set("LANG", OsStr::new("en_US.UTF-8"));
+    set("LC_ALL", OsStr::new("en_US.UTF-8"));
+    for key in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
+        set(key, tmp.as_os_str());
+    }
+    let proxy = format!("http://127.0.0.1:{}", profile.gate_port.get());
+    let proxy_os = OsStr::new(&proxy);
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        set(key, proxy_os);
+    }
+    set("NO_PROXY", OsStr::new(""));
+    set("no_proxy", OsStr::new(""));
+    set("SSL_CERT_FILE", OsStr::new("/private/etc/ssl/cert.pem"));
+    set(
+        "CODEX_CA_CERTIFICATE",
+        OsStr::new("/private/etc/ssl/cert.pem"),
+    );
+    set("DISABLE_AUTOUPDATER", OsStr::new("1"));
+    set("CLAUDE_CODE_DISABLE_AUTO_MEMORY", OsStr::new("1"));
+    set("CLAUDE_CODE_DISABLE_SANDBOX", OsStr::new("1"));
+    set("CODEX_DISABLE_UPDATE_CHECK", OsStr::new("1"));
+    set("npm_config_update_notifier", OsStr::new("false"));
+    set("GIT_TERMINAL_PROMPT", OsStr::new("0"));
+    let term = std::env::var("TERM")
+        .ok()
+        .filter(|value| !value.is_empty() && !value.contains('\0'))
+        .unwrap_or_else(|| "xterm-256color".to_owned());
+    set("TERM", OsStr::new(&term));
+    match profile.agent {
+        ProfileAgent::ClaudeCode => {
+            set("CLAUDE_CONFIG_DIR", profile.signin_folder.as_os_str());
+        }
+        ProfileAgent::Codex => {
+            let codex_home = profile.signin_folder.join("codex");
+            set("CODEX_HOME", codex_home.as_os_str());
+        }
+    }
+    env
+}
+
+#[cfg(any(all(test, unix), target_os = "macos"))]
+fn shell_quote(value: &OsStr) -> Result<String, BoxError> {
+    let text = value
+        .to_str()
+        .ok_or_else(|| BoxError::Invalid("sign-in terminal path is not valid UTF-8".into()))?;
+    if text.chars().any(char::is_control) {
+        return Err(BoxError::Invalid(
+            "sign-in terminal value contains a control character".into(),
+        ));
+    }
+    Ok(format!("'{}'", text.replace('\'', "'\\''")))
+}
+
+#[cfg(any(all(test, unix), target_os = "macos"))]
+fn terminal_script(
+    profile: &ProfileRequest,
+    request: &SignInBoxRequest<'_>,
+    prepared: &PreparedMacBox,
+    status_path: &Path,
+    stop_path: &Path,
+) -> Result<String, BoxError> {
+    let mut script = String::from("#!/bin/sh\n");
+    let _ = writeln!(
+        script,
+        "printf '%s\\n' {} >&2",
+        shell_quote(OsStr::new(sign_in_instruction(profile.agent)))?
+    );
+    let _ = writeln!(
+        script,
+        "cd {} || exit 1",
+        shell_quote(request.friend_folder.as_os_str())?
+    );
+    let _ = writeln!(
+        script,
+        "status={}\nstop={}\nmarker={}\nsandbox={}\nprofile={}\nprogram={}",
+        shell_quote(status_path.as_os_str())?,
+        shell_quote(stop_path.as_os_str())?,
+        shell_quote(request.marker_path.as_os_str())?,
+        shell_quote(prepared.sandbox_exec.as_os_str())?,
+        shell_quote(prepared.profile_path.as_os_str())?,
+        shell_quote(profile.agent_program.as_os_str())?,
+    );
+    // The desktop app has no attached terminal, so this script is the primary
+    // sign-in path. Start the CLI with `env -i` and only the explicit minimal
+    // environment from `sign_in_env`, never the Terminal/login-shell
+    // environment (which can carry SSH agents, exported API keys or tokens).
+    let mut env_args = OsString::new();
+    for (key, value) in sign_in_env(profile, &request.settings_home.join("tmp")) {
+        let mut pair = key;
+        pair.push("=");
+        pair.push(value);
+        env_args.push(" ");
+        env_args.push(shell_quote(&pair)?);
+    }
+    let args = sign_in_args(profile.agent)
+        .iter()
+        .map(|arg| shell_quote(arg).map(|quoted| format!(" {quoted}")))
+        .collect::<Result<String, _>>()?;
+    let _ = writeln!(
+        script,
+        "/usr/bin/env -i{} \"$sandbox\" -f \"$profile\" \"$program\"{args} &",
+        env_args.to_string_lossy()
+    );
+    script.push_str(
+        "child=$!\ncode=1\nwhile kill -0 \"$child\" 2>/dev/null; do\n  if [ -s \"$marker\" ]; then\n    /bin/sleep 1\n    kill -TERM \"$child\" 2>/dev/null\n    break\n  fi\n  if [ -f \"$stop\" ]; then\n    kill -TERM \"$child\" 2>/dev/null\n    /bin/sleep 1\n    kill -KILL \"$child\" 2>/dev/null\n    code=124\n    wait \"$child\" 2>/dev/null\n    printf '%s\\n' \"$code\" > \"$status\"\n    exit 0\n  fi\n  /bin/sleep 0.2\ndone\nwait \"$child\" 2>/dev/null\nstatus_code=$?\nif [ -s \"$marker\" ]; then code=0; else code=$status_code; fi\nprintf '%s\\n' \"$code\" > \"$status\"\n"
+    );
+    Ok(script)
+}
+
+fn stop_child_with_grace(
+    child: &mut std::process::Child,
+    grace: Duration,
+) -> Result<ExitStatus, BoxError> {
+    #[cfg(unix)]
+    {
+        signal_group(child.id(), rustix::process::Signal::TERM);
+        let deadline = Instant::now() + grace;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        signal_group(child.id(), rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = grace;
+    }
+    let _ = child.kill();
+    child.wait().map_err(BoxError::Io)
+}
+
+#[allow(dead_code)]
+fn stop_child(child: &mut std::process::Child) -> Result<ExitStatus, BoxError> {
+    stop_child_with_grace(child, SIGN_IN_STOP_GRACE)
+}
+
+#[cfg(unix)]
+fn signal_group(id: u32, signal: rustix::process::Signal) {
+    if let Ok(raw) = i32::try_from(id)
+        && let Some(pid) = rustix::process::Pid::from_raw(raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, signal);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_private_executable(path: &Path) -> Result<(), BoxError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -560,9 +1019,9 @@ fn resolve_agent_program(
     real_home: &Path,
     agent: ProfileAgent,
     program: &Path,
-    codex_program_dir: Option<&Path>,
+    allowed_codex_dir: Option<&Path>,
 ) -> Result<PathBuf, BoxError> {
-    validate_agent_program(real_home, agent, program, codex_program_dir)?;
+    validate_agent_program(real_home, agent, program, allowed_codex_dir)?;
     resolve_launcher_leaf(program, "agent program")
 }
 
@@ -570,7 +1029,7 @@ fn validate_agent_program(
     real_home: &Path,
     agent: ProfileAgent,
     program: &Path,
-    codex_program_dir: Option<&Path>,
+    allowed_codex_dir: Option<&Path>,
 ) -> Result<(), BoxError> {
     validate_box_path("agent program", program)?;
     let metadata = fs::metadata(program).map_err(|_| {
@@ -593,7 +1052,7 @@ fn validate_agent_program(
     // explicit program folder under ~/.codex; every other sensitive folder
     // still refuses it.
     let covered_by_codex_program_dir = agent == ProfileAgent::Codex
-        && codex_program_dir
+        && allowed_codex_dir
             .and_then(|dir| fs::canonicalize(dir).ok())
             .is_some_and(|dir| canonical.starts_with(&dir));
     if !covered_by_codex_program_dir {
@@ -778,7 +1237,7 @@ mod tests {
 
     fn make_fixture(agent: ProfileAgent) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        let root = fs::canonicalize(dir.path()).unwrap();
         let real_home = root.join("home");
         let friend = root.join("data/friends/friend-a");
         let settings = root.join("data/settings/friend-a");
@@ -1239,6 +1698,529 @@ mod tests {
             BoxError::Invalid(_)
         ));
         assert!(!log.exists());
+    }
+
+    fn write_sign_in_script(
+        fixture: &Fixture,
+        agent: ProfileAgent,
+        root: &Path,
+        marker_body: &str,
+        after_marker: &str,
+    ) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let log = fixture.root.join("signin.args");
+        let env_log = fixture.root.join("signin.env");
+        let profile_copy = fixture.root.join("signin.profile");
+        let sandbox = root.join("fake-sandbox-exec");
+        let body = match agent {
+            ProfileAgent::ClaudeCode => format!(
+                "mkdir -p \"$(dirname \"$CLAUDE_CONFIG_DIR/.credentials.json\")\"\nprintf '%s' '{marker_body}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n{after_marker}\n"
+            ),
+            ProfileAgent::Codex => format!(
+                "mkdir -p \"$CODEX_HOME\"\nprintf '%s' '{marker_body}' > \"$CODEX_HOME/auth.json\"\n{after_marker}\n"
+            ),
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+printf '%s\\n' \"$@\" >> '{}'\n\
+if [ \"$3\" = \"/usr/bin/true\" ]; then\n\
+  printf 'preflight\\n' >> '{}'\n\
+  exit 0\n\
+fi\n\
+cp \"$2\" '{}' 2>/dev/null || true\n\
+env | sort > '{}'\n\
+{}",
+            log.display(),
+            env_log.display(),
+            profile_copy.display(),
+            env_log.display(),
+            body,
+        );
+        write_executable(&sandbox, &script);
+        (sandbox, log, env_log, profile_copy)
+    }
+
+    fn sign_in_request<'a>(
+        fixture: &'a Fixture,
+        agent: &'a str,
+        marker: &'a Path,
+        signed_in: &'a dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> SignInBoxRequest<'a> {
+        SignInBoxRequest {
+            agent,
+            friend_folder: &fixture.friend,
+            settings_home: &fixture.settings,
+            signin_folder: &fixture.signin,
+            marker_path: marker,
+            limits: BoxLimits::default(),
+            timeout,
+            signed_in,
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn run_sign_in_claude_constructs_command_env_profile_and_cleans_session() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let (sandbox, log, env_log, profile_copy) = write_sign_in_script(
+            &fixture,
+            ProfileAgent::ClaudeCode,
+            &fixture.root,
+            r#"{"token":"FAKE-TOKEN-inside-box"}"#,
+            "exit 0",
+        );
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fixture.session_root)
+                .with_preflight_timeout(Duration::from_secs(2));
+        let marker = fixture.signin.join(".credentials.json");
+        let signed = || marker.is_file();
+        let request = sign_in_request(&fixture, "claude", &marker, &signed, Duration::from_secs(5));
+        let result = launcher.run_sign_in(&request).unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        assert!(result.signed_in);
+        assert!(!result.timed_out);
+        assert!(marker.is_file());
+
+        let args: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        // First call is the fail-closed preflight, then the actual CLI.
+        assert_eq!(args[0], "-f");
+        assert_eq!(args[2], "/usr/bin/true");
+        assert_eq!(args[3], "-f");
+        let profile_path = PathBuf::from(&args[1]);
+        assert_eq!(args[4], profile_path.display().to_string());
+        assert_eq!(args[5], fixture.program.display().to_string());
+        assert_eq!(
+            args.len(),
+            6,
+            "Claude Code login is interactive with no arguments"
+        );
+
+        let profile = fs::read_to_string(&profile_copy).unwrap();
+        assert!(profile.starts_with(";; Batonly box: production claude-code profile"));
+        assert!(profile.contains("(deny default)"));
+        assert!(profile.contains("(regex #\"^/dev/ttys[0-9]+$\")"));
+        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.signin.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.settings.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.friend.display())));
+        assert!(profile.contains("(remote ip \"localhost:18080\")"));
+        assert!(profile.contains("(deny network*)"));
+        for denied in [
+            fixture.real_home.join(".claude"),
+            fixture.real_home.join(".codex"),
+            fixture.real_home.join("Library/Keychains"),
+            fixture.real_home.join("Library/Application Support/Claude"),
+        ] {
+            assert!(
+                profile.contains(&format!("(subpath \"{}\")", denied.display())),
+                "missing deny for {}",
+                denied.display()
+            );
+        }
+        assert!(profile.contains("(global-name \"com.apple.pasteboard.1\")"));
+        assert!(profile.contains("(literal \"/usr/bin/open\")"));
+        assert!(profile.contains("(literal \"/usr/bin/osascript\")"));
+
+        let env_text = fs::read_to_string(&env_log).unwrap();
+        let mut env = BTreeMap::new();
+        for line in env_text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        assert_eq!(
+            env.get("HOME").map(String::as_str),
+            fixture.settings.to_str()
+        );
+        assert_eq!(
+            env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            fixture.signin.to_str()
+        );
+        assert_eq!(
+            env.get("TMPDIR").map(String::as_str),
+            fixture.settings.join("tmp").to_str()
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_TMPDIR").map(String::as_str),
+            fixture.settings.join("tmp").to_str()
+        );
+        for key in [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            assert_eq!(
+                env.get(key).map(String::as_str),
+                Some("http://127.0.0.1:18080")
+            );
+        }
+        assert_eq!(env.get("NO_PROXY").map(String::as_str), Some(""));
+        assert_eq!(
+            env.get("DISABLE_AUTOUPDATER").map(String::as_str),
+            Some("1")
+        );
+        for key in env.keys() {
+            for prefix in ["CARGO", "RUST", "ANTHROPIC", "OPENAI", "AWS", "SSH"] {
+                assert!(!key.starts_with(prefix), "host env leaked: {key}");
+            }
+        }
+        assert!(!env_text.contains("FAKE-TOKEN-inside-box"));
+        assert!(!profile.contains("FAKE-TOKEN-inside-box"));
+        // The private session folder and its profile are removed afterwards.
+        assert_eq!(fs::read_dir(&fixture.session_root).unwrap().count(), 0);
+        assert!(!profile_path.exists());
+        // The sharing-only folder is kept; the real home was untouched.
+        assert!(fixture.signin.is_dir());
+    }
+
+    #[test]
+    fn run_sign_in_codex_builds_login_command_and_allows_shell_installer_program_folder() {
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let program_dir = fixture.real_home.join(".codex").join("bin");
+        fs::create_dir_all(&program_dir).unwrap();
+        let program = program_dir.join("codex");
+        write_executable(&program, "#!/bin/sh\nexit 0\n");
+        let mut req = template(&fixture, ProfileAgent::Codex);
+        req.agent_program.clone_from(&program);
+        req.codex_program_dir = None;
+        let (sandbox, log, env_log, profile_copy) = write_sign_in_script(
+            &fixture,
+            ProfileAgent::Codex,
+            &fixture.root,
+            r#"{"tokens":{"access_token":"FAKE-TOKEN-codex"}}"#,
+            "exit 0",
+        );
+        let launcher = MacBoxLauncher::for_test(req, &sandbox)
+            .with_session_root(&fixture.session_root)
+            .with_preflight_timeout(Duration::from_secs(2));
+        let marker = fixture.signin.join("codex").join("auth.json");
+        let signed = || marker.is_file();
+        let request = sign_in_request(&fixture, "codex", &marker, &signed, Duration::from_secs(5));
+        let result = launcher.run_sign_in(&request).unwrap();
+        assert!(result.signed_in);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(marker.is_file());
+
+        let args: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(args[0], "-f");
+        assert_eq!(args[2], "/usr/bin/true");
+        assert_eq!(args[3], "-f");
+        assert_eq!(args[5], program.display().to_string());
+        assert_eq!(&args[args.len() - 2..], &["login", "--device-auth"]);
+        assert_eq!(args.len(), 8);
+
+        let profile = fs::read_to_string(&profile_copy).unwrap();
+        assert!(profile.contains("production codex profile"));
+        assert!(profile.contains("(regex #\"^/dev/ttys[0-9]+$\")"));
+        assert!(profile.contains("Codex shell-installer program folder only"));
+        assert!(profile.contains(&format!(
+            "(allow file-read*\n    (subpath \"{}\")",
+            program_dir.display()
+        )));
+        assert!(profile.contains(&format!(
+            "(subpath \"{}\")",
+            fixture.real_home.join(".codex").display()
+        )));
+        let codex_allow = {
+            let from = profile
+                .find(";; Codex shell-installer program folder only")
+                .unwrap();
+            let rest = &profile[from..];
+            &rest[..rest.find("(deny network*)").unwrap()]
+        };
+        assert!(codex_allow.contains(&format!(
+            "(allow process-exec\n    (subpath \"{}\")",
+            program_dir.display()
+        )));
+        assert!(!codex_allow.contains("sessions"));
+        assert!(!codex_allow.contains("auth.json"));
+        assert!(profile.contains("(allow file-read-metadata (literal \"/etc\"))"));
+
+        let env_text = fs::read_to_string(&env_log).unwrap();
+        let mut env = BTreeMap::new();
+        for line in env_text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        assert_eq!(
+            env.get("CODEX_HOME").map(String::as_str),
+            fixture.signin.join("codex").to_str()
+        );
+        assert_eq!(
+            env.get("CODEX_CA_CERTIFICATE").map(String::as_str),
+            Some("/private/etc/ssl/cert.pem")
+        );
+        assert_eq!(
+            env.get("SSL_CERT_FILE").map(String::as_str),
+            Some("/private/etc/ssl/cert.pem")
+        );
+        assert_eq!(
+            env.get("HOME").map(String::as_str),
+            fixture.settings.to_str()
+        );
+        assert_eq!(fs::read_dir(&fixture.session_root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn run_sign_in_stops_when_marker_appears_and_cleans_up() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let (sandbox, _log, _env_log, _profile_copy) = write_sign_in_script(
+            &fixture,
+            ProfileAgent::ClaudeCode,
+            &fixture.root,
+            r#"{"token":"FAKE-TOKEN-auto-exit"}"#,
+            "sleep 30",
+        );
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fixture.session_root)
+                .with_preflight_timeout(Duration::from_secs(2));
+        let marker = fixture.signin.join(".credentials.json");
+        let signed = || marker.is_file();
+        let request = sign_in_request(&fixture, "claude", &marker, &signed, Duration::from_secs(5));
+        let started = Instant::now();
+        let result = launcher.run_sign_in(&request).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(result.signed_in);
+        assert!(!result.timed_out);
+        assert_eq!(fs::read_dir(&fixture.session_root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn run_sign_in_timeout_stops_child_and_cleans_up() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let log = fixture.root.join("signin.args");
+        let env_log = fixture.root.join("signin.env");
+        let sandbox = fixture.root.join("fake-sandbox-exec");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nif [ \"$3\" = \"/usr/bin/true\" ]; then exit 0; fi\nsleep 30\n",
+            log.display()
+        );
+        write_executable(&sandbox, &script);
+        let _ = env_log;
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fixture.session_root)
+                .with_preflight_timeout(Duration::from_secs(2));
+        let marker = fixture.signin.join(".credentials.json");
+        let signed = || marker.is_file();
+        let request = sign_in_request(
+            &fixture,
+            "claude",
+            &marker,
+            &signed,
+            Duration::from_millis(250),
+        );
+        let started = Instant::now();
+        let result = launcher.run_sign_in(&request).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(result.timed_out);
+        assert!(!result.signed_in);
+        assert!(!marker.exists());
+        assert_eq!(fs::read_dir(&fixture.session_root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn run_sign_in_fails_closed_without_a_real_box_or_sandbox_exec() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let missing = fixture.root.join("no-such-sandbox-exec");
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &missing)
+                .with_session_root(&fixture.session_root);
+        let marker = fixture.signin.join(".credentials.json");
+        let signed = || marker.is_file();
+        let request = sign_in_request(&fixture, "claude", &marker, &signed, Duration::from_secs(5));
+        let err = launcher.run_sign_in(&request).unwrap_err();
+        assert!(matches!(err, BoxError::NoRealBox));
+        assert!(!marker.exists());
+        assert!(!fixture.settings.exists());
+        assert!(!fixture.session_root.exists());
+    }
+
+    #[test]
+    fn sign_in_rejects_marker_outside_sharing_folder_and_wrong_agent() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let (sandbox, _log, _env_log, _profile_copy) = write_sign_in_script(
+            &fixture,
+            ProfileAgent::ClaudeCode,
+            &fixture.root,
+            "{}",
+            "exit 0",
+        );
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fixture.session_root)
+                .with_preflight_timeout(Duration::from_secs(2));
+        let outside = fixture.root.join("outside-marker");
+        let signed = || false;
+        let request = sign_in_request(
+            &fixture,
+            "claude",
+            &outside,
+            &signed,
+            Duration::from_secs(1),
+        );
+        assert!(matches!(
+            launcher.run_sign_in(&request).unwrap_err(),
+            BoxError::Invalid(_)
+        ));
+        let marker = fixture.signin.join(".credentials.json");
+        let request = sign_in_request(&fixture, "codex", &marker, &signed, Duration::from_secs(1));
+        assert!(matches!(
+            launcher.run_sign_in(&request).unwrap_err(),
+            BoxError::Invalid(_)
+        ));
+        assert!(!fixture.session_root.exists());
+    }
+
+    #[test]
+    fn terminal_script_quotes_values_syntax_checks_and_has_no_token() {
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let mut profile = template(&fixture, ProfileAgent::Codex);
+        profile.sign_in_flow = true;
+        let prepared = PreparedMacBox {
+            id: BoxId::new("sign-in-test"),
+            profile_path: fixture.root.join("session").join("profile.sb"),
+            profile_text: String::new(),
+            sandbox_exec: fixture.root.join("fake sandbox-exec"),
+        };
+        let marker = fixture.signin.join("codex").join("auth.json");
+        let status = fixture.root.join("signin.status");
+        let stop = fixture.root.join("signin.stop");
+        let signed = || false;
+        let request = SignInBoxRequest {
+            agent: "codex",
+            friend_folder: &fixture.friend,
+            settings_home: &fixture.settings,
+            signin_folder: &fixture.signin,
+            marker_path: &marker,
+            limits: BoxLimits::default(),
+            timeout: Duration::from_secs(30),
+            signed_in: &signed,
+        };
+        let script = terminal_script(&profile, &request, &prepared, &status, &stop).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("/usr/bin/env -i"));
+        assert!(!script.contains("export "));
+        assert!(script.contains("'CODEX_HOME="));
+        assert!(script.contains("'HTTPS_PROXY=http://127.0.0.1:18080'"));
+        assert!(script.contains("login' '--device-auth'"));
+        assert!(script.contains(&format!("'{}'", marker.display())));
+        assert!(!script.contains("token"));
+        let script_path = fixture.root.join("check-script.sh");
+        fs::write(&script_path, script).unwrap();
+        let status = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&script_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_script_clears_inherited_host_environment_before_launch() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let mut profile = template(&fixture, ProfileAgent::Codex);
+        profile.sign_in_flow = true;
+        let sandbox = fixture.root.join("fake-sandbox-exec");
+        let child_env_log = fixture.root.join("child.env");
+        let marker = fixture.signin.join("codex").join("auth.json");
+        let sandbox_script = format!(
+            "#!/bin/sh\nenv | sort > '{}'\nmkdir -p '{}'\nprintf '{{}}' > '{}'\nexit 0\n",
+            child_env_log.display(),
+            marker.parent().unwrap().display(),
+            marker.display(),
+        );
+        write_executable(&sandbox, &sandbox_script);
+        let prepared = PreparedMacBox {
+            id: BoxId::new("sign-in-env-test"),
+            profile_path: fixture.root.join("session").join("profile.sb"),
+            profile_text: String::new(),
+            sandbox_exec: sandbox,
+        };
+        let status = fixture.root.join("signin.status");
+        let stop = fixture.root.join("signin.stop");
+        let signed = || false;
+        let request = SignInBoxRequest {
+            agent: "codex",
+            friend_folder: &fixture.friend,
+            settings_home: &fixture.settings,
+            signin_folder: &fixture.signin,
+            marker_path: &marker,
+            limits: BoxLimits::default(),
+            timeout: Duration::from_secs(30),
+            signed_in: &signed,
+        };
+        let script = terminal_script(&profile, &request, &prepared, &status, &stop).unwrap();
+        assert!(!script.contains("HOSTILE"));
+        assert!(!script.contains("SSH_AUTH_SOCK"));
+        assert!(!script.contains("OPENAI_API_KEY"));
+        let script_path = fixture.root.join("signin.command");
+        fs::write(&script_path, script).unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let exit = Command::new("/bin/sh")
+            .arg(&script_path)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", "/hostile/home")
+            .env("SSH_AUTH_SOCK", "/tmp/HOSTILE-SSH-AGENT")
+            .env("OPENAI_API_KEY", "sk-HOSTILE-OPENAI-CANARY")
+            .env("ANTHROPIC_API_KEY", "sk-ant-HOSTILE-CANARY")
+            .env("AWS_SECRET_ACCESS_KEY", "HOSTILE-AWS-CANARY")
+            .env("SOME_UNLISTED_VAR", "HOSTILE-UNLISTED-CANARY")
+            .status()
+            .unwrap();
+        assert!(exit.success());
+        let env_text = fs::read_to_string(&child_env_log).unwrap();
+        for hostile in [
+            "SSH_AUTH_SOCK",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "SOME_UNLISTED_VAR",
+            "HOSTILE-",
+        ] {
+            assert!(!env_text.contains(hostile), "hostile env leaked: {hostile}");
+        }
+        let mut child_env = BTreeMap::new();
+        for line in env_text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                child_env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        assert_eq!(
+            child_env.get("HOME").map(String::as_str),
+            fixture.settings.to_str()
+        );
+        assert_eq!(
+            child_env.get("CODEX_HOME").map(String::as_str),
+            fixture.signin.join("codex").to_str()
+        );
+        assert_eq!(
+            child_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:18080")
+        );
+        for key in child_env.keys() {
+            for prefix in ["CARGO", "RUST", "ANTHROPIC", "OPENAI", "AWS", "SSH"] {
+                assert!(!key.starts_with(prefix), "host env leaked: {key}");
+            }
+        }
+        assert_eq!(fs::read_to_string(&status).unwrap().trim(), "0");
+        assert!(marker.is_file());
     }
 
     #[test]

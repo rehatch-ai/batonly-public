@@ -183,7 +183,7 @@ impl BoxSignIn {
     }
 
     fn status_from(&self, meta: &StoredState, now: u64) -> Result<SignInStatus, SignInError> {
-        match self.provider.probe(self.folder.home())? {
+        match self.provider.probe(self.folder.signin())? {
             ProviderState::SignedIn {
                 account,
                 expires_at_ms,
@@ -217,9 +217,11 @@ impl BoxSignIn {
         }
     }
 
-    /// Starts one-time sign-in inside the box flow and records the waiting
-    /// URL. Clears the sharing home and work folder first so no old sign-in
-    /// value stays behind. Does not create or read a sign-in value.
+    /// Starts the one-time interactive sign-in inside the box flow and
+    /// records the waiting URL. Clears the sharing sign-in folder and scratch
+    /// folders first so no old sign-in value stays behind, then keeps only the
+    /// sharing-only sign-in folder for refresh and later friends. Verifies
+    /// the provider marker's existence without reading or copying any token.
     ///
     /// # Errors
     /// Returns [`SignInError::Busy`] when another writer holds the lock, or
@@ -238,22 +240,46 @@ impl BoxSignIn {
         else {
             return Err(SignInError::Busy);
         };
-        fs_util::remove_tree(self.folder.home())?;
-        fs_util::remove_tree(self.folder.work())?;
-        self.folder.ensure_dirs()?;
+        self.clear_box_folders()?;
         meta::write_state(self.folder.control(), &StoredState::default())?;
-        self.provider.prepare(self.folder.home())?;
+        self.provider.prepare(self.folder.signin())?;
         let ctx = UpstreamContext {
             provider: self.provider.as_ref(),
-            home: self.folder.home(),
+            settings_home: self.folder.home(),
+            signin_folder: self.folder.signin(),
             work: self.folder.work(),
             friend_id: self.folder.friend_id(),
         };
-        let start = self.upstream.start_sign_in(&ctx)?;
+        let start = match self.upstream.start_sign_in(&ctx) {
+            Ok(start) => start,
+            Err(error) => {
+                self.clear_box_folders()?;
+                meta::write_state(self.folder.control(), &StoredState::default())?;
+                return Err(error);
+            }
+        };
+        // The scratch folders are not needed once the sign-in box ends; the
+        // sharing-only sign-in folder stays for refresh and later friends.
+        self.clear_scratch_folders()?;
         let mut meta = meta::read_state(self.folder.control())?;
         meta.waiting_url = Some(start.url.clone());
         meta::write_state(self.folder.control(), &meta)?;
         Ok(start)
+    }
+
+    fn clear_box_folders(&self) -> Result<(), SignInError> {
+        fs_util::remove_tree(self.folder.home())?;
+        fs_util::remove_tree(self.folder.signin())?;
+        fs_util::remove_tree(self.folder.work())?;
+        self.folder.ensure_dirs()?;
+        Ok(())
+    }
+
+    fn clear_scratch_folders(&self) -> Result<(), SignInError> {
+        fs_util::remove_tree(self.folder.home())?;
+        fs_util::remove_tree(self.folder.work())?;
+        self.folder.ensure_dirs()?;
+        Ok(())
     }
 
     /// Refreshes the sign-in if it is expired, under the single-writer lock.
@@ -312,11 +338,12 @@ impl BoxSignIn {
                 return Err(SignInError::NotSignedIn);
             }
         };
-        self.provider.prepare(self.folder.home())?;
+        self.provider.prepare(self.folder.signin())?;
         let started = self.clock.now_ms();
         let ctx = UpstreamContext {
             provider: self.provider.as_ref(),
-            home: self.folder.home(),
+            settings_home: self.folder.home(),
+            signin_folder: self.folder.signin(),
             work: self.folder.work(),
             friend_id: self.folder.friend_id(),
         };
@@ -349,7 +376,7 @@ impl BoxSignIn {
     }
 
     /// Forces expiry by editing only the stored expiry timestamp. The
-    /// sign-in value in the sharing home is untouched.
+    /// sign-in value in the sharing-only sign-in folder is untouched.
     ///
     /// # Errors
     /// Returns [`SignInError::NotSignedIn`] when there is no sign-in,
@@ -409,9 +436,7 @@ impl BoxSignIn {
         else {
             return Err(SignInError::Busy);
         };
-        fs_util::remove_tree(self.folder.home())?;
-        fs_util::remove_tree(self.folder.work())?;
-        self.folder.ensure_dirs()?;
+        self.clear_box_folders()?;
         meta::write_state(self.folder.control(), &StoredState::default())?;
         meta::cleanup_temp_files(self.folder.control())?;
         Ok(())
@@ -436,8 +461,7 @@ impl BoxSignIn {
         else {
             return Err(SignInError::Busy);
         };
-        fs_util::remove_tree(self.folder.home())?;
-        fs_util::remove_tree(self.folder.work())?;
+        self.clear_box_folders()?;
         fs_util::remove_file_if_exists(&self.folder.state_path())?;
         meta::cleanup_temp_files(self.folder.control())?;
         drop(lock);
@@ -448,7 +472,7 @@ impl BoxSignIn {
 
 impl BoxSignIn {
     fn check_context(&self, context: &SignInContext) -> Result<(), BoxError> {
-        let expected = self.folder.home();
+        let expected = self.folder.signin();
         let given = &context.sign_in_folder;
         let matches = given == expected
             || match (fs::canonicalize(given), fs::canonicalize(expected)) {
@@ -457,7 +481,7 @@ impl BoxSignIn {
             };
         if !matches {
             return Err(BoxError::Invalid(format!(
-                "sign-in folder {} is not this manager's sharing home {}",
+                "sign-in folder {} is not this manager's sharing sign-in folder {}",
                 given.display(),
                 expected.display()
             )));

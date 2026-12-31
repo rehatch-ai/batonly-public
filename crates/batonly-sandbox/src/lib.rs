@@ -37,8 +37,9 @@ pub use boxed::profile::{
 pub use boxed::{
     AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CLAUDE_ALLOWED_HOSTS,
     CODEX_ALLOWED_HOSTS, CommandSpec, GatePort, NetworkGate, NoRealBoxGate, NoRealBoxLauncher,
-    NoRealBoxSignIn, NoRealBoxSkills, PreparedBox, SignIn, SignInContext, SignInState, Skill,
-    Skills, TaskControl, TaskFile, TaskRecord, TaskResult, TaskRunRequest, TaskRunner, TaskStop,
+    NoRealBoxSignIn, NoRealBoxSkills, PreparedBox, SignIn, SignInBoxRequest, SignInBoxResult,
+    SignInContext, SignInState, Skill, Skills, TaskControl, TaskFile, TaskRecord, TaskResult,
+    TaskRunRequest, TaskRunner, TaskStop,
 };
 pub use pull::PullLimit;
 pub use spec::{EgressEntry, ImageRef, Resources, SandboxName, SandboxSpec};
