@@ -832,6 +832,35 @@ async fn result_collection_skips_symlinks_and_respects_limits() {
 }
 
 #[tokio::test]
+async fn total_input_limit_refuses_before_gate_or_spawn() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf ran > \"$LOG/ran.txt\"\nprintf ok > \"$OUT\"\n");
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let runner = runner.with_limits(BoxLimits {
+        max_total_input_bytes: 3,
+        ..BoxLimits::default()
+    });
+    let task = fixture.task(
+        "total",
+        vec![
+            TaskFile {
+                name: "a.bin".to_owned(),
+                bytes: b"12".to_vec(),
+            },
+            TaskFile {
+                name: "b.bin".to_owned(),
+                bytes: b"34".to_vec(),
+            },
+        ],
+    );
+    let error = run(&runner, task).await.expect_err("total input limit");
+    assert!(matches!(error, RunnerError::InvalidInput(_)), "{error:?}");
+    assert!(error.to_string().contains("total limit"), "{error}");
+    assert!(!fixture.log.join("ran.txt").exists());
+    assert_eq!((gate.opens(), gate.closes()), (0, 0));
+}
+
+#[tokio::test]
 async fn timeout_kills_the_whole_process_group_and_cleans_up() {
     let fixture = Fixture::new();
     let log = sh_quote(fixture.log.to_str().expect("log"));
