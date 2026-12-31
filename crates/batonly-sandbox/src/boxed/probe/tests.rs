@@ -379,6 +379,41 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
 }
 
 #[tokio::test]
+async fn tampered_stored_report_checks_do_not_allow_sharing() {
+    let fx = Fixture::new();
+    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+    gate.before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+        .await
+        .expect("pass");
+    let mut tampered = gate
+        .current_report(ProbeAgent::ClaudeCode)
+        .expect("stored report");
+    for check in &mut tampered.checks {
+        if check.code == CODE_NETWORK {
+            check.status = ProbeCheckStatus::Fail;
+            check.detail = "tampered".to_owned();
+        }
+    }
+    tampered.verdict = ProbeVerdict::Allowed;
+    tampered.code = CODE_PASSED.to_owned();
+    assert!(!tampered.allows_sharing());
+
+    let path = fx
+        .gate_config
+        .store_dir
+        .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
+    fs::write(&path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
+    assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
+    let blocked = gate
+        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+        .await
+        .expect_err("tampered report fails closed");
+    assert_eq!(blocked.code(), CODE_STORE_FAILED);
+    assert_eq!(runner.call_count(), 1, "no probe runs on an invalid report");
+}
+
+#[tokio::test]
 async fn report_round_trips_through_store() {
     let fx = Fixture::new();
     let gate = fx.gate(FakeProbeRunner::passing());

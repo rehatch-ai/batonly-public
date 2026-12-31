@@ -266,10 +266,63 @@ pub struct ProbeReport {
 }
 
 impl ProbeReport {
+    /// Re-validates the report's checks and verdict against the probe plan.
+    ///
+    /// A stored report is only trusted after its checks still build the same
+    /// verdict and code. The probe version is not checked here so the gate
+    /// can treat an old probe version as stale and re-run it.
+    #[must_use]
+    pub fn has_valid_checks(&self) -> bool {
+        if self.schema_version != PROBE_REPORT_SCHEMA {
+            return false;
+        }
+        let expected = build_report(self.agent, &self.version, self.phase, self.checks.clone());
+        if self.verdict == expected.verdict
+            && self.code == expected.code
+            && self.checks == expected.checks
+        {
+            return true;
+        }
+        // A runner error report is stored blocked with every required check
+        // not checked. Accept that exact shape so it stays a cached block.
+        if self.verdict != ProbeVerdict::Blocked || self.code != CODE_RUNNER_ERROR {
+            return false;
+        }
+        if self.checks.len() != PROBE_PLAN.len() {
+            return false;
+        }
+        let mut detail: Option<&str> = None;
+        for (check, spec) in self.checks.iter().zip(PROBE_PLAN.iter()) {
+            if check.code != spec.code
+                || check.title != spec.title
+                || check.required != spec.required
+            {
+                return false;
+            }
+            let expected_status = if spec.required {
+                ProbeCheckStatus::NotChecked
+            } else {
+                ProbeCheckStatus::Recorded
+            };
+            if check.status != expected_status {
+                return false;
+            }
+            match detail {
+                None => detail = Some(check.detail.as_str()),
+                Some(existing) if existing == check.detail => {}
+                Some(_) => return false,
+            }
+        }
+        true
+    }
+
     /// Whether this report permits sharing.
     #[must_use]
     pub fn allows_sharing(&self) -> bool {
-        self.verdict == ProbeVerdict::Allowed && self.code == CODE_PASSED
+        self.probe_version == PROBE_VERSION
+            && self.verdict == ProbeVerdict::Allowed
+            && self.code == CODE_PASSED
+            && self.has_valid_checks()
     }
 
     /// Required checks that did not pass, in plan order.

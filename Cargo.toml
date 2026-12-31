@@ -56,6 +56,7 @@ batonly-relay = { path = "crates/batonly-relay" }
 batonly-relay-client = { path = "crates/batonly-relay-client" }
 batonly-sandbox = { path = "crates/batonly-sandbox" }
 batonly-box-signin = { path = "crates/batonly-box-signin" }
+batonly-network-gate = { path = "crates/batonly-network-gate" }
 batonly-box-setup = { path = "crates/batonly-box-setup" }
 batonly-winpipe = { path = "crates/batonly-winpipe" }
 batonly-winjob = { path = "crates/batonly-winjob" }

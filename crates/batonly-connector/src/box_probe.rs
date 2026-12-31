@@ -78,6 +78,13 @@ impl ClaudeProbeShell {
             runner,
         }
     }
+
+    /// Copies the switched-on skills into each probe run's settings home.
+    #[must_use]
+    pub fn with_skills(mut self, skills: std::sync::Arc<dyn Skills>) -> Self {
+        self.runner = self.runner.clone().with_skills(skills);
+        self
+    }
 }
 
 /// A probe shell backed by the merged Codex runner interfaces.

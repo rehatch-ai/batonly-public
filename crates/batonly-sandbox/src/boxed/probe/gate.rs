@@ -356,6 +356,11 @@ impl ProbeGate {
                 "stored report is for another agent".to_owned(),
             ));
         }
+        if !report.has_valid_checks() {
+            return Err(ProbeStoreError::Invalid(
+                "stored report checks do not match its verdict".to_owned(),
+            ));
+        }
         Ok(Some(report))
     }
 
