@@ -771,6 +771,9 @@ mod tests {
         names
     }
 
+    // Phase 3 boxed agents are supported on macOS and Linux only; the record
+    // tests use Unix absolute program paths and Unix owner/mode checks.
+    #[cfg(unix)]
     #[test]
     fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
         let dir = tempdir().unwrap();
@@ -1091,6 +1094,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn legacy_setup_finishes_without_reentering_sign_in_and_boxed_runtime_accepts_record() {
         let dir = tempdir().unwrap();
