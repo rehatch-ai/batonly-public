@@ -918,15 +918,24 @@ async fn detect_with(
     // record is complete with a program, it is ready (no OpenClaw/Hermes
     // install needed). The record path is the canonical box data root; the
     // UI gets the agent and version only, never the program path.
-    let box_root = place.map_or_else(
-        || {
-            batonly_connector::box_paths::resolve_box_root(
-                &batonly_relay_client::device_dir::DataDir::default_root(),
-            )
-        },
-        |p| batonly_connector::box_paths::resolve_box_root(&p.dir),
-    );
-    let info = batonly_connector::box_paths::read_setup_record(&box_root);
+    let box_root = place
+        .map_or_else(
+            || {
+                batonly_connector::box_paths::resolve_box_root(
+                    &batonly_relay_client::device_dir::DataDir::default_root(),
+                )
+            },
+            |p| batonly_connector::box_paths::resolve_box_root(&p.dir),
+        )
+        .ok();
+    let info = box_root
+        .map(|root| batonly_connector::box_paths::read_setup_record(&root))
+        .unwrap_or(batonly_connector::box_paths::SetupRecordInfo {
+            complete: false,
+            agent: None,
+            version: None,
+            program: None,
+        });
     v["boxed"] = match (info.complete, info.agent, info.program) {
         (true, Some(agent), Some(_)) => json!({
             "agent": agent.id(),

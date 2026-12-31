@@ -880,9 +880,9 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
             "for tests only",
         )),
         RuntimeConfig::Boxed {} => {
-            let root = crate::box_paths::resolve_box_root(&o.data_dir);
-            let paths = crate::box_paths::BoxPaths::new(root);
-            match paths.load_setup() {
+            let checked = crate::box_paths::resolve_box_root(&o.data_dir)
+                .and_then(|root| crate::box_paths::BoxPaths::new(root).load_setup());
+            match checked {
                 Ok(setup) => {
                     out.push(Check::pass(
                         "Box setup",
