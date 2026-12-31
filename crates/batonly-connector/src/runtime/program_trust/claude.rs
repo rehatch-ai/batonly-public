@@ -1,11 +1,14 @@
-//! What a Claude Code program is, read from disk and never run.
+//! What a Claude Code or Codex program is, read from disk and never run.
 //!
-//! Claude Code installs as one of two shapes (measured from the official
-//! installer, npm and Homebrew layouts):
-//! - a native binary (Mach-O on macOS, ELF on Linux);
+//! Both agents install as one of two shapes (measured from their official
+//! installers, npm and Homebrew layouts):
+//! - a native binary (Mach-O on macOS, ELF on Linux), including Codex's
+//!   shell-installer program under `~/.codex/bin` or
+//!   `~/.codex/packages/standalone`;
 //! - a Node.js script whose first line is `#!/usr/bin/env node` (or
 //!   `#!/usr/bin/env -S node`), linked from npm's global `bin` folder into
-//!   its `@anthropic-ai/claude-code` package folder.
+//!   its `@anthropic-ai/claude-code` (Claude Code) or `@openai/codex`
+//!   (Codex) package folder.
 //!
 //! A native binary is checked as its real file and the folders above it.
 //! A Node script is checked with the Node.js it runs on (looked up the way
@@ -31,6 +34,9 @@ use super::python::Found;
 /// The npm package name the Claude Code launcher belongs to.
 pub const PACKAGE_NAME: &str = "@anthropic-ai/claude-code";
 
+/// The npm package name a Node-installed Codex launcher belongs to.
+pub const CODEX_PACKAGE_NAME: &str = "@openai/codex";
+
 /// The largest program or Node.js file hashed before it is refused as
 /// unreadable to check.
 const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
@@ -49,7 +55,8 @@ const HASH_CHUNK: usize = 64 * 1024;
 /// The finder (official installer, npm, Homebrew, `PATH`) supplies only
 /// the program path. `version_ok` is the finder's version standing (at or
 /// above its minimum), carried here so the two refusals are combined in
-/// one place; the trust check itself never reads or runs the program.
+/// one place; the trust check itself never reads or runs the program. It
+/// is shared by Claude Code and Codex candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Candidate<'a> {
     /// The program as found (a link is kept; it is what will be run).
@@ -203,33 +210,72 @@ pub(super) fn node_on(program: &Path, host: &dyn Host) -> Option<PathBuf> {
 ///
 /// `Err(path)` when the script's package can't be identified by reading.
 pub fn package_root(script: &Path) -> Result<PathBuf, PathBuf> {
+    package_root_named(script, PACKAGE_NAME)
+}
+
+/// The package folder of a Node script `script` whose `package.json` names
+/// `name`.
+fn package_root_named(script: &Path, name: &str) -> Result<PathBuf, PathBuf> {
     let real = super::resolve_traced(script).map_err(|_| script.to_path_buf())?;
     let real = real.real;
-    let Some(folder) = real.parent() else {
+    let Some(caller_folder) = real.parent() else {
         return Err(real);
     };
-    let manifest = folder.join("package.json");
-    let Ok(m) = std::fs::metadata(&manifest) else {
-        return Err(folder.to_path_buf());
-    };
-    if !m.is_file() || m.len() > MAX_PACKAGE_JSON {
-        return Err(folder.to_path_buf());
+    // The launcher sits at the package root (`cli.js`) or in its `bin`
+    // folder (`bin/codex.js`); check those two folders' manifests, never
+    // higher.
+    let candidates: Vec<&Path> = std::iter::once(caller_folder)
+        .chain(
+            (caller_folder.file_name().is_some_and(|n| n == "bin"))
+                .then(|| caller_folder.parent())
+                .flatten(),
+        )
+        .collect();
+    for folder in &candidates {
+        let manifest = folder.join("package.json");
+        let Ok(m) = std::fs::metadata(&manifest) else {
+            continue;
+        };
+        if !m.is_file() || m.len() > MAX_PACKAGE_JSON {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&manifest) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        if v.get("name").and_then(serde_json::Value::as_str) == Some(name) {
+            return Ok((*folder).to_path_buf());
+        }
     }
-    let Ok(bytes) = std::fs::read(&manifest) else {
-        return Err(folder.to_path_buf());
-    };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Err(folder.to_path_buf());
-    };
-    if v.get("name").and_then(serde_json::Value::as_str) == Some(PACKAGE_NAME) {
-        Ok(folder.to_path_buf())
-    } else {
-        Err(folder.to_path_buf())
-    }
+    Err(caller_folder.to_path_buf())
 }
 
 /// What the check reads for `bin` of `shape`.
 pub(super) fn discover(bin: &Path, shape: Shape, host: &dyn Host) -> Found {
+    discover_named(bin, shape, host, PACKAGE_NAME)
+}
+
+/// Like [`discover`], for Codex (`@openai/codex`). A native binary from the
+/// shell installer under `~/.codex` is accepted only in its `bin` or
+/// `packages/standalone` program folders; the rest of `~/.codex` (settings,
+/// history, sign-in) is never opened or walked.
+pub(super) fn discover_codex(bin: &Path, shape: Shape, host: &dyn Host) -> Found {
+    let mut found = Found::default();
+    let Ok(traced) = super::resolve_traced(bin) else {
+        return found;
+    };
+    if !crate::runtime::acp::find::codex_program_path_allowed(bin)
+        || !crate::runtime::acp::find::codex_program_path_allowed(&traced.real)
+    {
+        found.cannot_tell_program.push(bin.to_path_buf());
+        return found;
+    }
+    discover_named(bin, shape, host, CODEX_PACKAGE_NAME)
+}
+
+fn discover_named(bin: &Path, shape: Shape, host: &dyn Host, package: &str) -> Found {
     let mut found = Found::default();
     // A missing program or an unfollowable link is reported by the walk of
     // the program itself, with its own reason; don't add a second one.
@@ -249,7 +295,7 @@ pub(super) fn discover(bin: &Path, shape: Shape, host: &dyn Host) -> Found {
             } else {
                 found.cannot_tell.push(bin.to_path_buf());
             }
-            match package_root(&real) {
+            match package_root_named(&real, package) {
                 Ok(root) => found.install_dirs.push(root),
                 Err(path) => found.cannot_tell_installs.push(path),
             }

@@ -1,19 +1,21 @@
-//! Finding OpenClaw, Hermes and Claude Code on this computer (Phase 2B,
+//! Finding OpenClaw, Hermes, Claude Code and Codex on this computer (Phase 2B,
 //! G2 #1171): what this computer can share, as codes and plain values.
 //!
 //! The programs are looked up and run the way the connector does it, and
 //! nothing of B's is handed to them: `openclaw --version` gets a throwaway
 //! home, state folder and config path, `hermes --version` a throwaway
-//! Hermes home ([`version::read`]), and `claude --version` a throwaway
-//! home, config and XDG folders ([`crate::runtime::acp::find`]). Only the
-//! default OpenClaw profile is looked at. B's `openclaw.json` is parsed for
+//! Hermes home ([`version::read`]), and `claude --version`/`codex --version`
+//! a throwaway home, config (`CLAUDE_CONFIG_DIR`/`CODEX_HOME`) and XDG
+//! folders ([`crate::runtime::acp::find`]). Only the default OpenClaw
+//! profile is looked at. B's `openclaw.json` is parsed for
 //! [`locate_openclaw`] alone: no `$include` or `${VAR}` in it is followed,
 //! and no text from it is in the result. Nothing here opens a connection.
 //! "Default" is as OpenClaw resolves it from this process's environment:
 //! `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, when set there, move it,
 //! as they would for the connector. An app opened from the desktop has
-//! neither. Detection of Claude Code reads only its install and version,
-//! never its sign-in, settings or upstream.
+//! neither. Detection of Claude Code and Codex reads only each install and
+//! its version, never its sign-in, settings, history or upstream; only the
+//! shell installer's program paths under `~/.codex` are looked at.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,6 +60,13 @@ pub struct Detected {
     /// on `PATH`, then the usual places ([`usual_claude_dirs`]). At most
     /// [`crate::runtime::acp::find::MAX_INSTALLS`].
     pub claude_found: Vec<ClaudeCodeFound>,
+    /// `None`: no Codex program. Else the one to offer: the first of
+    /// [`Self::codex_found`] that can be shared, or the first found.
+    pub codex: Option<Codex>,
+    /// Every Codex install found, in the order looked at: `codex` on
+    /// `PATH`, then the usual places ([`usual_codex_dirs`]). At most
+    /// [`crate::runtime::acp::find::MAX_INSTALLS`].
+    pub codex_found: Vec<CodexFound>,
 }
 
 /// One Hermes found (#1342).
@@ -198,6 +207,30 @@ pub struct ClaudeCodeFound {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClaudeCode {
     /// The version read from `claude --version` (for example `2.1.358`).
+    pub version: Option<String>,
+    /// Whether the connector serves this install.
+    pub verdict: Verdict,
+}
+
+/// One Codex install found on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CodexFound {
+    /// Its folder, for the person's own screen (never logged).
+    pub folder: String,
+    /// The program itself, kept by the app's Rust side so the person can
+    /// pick a row by its place in the list: never sent to the web view.
+    #[serde(skip)]
+    pub program: PathBuf,
+    /// What was found about it, as [`Codex`].
+    #[serde(flatten)]
+    pub codex: Codex,
+}
+
+/// Codex, found and its version read; nothing about sign-in, settings or
+/// history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Codex {
+    /// The version read from `codex --version` (for example `0.180.0`).
     pub version: Option<String>,
     /// Whether the connector serves this install.
     pub verdict: Verdict,
@@ -448,12 +481,24 @@ async fn detect_part(
         .find(|f| matches!(f.claude.verdict, Verdict::Supported))
         .or_else(|| claude_found.first())
         .map(|f| f.claude.clone());
+    let codex_found = if look_claude {
+        detect_codex(probe).await
+    } else {
+        Vec::new()
+    };
+    let codex = codex_found
+        .iter()
+        .find(|f| matches!(f.codex.verdict, Verdict::Supported))
+        .or_else(|| codex_found.first())
+        .map(|f| f.codex.clone());
     Detected {
         openclaw,
         hermes,
         hermes_found,
         claude,
         claude_found,
+        codex,
+        codex_found,
     }
 }
 
@@ -484,6 +529,39 @@ async fn detect_claude(probe: &Probe<'_>) -> Vec<ClaudeCodeFound> {
                     claude_find::Verdict::TooOld => Verdict::NotSupported,
                     claude_find::Verdict::Unknown => Verdict::Unknown,
                     claude_find::Verdict::NotChecked => Verdict::NotChecked,
+                },
+            },
+        })
+        .collect()
+}
+
+/// Every Codex install found: only its program and version, never its
+/// sign-in, settings, history or upstream.
+async fn detect_codex(probe: &Probe<'_>) -> Vec<CodexFound> {
+    use crate::runtime::acp::find as codex_find;
+    let home = home_of(probe.lookup);
+    let dirs = codex_find::usual_codex_dirs(home.as_deref());
+    let path_env = (probe.lookup.env)("PATH");
+    let scratch = probe.scratch.to_path_buf();
+    let budget = codex_find::SEARCH_BUDGET;
+    let wait = probe.wait;
+    let found = tokio::task::spawn_blocking(move || {
+        codex_find::find_codex(path_env.as_deref(), &dirs, &scratch, budget, wait)
+    })
+    .await
+    .unwrap_or_default();
+    found
+        .into_iter()
+        .map(|f| CodexFound {
+            folder: f.folder,
+            program: f.program,
+            codex: Codex {
+                version: f.version,
+                verdict: match f.verdict {
+                    codex_find::Verdict::Supported => Verdict::Supported,
+                    codex_find::Verdict::TooOld => Verdict::NotSupported,
+                    codex_find::Verdict::Unknown => Verdict::Unknown,
+                    codex_find::Verdict::NotChecked => Verdict::NotChecked,
                 },
             },
         })
@@ -662,6 +740,16 @@ pub fn usual_hermes_dirs(home: Option<&Path>) -> Vec<PathBuf> {
 #[must_use]
 pub fn usual_claude_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     crate::runtime::acp::find::usual_dirs(home)
+}
+
+/// The usual folders a person's Codex is in, besides `PATH`: the shell
+/// installer's `~/.codex/bin` and `~/.codex/packages/standalone/current`
+/// program folders, `~/.local/bin`, npm's `~/.npm-global/bin`, and
+/// Homebrew's prefixes (`/opt/homebrew/bin`, `/usr/local/bin`). See
+/// [`crate::runtime::acp::find::usual_codex_dirs`].
+#[must_use]
+pub fn usual_codex_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    crate::runtime::acp::find::usual_codex_dirs(home)
 }
 
 /// [`usual_hermes_dirs`] with the places given (tests ask for either
@@ -1492,6 +1580,66 @@ mod tests {
         assert_eq!(found.claude, expected);
     }
 
+    #[cfg(unix)]
+    fn codex_install(c: &Computer, rel: &str, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = c.at("home").join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("#!/bin/sh\necho 'codex-cli {version}'\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Finds Codex in the shell-installer and npm places, lists several
+    /// installs, and enforces the 0.180.0 minimum. Detection reads only the
+    /// program and version; no sign-in, settings or history is involved.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detect_finds_codex_and_enforces_the_minimum() {
+        let c = Computer::new();
+        let old = codex_install(&c, ".codex/bin/codex", "0.179.9");
+        let new = codex_install(&c, ".npm-global/bin/codex", "0.180.0");
+        let found = c.detect_in(&[], HERMES_SEARCH_BUDGET).await;
+        let local: Vec<&CodexFound> = found
+            .codex_found
+            .iter()
+            .filter(|f| f.program.starts_with(c.base.path()))
+            .collect();
+        assert_eq!(local.len(), 2, "{}", found.codex_found.len());
+        assert_eq!(local[0].program, old);
+        assert_eq!(local[0].codex.version.as_deref(), Some("0.179.9"));
+        assert_eq!(local[0].codex.verdict, Verdict::NotSupported);
+        assert_eq!(local[1].program, new);
+        assert_eq!(local[1].codex.version.as_deref(), Some("0.180.0"));
+        assert_eq!(local[1].codex.verdict, Verdict::Supported);
+        assert_eq!(local[1].folder, new.parent().unwrap().display().to_string());
+        // The first one that can be shared is offered, else the first found.
+        let top = found.codex.unwrap();
+        assert_eq!(top.version.as_deref(), Some("0.180.0"));
+        assert_eq!(top.verdict, Verdict::Supported);
+
+        // Only an old install in the user's home: listed and refused.
+        let c = Computer::new();
+        let old = codex_install(&c, ".codex/bin/codex", "0.179.9");
+        let found = c.detect_in(&[], HERMES_SEARCH_BUDGET).await;
+        let local: Vec<&CodexFound> = found
+            .codex_found
+            .iter()
+            .filter(|f| f.program.starts_with(c.base.path()))
+            .collect();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].program, old);
+        assert_eq!(local[0].codex.version.as_deref(), Some("0.179.9"));
+        assert_eq!(local[0].codex.verdict, Verdict::NotSupported);
+        let expected = found
+            .codex_found
+            .iter()
+            .find(|f| f.codex.verdict == Verdict::Supported)
+            .or_else(|| found.codex_found.first())
+            .map(|f| f.codex.clone());
+        assert_eq!(found.codex, expected);
+    }
+
     #[tokio::test]
     async fn detect_finds_openclaw_alone() {
         let c = Computer::new();
@@ -1802,7 +1950,7 @@ mod tests {
             !json.contains("SECRET") && !json.contains('\u{1b}'),
             "{json}"
         );
-        assert!(json.len() < 300, "{json}");
+        assert!(json.len() < 1000, "{json}");
         assert!(!c.at("SECRET-ran").exists() && !c.at("home/.openclaw/SECRET-ran").exists());
     }
 
