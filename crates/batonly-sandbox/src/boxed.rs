@@ -21,6 +21,8 @@
 //! `require_real_box` refuses, so a release build without a real box refuses
 //! to run. The fakes only exist in test builds.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -230,6 +232,69 @@ pub trait BoxLauncher: Send + Sync {
         let _ = request;
         Err(BoxError::NoRealBox)
     }
+}
+
+/// Resolves `path` to one canonical form for box paths: every existing
+/// ancestor is canonicalized (so macOS `/var` and `/private/var`, or `/tmp`
+/// and `/private/tmp`, become the same path) and the missing tail is appended.
+///
+/// Callers that refuse a symbolic link at the final component must check
+/// `symlink_metadata` before calling this; this function follows an existing
+/// final link when resolving.
+///
+/// # Errors
+///
+/// An I/O error from reading the path or canonicalizing an existing ancestor.
+pub fn resolve_box_path(path: &Path) -> io::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path)?
+    };
+    let mut existing = absolute.clone();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match fs::canonicalize(&existing) {
+            Ok(canonical) => {
+                let mut out = plain_path(canonical);
+                for part in tail.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    return Ok(absolute);
+                };
+                tail.push(name);
+                if !existing.pop() {
+                    return Ok(absolute);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Drops the `\\?\` prefix `canonicalize` adds on Windows so one canonical
+/// path form reaches boxes and their profiles on every platform.
+fn plain_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 /// The launcher of a build with no real box backend.

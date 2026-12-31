@@ -44,6 +44,7 @@ use super::{
 };
 use crate::boxed::{
     BoxError, BoxId, BoxLauncher, BoxLimits, SignInBoxRequest, SignInBoxResult, require_real_box,
+    resolve_box_path,
 };
 
 /// The system Seatbelt launcher used by the real backend.
@@ -188,6 +189,7 @@ impl MacBoxLauncher {
         let mut request = self.template.clone();
         request.friend_folder = friend_folder.to_path_buf();
         request.settings_home = settings_home.to_path_buf();
+        resolve_render_request(&mut request)?;
         render_profile(&request)
     }
 
@@ -224,38 +226,62 @@ impl MacBoxLauncher {
         request.friend_folder = friend_folder.to_path_buf();
         request.settings_home = settings_home.to_path_buf();
         self.prepare_request(&request)
+            .map(|(prepared, _resolved)| prepared)
     }
 
-    fn prepare_request(&self, request: &ProfileRequest) -> Result<PreparedMacBox, BoxError> {
+    #[allow(clippy::too_many_lines)]
+    fn prepare_request(
+        &self,
+        request: &ProfileRequest,
+    ) -> Result<(PreparedMacBox, ProfileRequest), BoxError> {
         self.check_backend()?;
-        let profile_text = render_profile(request)?;
-        validate_existing_friend(&request.friend_folder)?;
-        let allowed_codex_dir = if request.agent == ProfileAgent::Codex {
-            request.codex_program_dir.as_deref()
-        } else {
-            None
-        };
+        let mut request = request.clone();
+        validate_request_paths(&request, Some(&self.session_root))?;
+        request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
+        request.friend_folder = resolve_existing_friend(&request.friend_folder)?;
+        request.settings_home = resolve_launcher_dir(&request.settings_home, "settings home")?;
+        request.signin_folder =
+            resolve_launcher_dir(&request.signin_folder, "sharing sign-in folder")?;
+        request.skills_folder =
+            resolve_launcher_leaf(&request.skills_folder, "switched-on skills folder")?;
+        if let Some(dir) = request.codex_program_dir.take() {
+            request.codex_program_dir = Some(resolve_launcher_leaf(&dir, "codex program folder")?);
+        }
+        request.agent_program = resolve_agent_program(
+            &request.real_home,
+            &request.agent_program,
+            request.codex_program_dir.as_deref(),
+        )?;
+        let session_root = resolve_launcher_dir(&self.session_root, "session folder")?;
+
+        // Validate the complete request before creating any folder.
+        render_profile(&request)?;
         validate_agent_program(
             &request.real_home,
             &request.agent_program,
-            allowed_codex_dir,
+            request.codex_program_dir.as_deref(),
         )?;
-        self.validate_session_root(request)?;
+        self.validate_session_root(&request, &session_root)?;
 
         let settings =
             prepare_private_dir(&request.settings_home, &request.real_home, "settings home")?;
-        prepare_private_dir(
+        let signin = prepare_private_dir(
             &request.signin_folder,
             &request.real_home,
             "sharing sign-in folder",
         )?;
         let session_root =
-            prepare_private_dir(&self.session_root, &request.real_home, "session folder")?;
+            prepare_private_dir(&session_root, &request.real_home, "session folder")?;
         let tmp = prepare_private_dir(
             &settings.join("tmp"),
             &request.real_home,
             "settings temp folder",
         )?;
+        request.settings_home = settings.clone();
+        request.signin_folder = signin;
+        // Render again with the resolved paths after creating the folders so
+        // the profile, preflight environment and working folder all agree.
+        let profile_text = render_profile(&request)?;
         let session_dir = create_session_dir(&session_root)?;
         let profile_path = session_dir.join("profile.sb");
         if let Err(err) = write_private_file(&profile_path, profile_text.as_bytes()) {
@@ -276,12 +302,15 @@ impl MacBoxLauncher {
             || "macos-box".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         ));
-        Ok(PreparedMacBox {
-            id,
-            profile_path,
-            profile_text,
-            sandbox_exec: self.sandbox_exec.clone(),
-        })
+        Ok((
+            PreparedMacBox {
+                id,
+                profile_path,
+                profile_text,
+                sandbox_exec: self.sandbox_exec.clone(),
+            },
+            request,
+        ))
     }
 
     fn check_backend(&self) -> Result<(), BoxError> {
@@ -301,13 +330,17 @@ impl MacBoxLauncher {
         require_system_sandbox_exec(&self.sandbox_exec)
     }
 
-    fn validate_session_root(&self, request: &ProfileRequest) -> Result<(), BoxError> {
-        validate_box_path("session folder", &self.session_root)?;
-        reject_inside_sensitive(&request.real_home, &self.session_root, "session folder")?;
-        if request.real_home.starts_with(&self.session_root) {
+    fn validate_session_root(
+        &self,
+        request: &ProfileRequest,
+        session_root: &Path,
+    ) -> Result<(), BoxError> {
+        validate_box_path("session folder", session_root)?;
+        reject_inside_sensitive(&request.real_home, session_root, "session folder")?;
+        if request.real_home.starts_with(session_root) {
             return Err(BoxError::Invalid(format!(
                 "session folder {} must not contain the real home",
-                self.session_root.display()
+                session_root.display()
             )));
         }
         for (label, path) in [
@@ -317,19 +350,19 @@ impl MacBoxLauncher {
             ("switched-on skills folder", &request.skills_folder),
             ("agent program", &request.agent_program),
         ] {
-            if paths_overlap(&self.session_root, path) {
+            if paths_overlap(session_root, path) {
                 return Err(BoxError::Invalid(format!(
                     "session folder {} must not overlap the {label}",
-                    self.session_root.display()
+                    session_root.display()
                 )));
             }
         }
         if let Some(codex_program_dir) = &request.codex_program_dir
-            && paths_overlap(&self.session_root, codex_program_dir)
+            && paths_overlap(session_root, codex_program_dir)
         {
             return Err(BoxError::Invalid(format!(
                 "session folder {} must not overlap the codex program folder",
-                self.session_root.display()
+                session_root.display()
             )));
         }
         Ok(())
@@ -567,7 +600,24 @@ impl BoxLauncher for MacBoxLauncher {
     fn run_sign_in(&self, request: &SignInBoxRequest<'_>) -> Result<SignInBoxResult, BoxError> {
         request.limits.check()?;
         let profile = self.sign_in_profile(request)?;
-        let prepared = self.prepare_request(&profile)?;
+        let (prepared, resolved_profile) = self.prepare_request(&profile)?;
+        let marker_path = request
+            .marker_path
+            .strip_prefix(request.signin_folder)
+            .map_or_else(
+                |_| resolved_profile.signin_folder.join(request.marker_path),
+                |rel| resolved_profile.signin_folder.join(rel),
+            );
+        let resolved_request = SignInBoxRequest {
+            agent: request.agent,
+            friend_folder: &resolved_profile.friend_folder,
+            settings_home: &resolved_profile.settings_home,
+            signin_folder: &resolved_profile.signin_folder,
+            marker_path: &marker_path,
+            limits: request.limits,
+            timeout: request.timeout,
+            signed_in: request.signed_in,
+        };
         let session_dir = prepared
             .profile_path
             .parent()
@@ -576,9 +626,9 @@ impl BoxLauncher for MacBoxLauncher {
         let _cleanup = SessionCleanup(session_dir);
         #[cfg(target_os = "macos")]
         if self.terminal_window && !std::io::stdin().is_terminal() {
-            return Self::run_sign_in_in_terminal(&profile, request, &prepared);
+            return Self::run_sign_in_in_terminal(&resolved_profile, &resolved_request, &prepared);
         }
-        Self::run_sign_in_direct(&profile, request, &prepared)
+        Self::run_sign_in_direct(&resolved_profile, &resolved_request, &prepared)
     }
 }
 
@@ -818,7 +868,41 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     a == b || a.starts_with(b) || b.starts_with(a)
 }
 
-fn validate_existing_friend(path: &Path) -> Result<(), BoxError> {
+fn validate_request_paths(
+    request: &ProfileRequest,
+    session_root: Option<&Path>,
+) -> Result<(), BoxError> {
+    validate_box_path("friend folder", &request.friend_folder)?;
+    validate_box_path("settings home", &request.settings_home)?;
+    validate_box_path("sharing sign-in folder", &request.signin_folder)?;
+    validate_box_path("real home", &request.real_home)?;
+    validate_box_path("switched-on skills folder", &request.skills_folder)?;
+    validate_box_path("agent program", &request.agent_program)?;
+    if let Some(session_root) = session_root {
+        validate_box_path("session folder", session_root)?;
+    }
+    if let Some(dir) = &request.codex_program_dir {
+        validate_box_path("codex program folder", dir)?;
+    }
+    Ok(())
+}
+
+fn resolve_render_request(request: &mut ProfileRequest) -> Result<(), BoxError> {
+    validate_request_paths(request, None)?;
+    request.friend_folder = resolve_box_path(&request.friend_folder).map_err(BoxError::Io)?;
+    request.settings_home = resolve_box_path(&request.settings_home).map_err(BoxError::Io)?;
+    request.signin_folder = resolve_box_path(&request.signin_folder).map_err(BoxError::Io)?;
+    request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
+    request.skills_folder = resolve_box_path(&request.skills_folder).map_err(BoxError::Io)?;
+    request.agent_program = resolve_box_path(&request.agent_program).map_err(BoxError::Io)?;
+    if let Some(dir) = request.codex_program_dir.take() {
+        request.codex_program_dir = Some(resolve_box_path(&dir).map_err(BoxError::Io)?);
+    }
+    Ok(())
+}
+
+fn resolve_existing_friend(path: &Path) -> Result<PathBuf, BoxError> {
+    validate_box_path("friend folder", path)?;
     let meta = fs::symlink_metadata(path).map_err(|_| {
         BoxError::Invalid(format!("friend folder does not exist: {}", path.display()))
     })?;
@@ -828,7 +912,47 @@ fn validate_existing_friend(path: &Path) -> Result<(), BoxError> {
             path.display()
         )));
     }
-    Ok(())
+    resolve_box_path(path).map_err(BoxError::Io)
+}
+
+/// Resolves a folder path whose final component must be a real directory
+/// (never a symbolic link), creating it later with `prepare_private_dir`.
+fn resolve_launcher_dir(path: &Path, label: &str) -> Result<PathBuf, BoxError> {
+    validate_box_path(label, path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(BoxError::Invalid(format!(
+                "{label} must be a real directory: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(BoxError::Io(error)),
+    }
+    resolve_box_path(path).map_err(BoxError::Io)
+}
+
+/// Resolves the parent of a leaf path and keeps the leaf name as written.
+fn resolve_launcher_leaf(path: &Path, label: &str) -> Result<PathBuf, BoxError> {
+    validate_box_path(label, path)?;
+    let Some(parent) = path.parent() else {
+        return Ok(path.to_path_buf());
+    };
+    let Some(name) = path.file_name() else {
+        return Ok(path.to_path_buf());
+    };
+    let parent = resolve_box_path(parent).map_err(BoxError::Io)?;
+    Ok(parent.join(name))
+}
+
+fn resolve_agent_program(
+    real_home: &Path,
+    program: &Path,
+    allowed_codex_dir: Option<&Path>,
+) -> Result<PathBuf, BoxError> {
+    validate_agent_program(real_home, program, allowed_codex_dir)?;
+    resolve_launcher_leaf(program, "agent program")
 }
 
 fn validate_agent_program(
@@ -836,6 +960,7 @@ fn validate_agent_program(
     program: &Path,
     allowed_codex_dir: Option<&Path>,
 ) -> Result<(), BoxError> {
+    validate_box_path("agent program", program)?;
     let metadata = fs::metadata(program).map_err(|_| {
         BoxError::Invalid(format!("agent program not found: {}", program.display()))
     })?;
@@ -882,7 +1007,7 @@ fn prepare_private_dir(path: &Path, real_home: &Path, label: &str) -> Result<Pat
         )));
     }
     set_private_dir_mode(path)?;
-    Ok(path.to_path_buf())
+    resolve_box_path(path).map_err(BoxError::Io)
 }
 
 fn require_sandbox_exec_leaf(path: &Path) -> Result<(), BoxError> {
@@ -1038,7 +1163,7 @@ mod tests {
 
     fn make_fixture(agent: ProfileAgent) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        let root = fs::canonicalize(dir.path()).unwrap();
         let real_home = root.join("home");
         let friend = root.join("data/friends/friend-a");
         let settings = root.join("data/settings/friend-a");
@@ -1177,10 +1302,14 @@ mod tests {
         );
         let profile = fs::read_to_string(&prepared.profile_path).unwrap();
         assert_eq!(profile, prepared.profile_text);
-        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.friend.display())));
-        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.settings.display())));
-        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.signin.display())));
-        assert!(profile.contains(&format!("(subpath \"{}\")", fixture.skills.display())));
+        let friend = fs::canonicalize(&fixture.friend).unwrap();
+        let settings = fs::canonicalize(&fixture.settings).unwrap();
+        let signin = fs::canonicalize(&fixture.signin).unwrap();
+        let skills = fs::canonicalize(&fixture.skills).unwrap();
+        assert!(profile.contains(&format!("(subpath \"{}\")", friend.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", settings.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", signin.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", skills.display())));
         assert!(profile.contains("(remote ip \"localhost:18080\")"));
         assert!(!profile.contains("__"));
 
@@ -1255,11 +1384,12 @@ mod tests {
         }
         assert_eq!(
             values.get("HOME").map(String::as_str),
-            Some(fixture.settings.to_str().unwrap())
+            Some(settings.to_str().unwrap())
         );
+        let tmp = fs::canonicalize(fixture.settings.join("tmp")).unwrap();
         assert_eq!(
             values.get("TMPDIR").map(String::as_str),
-            Some(fixture.settings.join("tmp").to_str().unwrap())
+            Some(tmp.to_str().unwrap())
         );
         assert_eq!(
             values.get("PATH").map(String::as_str),

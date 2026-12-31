@@ -29,7 +29,9 @@ use batonly_connector::box_skills::{
     AgentHome, AgentKind as SkillsAgentKind, AgentSkills, BoxSkills, SkillRow as SkillsSkillRow,
 };
 use batonly_connector::runtime::acp::find;
-use batonly_sandbox::boxed::{BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher};
+use batonly_sandbox::boxed::{
+    BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher, resolve_box_path,
+};
 use tauri::State;
 
 use crate::billing::IpcError;
@@ -88,14 +90,6 @@ fn real_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
         .map(|home| fs::canonicalize(&home).unwrap_or(home))
-}
-
-/// Resolves a data folder to its real path (for example macOS `/var` to
-/// `/private/var`) so the box profile and folder checks see the same form as
-/// the filesystem.
-fn resolved_data_dir(data_dir: &Path) -> PathBuf {
-    let _ = fs::create_dir_all(data_dir);
-    fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
 }
 
 /// Finds the installed Claude Code through the merged finder interface and
@@ -310,13 +304,17 @@ impl DesktopSignIn {
         provider_for(kind, real_home)
     }
 
+    fn resolved_data_dir(&self) -> PathBuf {
+        resolve_box_path(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone())
+    }
+
     fn open_manager(
         &self,
         kind: AgentKind,
         launcher: Arc<dyn BoxLauncher>,
     ) -> Result<BoxSignIn, BoxSignInError> {
         let provider = self.provider_for(kind)?;
-        let home = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let home = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let upstream = Arc::new(BoxedUpstream::new(launcher, BoxLimits::default()));
         BoxSignIn::open(
             &home,
@@ -364,7 +362,7 @@ impl DesktopSignIn {
             BoxSignInError::Invalid("the installed agent program was not found".into())
         })?;
         let provider = provider_for(kind, real_home)?;
-        let sharing = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let sharing = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let folder = sharing.folder(&provider, OWNER_FRIEND_ID)?;
         let gate = Arc::new(batonly_network_gate::LocalGate::new());
         let gate_agent = match kind {
@@ -501,8 +499,8 @@ impl BoxSetupState {
     /// adapters, storing its completion record under `data_dir`.
     #[must_use]
     pub fn new(data_dir: &Path) -> Self {
-        let data_dir = resolved_data_dir(data_dir);
         let programs = Arc::new(AgentPrograms::default());
+        let data_dir = resolve_box_path(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
         Self {
             setup: Arc::new(SetupOnce::new(
                 &data_dir,
@@ -876,7 +874,7 @@ mod tests {
         fs::create_dir_all(&real).unwrap();
         let link = root.join("linked-data");
         symlink(&real, &link).unwrap();
-        assert_eq!(resolved_data_dir(&link), real);
+        assert_eq!(resolve_box_path(&link).unwrap(), real);
     }
 
     #[cfg(unix)]
