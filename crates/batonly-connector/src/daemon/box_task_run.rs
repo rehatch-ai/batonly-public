@@ -754,6 +754,7 @@ fn set_dir_private(dir: &std::fs::File) -> Result<(), TaskError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
 fn set_dir_private(_dir: &std::fs::File) -> Result<(), TaskError> {
     Ok(())
 }
@@ -766,6 +767,7 @@ fn set_file_private(file: &std::fs::File) -> Result<(), TaskError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
 fn set_file_private(_file: &std::fs::File) -> Result<(), TaskError> {
     Ok(())
 }
@@ -942,6 +944,7 @@ fn sync_directory(path: &Path) -> Result<(), TaskError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
 fn sync_directory(_path: &Path) -> Result<(), TaskError> {
     Ok(())
 }
