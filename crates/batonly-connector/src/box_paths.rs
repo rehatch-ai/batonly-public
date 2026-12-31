@@ -486,9 +486,8 @@ mod tests {
             BoxSetupError::ProgramMissing
         );
 
-        let bad_agent = format!(
-            "{{\"version\":1,\"completed\":true,\"agent\":\"other\",\"program\":\"/bin/sh\"}}"
-        );
+        let bad_agent =
+            "{\"version\":1,\"completed\":true,\"agent\":\"other\",\"program\":\"/bin/sh\"}";
         fs::write(paths.setup_record(), bad_agent).unwrap();
         assert_eq!(
             paths.load_setup().unwrap_err(),
