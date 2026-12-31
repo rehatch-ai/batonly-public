@@ -528,6 +528,7 @@ dependencies = [
  "batonly-proxy",
  "batonly-relay",
  "batonly-relay-client",
+ "batonly-sandbox",
  "batonly-sharing-icon",
  "batonly-winjob",
  "batonly-winpipe",
