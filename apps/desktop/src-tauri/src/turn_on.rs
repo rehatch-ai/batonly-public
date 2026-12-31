@@ -190,7 +190,7 @@ pub(crate) fn programs(detected: &Value) -> Value {
     let other = match shares {
         RuntimeChoice::Openclaw => RuntimeChoice::Hermes,
         RuntimeChoice::Hermes => RuntimeChoice::Openclaw,
-        RuntimeChoice::Boxed => RuntimeChoice::Openclaw,
+        RuntimeChoice::Boxed => return Value::Null,
     };
     json!({"shares": name(shares), "other": name(other)})
 }
