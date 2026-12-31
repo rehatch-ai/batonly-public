@@ -7,17 +7,17 @@ import assert from 'node:assert/strict';
 import { createFakeDocument } from './fake-dom.mjs';
 import { mountHands } from '../hands-view.mjs';
 import { FILE_NAME_SHOWN, chooseFile, createDrafts, fileLine, shortName, toPassMessage, view } from '../../card/card-model.mjs';
-import { FRIEND_FILE_RULES, makeFileRules } from '../../card/file-rules.mjs';
+import { FRIEND_FILE_RULES, FUTURE_FILE_RULES_FIXTURE, makeFileRules } from '../../card/file-rules.mjs';
 import { createPieceDrafts, fileToOpen, openedFile, pieceView } from '../../card/piece-model.mjs';
 import { words } from '../../card/strings.mjs';
 
 const CARD = { id: 'summarise', title: 'Summarise', pieceTitle: 'Your summary', allowsFile: true, sentence: [{ text: 'Summarise ' }, { gap: 'what', options: ['this'], value: 'this' }] };
 
-function setup({ card = CARD, task = null, ownerName = 'Sam' } = {}) {
+function setup({ card = CARD, task = null, ownerName = 'Sam', fileRules = FRIEND_FILE_RULES } = {}) {
   const { doc, win, container } = createFakeDocument();
   const sent = [];
   let n = 0;
-  const h = mountHands(container, { card, task, ownerName, store: null, send: (m) => sent.push(m), newId: () => `t${++n}`, matchMedia: () => ({ matches: true }) });
+  const h = mountHands(container, { card, task, ownerName, store: null, send: (m) => sent.push(m), newId: () => `t${++n}`, matchMedia: () => ({ matches: true }), fileRules });
   const q = (sel) => container.querySelector(sel);
   const choose = (file) => {
     const pick = q('.file-pick');
@@ -33,9 +33,13 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
   const w = words('Sam');
   const y = words(null);
   assert.equal(w.addFile, '+ Add a file');
-  assert.equal(w.fileLimits, 'Any file up to 8 MB.');
-  assert.equal(w.fileTooLong, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
-  assert.equal(y.fileTooLong, "This file is too large. Your friend's agent takes any file up to 8 MB. Choose a smaller one.");
+  assert.equal(w.fileLimits, 'A text document, up to about 5 pages.');
+  assert.equal(w.fileTooLong, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
+  assert.equal(y.fileTooLong, "This file is too long. Your friend's agent takes a text document of up to about 5 pages. Choose a shorter one.");
+  // Future rules advertised by a later core change the limits wording; the default stays the supported 16 KiB text line.
+  const future = words('Sam', FUTURE_FILE_RULES_FIXTURE);
+  assert.equal(future.fileLimits, 'Any file up to 8 MB.');
+  assert.equal(future.fileTooLong, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
   assert.equal(w.filePreparing(42), 'Preparing… 42%');
   assert.equal(w.fileUploading(7), 'Uploading… 7%');
   assert.equal(w.fileCancelUpload, 'Cancel');
@@ -66,17 +70,32 @@ test('every code the channel can give has Dee\'s line; a code nobody named says 
   for (const [code, line] of Object.entries(want)) assert.equal(fileLine(code, w), line, code);
 });
 
-test('any file type goes to the core (X12a stub): no extension or type is refused by the page', () => {
+test('while the core rules are text-only, photos, PDFs and Word files are refused before sending', () => {
+  const want = {
+    'beach.jpg': "Sam's agent can't read photos yet. Choose a text file.",
+    'scan': "Sam's agent can't read photos yet. Choose a text file.",
+    'report.PDF': "Sam's agent can't read PDFs yet. Copy the text into your note instead.",
+    'letter.docx': "Sam's agent can't read Word documents yet. Copy the text into your note instead.",
+  };
+  for (const [name, line] of Object.entries(want)) {
+    const s = setup();
+    const file = { name, type: name === 'scan' ? 'image/png' : '', size: 12 };
+    s.choose(file);
+    assert.deepEqual(s.sent, [], name);
+    assert.equal(s.q('.file-said').textContent, line, name);
+    assert.equal(s.q('.file-pick').getAttribute('accept'), null, 'the picker itself places no type restriction');
+  }
+  // Once the loaded core advertises any type, the same files go to the core (the picker/UI gated by the rules).
   for (const [name, type] of [
     ['IMG_0012.JPG', 'image/jpeg'], ['scan', 'image/png'], ['report.PDF', 'application/pdf'], ['letter.docx', ''],
     ['run.exe', 'application/x-msdownload'], ['page.html', 'text/html'], ['archive.zip', 'application/zip'], ['README', ''],
   ]) {
-    const s = setup();
+    const s = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
     const file = { name, type, size: 12 };
     s.choose(file);
     assert.deepEqual(s.sent.at(-1), { type: 'seal_file', id: 't1', file }, name);
     assert.equal(s.q('.file-said'), null, name);
-    assert.equal(s.q('.file-pick').getAttribute('accept'), null, 'the picker accepts any type');
+    assert.equal(s.q('.file-limits').textContent, 'Any file up to 8 MB.');
   }
 });
 
@@ -103,28 +122,28 @@ test('before choosing: the button and the line that says what may be added, read
   const s = setup();
   const b = s.q('.add-file');
   assert.equal(b.textContent, '+ Add a file');
-  assert.equal(s.q('.file-limits').textContent, 'Any file up to 8 MB.');
+  assert.equal(s.q('.file-limits').textContent, 'A text document, up to about 5 pages.');
   assert.equal(b.getAttribute('aria-describedby'), s.q('.file-limits').id);
   assert.equal(s.q('.file-pick').getAttribute('type'), 'file');
   assert.equal(s.q('.file-pick').hidden, true);
 });
 
-test('an oversize file is refused before it is read or sent, with its line under the button', () => {
+test('an oversize file is refused before it is read or sent, with its honest supported line under the button', () => {
   const s = setup();
   let read = false;
-  const big = { name: 'big.bin', type: 'application/octet-stream', size: FRIEND_FILE_RULES.maxBytes + 1, arrayBuffer() { read = true; return new ArrayBuffer(0); } };
+  const big = { name: 'big.txt', type: 'text/plain', size: FRIEND_FILE_RULES.maxBytes + 1, arrayBuffer() { read = true; return new ArrayBuffer(0); } };
   s.choose(big);
   assert.equal(read, false, 'nothing of an oversize file is read');
   assert.deepEqual(s.sent, []);
   assert.equal(s.q('.file-chosen'), null, 'not put on the card');
-  assert.equal(s.q('.file-said').textContent, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
+  assert.equal(s.q('.file-said').textContent, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
   assert.equal(s.q('.add-file').getAttribute('aria-describedby'), `${s.q('.file-said').id} ${s.q('.file-limits').id}`);
   assert.equal(s.q('.file-progress'), null);
-  // At the cap it goes to the core; one byte over is refused, with the injected (X12a-shaped) rules.
+  // The cap is pluggable: injected future rules accept at the cap and refuse one byte over with their own wording.
   const { container } = createFakeDocument();
   const sent = [];
   let n = 0;
-  const rules = makeFileRules({ maxBytes: 100 });
+  const rules = makeFileRules({ maxBytes: 100, anyType: true });
   const h = mountHands(container, { card: CARD, ownerName: 'Sam', store: null, send: (m) => sent.push(m), newId: () => `x${++n}`, matchMedia: () => ({ matches: true }), fileRules: rules });
   const pick = () => container.querySelector('.file-pick');
   pick().files = [{ name: 'at.bin', type: '', size: 100 }];
@@ -142,7 +161,7 @@ test('any other file is sealed by the page\'s core; refused, its line shows; sea
   s.choose(big);
   assert.deepEqual(s.sent.at(-1), { type: 'seal_file', id: 't1', file: big });
   s.h.receive({ type: 'file_refused', replyTo: 't1', code: 'file.too_large' });
-  assert.equal(s.q('.file-said').textContent, "This file is too large. Sam's agent takes any file up to 8 MB. Choose a smaller one.");
+  assert.equal(s.q('.file-said').textContent, "This file is too long. Sam's agent takes a text document of up to about 5 pages. Choose a shorter one.");
   // An answer for another request changes nothing.
   s.h.receive({ type: 'file_sealed', replyTo: 'other', file: 'hX' });
   assert.equal(s.q('.file-chosen'), null);
@@ -328,7 +347,7 @@ test('a file the owner\'s computer will not give now ends its wait; an answer th
 // ---------------------------------------------------------------- X12b: progress, cancel and retry, safe any-type
 
 test('while the core reads the chosen file, the card shows preparing progress; the answer clears it', () => {
-  const s = setup();
+  const s = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
   s.choose({ name: 'big.pdf', type: 'application/pdf', size: 200 });
   assert.equal(s.sent.at(-1).type, 'seal_file');
   assert.equal(s.q('.file-progress-text').textContent, 'Preparing… 0%');
@@ -345,7 +364,7 @@ test('while the core reads the chosen file, the card shows preparing progress; t
 });
 
 test('a pass with a file shows upload progress, cancels on Cancel, keeps the file, and passes again on retry', () => {
-  const s = setup();
+  const s = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
   s.choose({ name: 'video.mp4', type: 'video/mp4', size: 5 });
   s.h.receive({ type: 'file_sealed', replyTo: 't1', file: 'h-video' });
   s.q('.pass').click();
@@ -384,12 +403,11 @@ test('a pass with a file shows upload progress, cancels on Cancel, keeps the fil
 });
 
 test('attachments are never executed or read by the page: any type, its name and progress are text only', () => {
-  const s = setup();
   let read = false;
   const names = ['run.exe', 'page.html', '<img src=x onerror=alert(1)>.svg', 'photo.png', 'report.pdf', 'letter.docx'];
   for (const name of names) {
     const file = { name, type: 'text/html', size: 4, arrayBuffer() { read = true; return new ArrayBuffer(4); }, text() { read = true; return '<script>alert(1)</script>'; } };
-    const one = setup();
+    const one = setup({ fileRules: FUTURE_FILE_RULES_FIXTURE });
     one.choose(file);
     assert.equal(one.sent.at(-1).type, 'seal_file', name);
     assert.equal(one.sent.at(-1).file, file, name);

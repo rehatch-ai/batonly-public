@@ -1,20 +1,21 @@
 // The words on a card in the friend's hand (C34). One place, so Dee's words are changed here and nowhere else.
 // Every line below is quoted from the phase plan (C23, C33, C34, C36, C41) or is Dee's (C38: the friend's file, 15 Dec),
-// except X12b's file limits, progress, cancel and cancelled lines, which are plain working words for the new cap and
-// upload until Dee gives final ones.
+// except the progress, cancel and cancelled lines, which are plain working words until Dee gives final ones;
+// the older limits and refusals are kept while the shipped core and relay still take 16 KiB text documents only.
 //
 // OPEN_WORDS lists what the plan does not give yet. Until Dee gives them, the page shows nothing for them
 // (no text), and the PR says so. Do not fill them in from here.
 
 import { displayName } from '../list/owner-name.mjs';
 import { inApp } from '../place.mjs';
-import { FRIEND_FILE_RULES, fileSizeLabel } from './file-rules.mjs';
+import { FRIEND_FILE_RULES, SUPPORTED_CORE_FILE_RULES, fileSizeLabel } from './file-rules.mjs';
 
 export const OPEN_WORDS = Object.freeze([]); // Dee gave the last three texts on 14 Dec
 
 // `ownerName` is null when the app could read no name: the page then says "your friend" (C33).
 export function words(ownerName, fileRules = FRIEND_FILE_RULES) {
   const fileLimit = fileSizeLabel(fileRules.maxBytes);
+  const supportedTextOnly = !fileRules.anyType && fileRules.maxBytes === SUPPORTED_CORE_FILE_RULES.maxBytes;
   const owner = displayName(ownerName); // a long name is shortened for display (C33)
   const agent = owner ? `${owner}'s agent` : "your friend's agent";
   const Agent = owner ? `${owner}'s agent` : "Your friend's agent"; // at the start of a sentence
@@ -52,10 +53,16 @@ export function words(ownerName, fileRules = FRIEND_FILE_RULES) {
     // ---- the friend's file (C38; Dee, 15 Dec). Each line shows under "+ Add a file"; a refused file is not put on
     // the card. Without a first name, "Sam's agent" is "Your friend's agent" and "Sam" is "your friend".
     // Before the friend chooses (the design record's line, in place of the issue's "Text files only for now, ...").
-    fileLimits: fileRules.anyType ? `Any file up to ${fileLimit}.` : `A text document, up to ${fileLimit}.`,
-    fileTooLong: fileRules.anyType
-      ? `This file is too large. ${Agent} takes any file up to ${fileLimit}. Choose a smaller one.`
-      : `This file is too long. ${Agent} takes a text document of up to ${fileLimit}. Choose a shorter one.`,
+    fileLimits: supportedTextOnly
+      ? 'A text document, up to about 5 pages.'
+      : fileRules.anyType
+        ? `Any file up to ${fileLimit}.`
+        : `A text document, up to ${fileLimit}.`,
+    fileTooLong: supportedTextOnly
+      ? `This file is too long. ${Agent} takes a text document of up to about 5 pages. Choose a shorter one.`
+      : fileRules.anyType
+        ? `This file is too large. ${Agent} takes any file up to ${fileLimit}. Choose a smaller one.`
+        : `This file is too long. ${Agent} takes a text document of up to ${fileLimit}. Choose a shorter one.`,
     // X12b: progress and cancel while a file is being prepared and uploaded.
     filePreparing: (percent) => `Preparing… ${percent}%`,
     fileUploading: (percent) => `Uploading… ${percent}%`,

@@ -3,11 +3,11 @@
 //
 // callbacks: {onBack(), onPass(message), onAddFile(file), onDropFile(handle)}   `newId()` makes the task id.
 //
-// "+ Add a file" (C38, X12b): the button opens the device's file picker for any file type. A file over the cap (the
-// X12a stub in file-rules.mjs) or with an unusable name is said at once; any other file goes to `onAddFile(file)` (the
-// table seals it on the page's core) and comes back through `fileResult`: on the card, by its name alone, with a "×",
-// or the line saying why not under the button. `fileProgress` shows the core preparing it. Every name and line goes in
-// as text; nothing of a file is shown, opened or run.
+// "+ Add a file" (C38, X12b): the button opens the device's file picker. A file over the cap, with an unusable name,
+// or (while the core rules are text-only) a photo, PDF or Word file is said at once; any other file goes to
+// `onAddFile(file)` (the table seals it on the page's core) and comes back through `fileResult`: on the card, by its
+// name alone, with a "×", or the line saying why not under the button. `fileProgress` shows the core preparing it.
+// Every name and line goes in as text; nothing of a file is shown, opened or run.
 //
 // On the table of the six moments (C36, hands-view.mjs) the Pass button has under it the slide's hint and, on a
 // friend's first card or after the terms changed, the line "By passing this card you agree to the Terms." (Sam,
@@ -17,7 +17,7 @@
 // are drawn instead (the table puts them above the card, outside its face, C36).
 
 import {
-  GAP_MAX_CHARS, addNote, chooseFile, clearFileProgress, createDrafts, fileNotSent, refuseFile, removeFile, removeNote, setFileProgress,
+  GAP_MAX_CHARS, addNote, chooseFile, clearFileProgress, createDrafts, fileKindOf, fileNotSent, refuseFile, removeFile, removeNote, setFileProgress,
   setGap, setNote, setText, toggleGap, tryPass, typeGap, view,
 } from './card-model.mjs';
 import { FRIEND_FILE_RULES, checkFile } from './file-rules.mjs';
@@ -139,9 +139,13 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
           pick.value = '';
           if (!file) return;
           focusKey = 'add-file';
-          // X12b: any type goes to the core; the page-side cap and name check only stops a file before it is read.
+          // Size and name first (core order), then the text-only endings while the supported core rules are text-only.
           const refusal = checkFile(file, fileRules);
           if (refusal) { clearFileProgress(draft); refuseFile(draft, refusal); draw(); return; }
+          if (!fileRules.anyType) {
+            const kind = fileKindOf(file.name, file.type);
+            if (kind) { clearFileProgress(draft); refuseFile(draft, kind); draw(); return; }
+          }
           setFileProgress(draft, { name: String(file.name ?? ''), loaded: 0, total: Number(file.size) || 0 });
           draw();
           onAddFile?.(file);

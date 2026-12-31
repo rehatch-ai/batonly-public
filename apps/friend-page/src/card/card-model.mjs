@@ -39,8 +39,20 @@ function newDraft(card) {
 // `draft.file`: the chosen file, checked and sealed by the page's core ({handle, name}); `draft.fileSaid`: why a file
 // is not on the card, or did not go (a code below), shown under "+ Add a file" until the friend chooses again.
 
-// X12b: any file type goes to the core (X12a rules; no extension or MIME pre-refusal here). Before choosing,
-// `draft.fileProgress` holds the preparing progress ({name, loaded, total, percent}); it clears when the core answers.
+// With text-only rules (the shipped core's current 16 KiB documents), the page tells a photo, PDF or Word file by
+// its ending (a photo also by its type) before sending it to the core. When the rules advertise any type, nothing is
+// refused by ending or MIME here. `draft.fileProgress` holds preparing progress until the core answers.
+const PHOTO = new Set(['jpg', 'jpeg', 'png', 'gif', 'heic', 'heif', 'webp', 'bmp', 'tif', 'tiff', 'avif']);
+const WORD = new Set(['doc', 'docx', 'odt', 'rtf', 'pages']);
+export function fileKindOf(name, type = '') {
+  const s = String(name ?? '');
+  const dot = s.lastIndexOf('.');
+  const ext = dot >= 0 ? s.slice(dot + 1).toLowerCase() : '';
+  if (PHOTO.has(ext) || String(type).toLowerCase().startsWith('image/')) return 'photo';
+  if (ext === 'pdf') return 'pdf';
+  if (WORD.has(ext)) return 'word';
+  return null;
+}
 export function chooseFile(draft, file) { draft.file = { handle: file.handle, name: String(file.name ?? '') }; draft.fileSaid = null; draft.fileProgress = null; }
 export function refuseFile(draft, code) { draft.file = null; draft.fileSaid = code; draft.fileProgress = null; }
 export function setFileProgress(draft, progress) { draft.fileProgress = progress; }

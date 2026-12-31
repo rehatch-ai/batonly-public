@@ -9,8 +9,8 @@
 // `file_refused` and `file` (C38).
 //
 // The friend's file (C38, #1439; N22; X12b): `seal_file {id, file}` checks and seals a chosen file at once (the core's
-// rules, X12a; while X12a is a stub the page's cap is in `card/file-rules.mjs`), with `file_progress` while the file is
-// read, so a refusal is said before the card is passed; the sealed bytes wait here, in memory only, under the core's
+// rules; the page's supported limits and future-rule adapter are in `card/file-rules.mjs`), with `file_progress` while
+// the file is read, so a refusal is said before the card is passed; the sealed bytes wait here, in memory only, under the core's
 // handle. `pass_card {..., file: handle}` uploads them (`blob.put` readable by the owner's computer, then the store's
 // `PUT`, with `file_progress` for bytes sent and `cancel_upload {id}` to stop it) and only then seals the pass with the
 // file's part. Nothing of the file is stored: a reload forgets a file not yet passed. A cancelled or failed upload keeps

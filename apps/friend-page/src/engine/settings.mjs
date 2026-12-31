@@ -13,7 +13,7 @@ export const LIST_TTL_S = 24 * 3600;
 export const FILE_TTL_MS = 7 * 24 * 3600 * 1000;
 
 /** How long passing a card may wait for its file to be at the store (`blob.put` and the upload of the sealed file,
- *  up to the X12a cap; the page's stub is in `card/file-rules.mjs`) before the pass is refused as not sent
+ *  up to the loaded core's cap; the page's rules are in `card/file-rules.mjs`) before the pass is refused as not sent
  *  (`relay.transfer`). */
 export const FILE_SEND_MS = 120_000;
 
