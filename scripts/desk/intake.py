@@ -29,7 +29,7 @@ MAX_COMMENTS_PER_HOUR = 20
 FIXED_REPOSITORY = "rehatch-ai/batonly-public"
 FIXED_API_HOST = "github.com"
 ALLOWED_LABELS = frozenset({"bug", "needs info", "windows", "macos", "linux"})
-OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai", "sammyhuang"})
+OWN_LOGINS = frozenset({"batonly-bot", "github-actions", "rehatch-ai"})
 SENTENCES = Path(__file__).with_name("intake-sentences.json")
 
 ISSUE_FIELDS = {
