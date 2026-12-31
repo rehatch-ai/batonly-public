@@ -3013,7 +3013,10 @@ impl Requester {
                             }
                         }
                     }
-                } else {
+                } else if body["cards"]
+                    .as_array()
+                    .is_some_and(|cards| !cards.is_empty())
+                {
                     // A card sealed before its grant (an earlier version
                     // sent the two in an order that could reverse): it
                     // cannot be checked against a grant yet, so ask again.
