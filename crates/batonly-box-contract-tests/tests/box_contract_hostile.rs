@@ -1859,7 +1859,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
         let link = fx.settings.join(".credentials.json");
         assert_eq!(
             fs::read_link(&link).unwrap(),
-            fx.share.join(".credentials.json")
+            fs::canonicalize(fx.share.join(".credentials.json")).unwrap()
         );
         let prepared = launcher.prepared_commands();
         assert_eq!(prepared.len(), 1);
@@ -2318,7 +2318,7 @@ mod codex_runner {
         assert!(!fx.settings.join("codex/skills/off").exists());
         assert_eq!(
             fs::read_link(fx.settings.join("codex/auth.json")).unwrap(),
-            fx.auth
+            fs::canonicalize(&fx.auth).unwrap()
         );
         let prepared = launcher.prepared_commands();
         assert_eq!(prepared.len(), 1);

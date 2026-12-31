@@ -127,7 +127,8 @@ impl Fixture {
 
     fn auth_file_is_linked(&self) -> bool {
         let link = self.settings.join("codex").join("auth.json");
-        fs::read_link(&link).is_ok_and(|target| target == self.auth)
+        let expected = fs::canonicalize(&self.auth).unwrap_or_else(|_| self.auth.clone());
+        fs::read_link(&link).is_ok_and(|target| target == expected)
     }
 
     fn log_text(&self, name: &str) -> String {
@@ -275,12 +276,19 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     assert_eq!(result.record.files_in, 1);
     assert_eq!(result.record.files_out, 0);
 
+    let expected_friend = fs::canonicalize(&fixture.friend).expect("canonical friend folder");
+    let expected_settings = fs::canonicalize(&fixture.settings).expect("canonical settings home");
+    let expected_signin = fs::canonicalize(&fixture.signin).expect("canonical sign-in folder");
+    let expected_home = expected_settings.join("home");
+    let expected_codex_home = expected_settings.join("codex");
+    let expected_tmp = fs::canonicalize(fixture.settings.join("tmp")).expect("canonical tmp");
+
     let requests = launcher.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].agent, AgentSpec::codex(fixture.cli.clone()));
-    assert_eq!(requests[0].friend_folder, fixture.friend);
-    assert_eq!(requests[0].settings_home, fixture.settings);
-    assert_eq!(requests[0].sign_in_folder, fixture.signin);
+    assert_eq!(requests[0].friend_folder, expected_friend);
+    assert_eq!(requests[0].settings_home, expected_settings);
+    assert_eq!(requests[0].sign_in_folder, expected_signin);
     assert_eq!(requests[0].limits, BoxLimits::default());
     assert_eq!(launcher.prepared_commands().len(), 1);
 
@@ -294,13 +302,13 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     assert!(args.contains(&"--json".to_owned()));
     assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
     let cd = args.iter().position(|a| a == "--cd").expect("--cd");
-    assert_eq!(args[cd + 1], fixture.friend.to_string_lossy());
+    assert_eq!(args[cd + 1], expected_friend.to_string_lossy());
     let out_flag = args
         .iter()
         .position(|a| a == "--output-last-message")
         .expect("--output-last-message");
     let last_message = PathBuf::from(&args[out_flag + 1]);
-    assert!(last_message.starts_with(fixture.settings.join("tmp")));
+    assert!(last_message.starts_with(&expected_tmp));
     assert_eq!(args.last().map(String::as_str), Some("-"));
     assert!(
         !args
@@ -312,23 +320,25 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
         fixture.log_text("stdin.txt"),
         "read the attached note and answer"
     );
-    let expected_cwd = fs::canonicalize(&fixture.friend).expect("canonical friend folder");
-    assert_eq!(fixture.log_text("cwd.txt"), expected_cwd.to_string_lossy());
+    assert_eq!(
+        fixture.log_text("cwd.txt"),
+        expected_friend.to_string_lossy()
+    );
     assert_eq!(fixture.log_text("auth_seen.txt"), "yes");
     assert!(fixture.auth_file_is_linked());
 
     let env = fixture.env();
     assert_eq!(
         env.get("HOME").map(String::as_str),
-        Some(fixture.settings.join("home").to_string_lossy().as_ref())
+        Some(expected_home.to_string_lossy().as_ref())
     );
     assert_eq!(
         env.get("CODEX_HOME").map(String::as_str),
-        Some(fixture.settings.join("codex").to_string_lossy().as_ref())
+        Some(expected_codex_home.to_string_lossy().as_ref())
     );
     assert_eq!(
         env.get("TMPDIR").map(String::as_str),
-        Some(fixture.settings.join("tmp").to_string_lossy().as_ref())
+        Some(expected_tmp.to_string_lossy().as_ref())
     );
     assert_eq!(
         env.get("HTTPS_PROXY").map(String::as_str),
@@ -435,9 +445,9 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     );
     let contexts = sign_in.contexts();
     assert_eq!(contexts.len(), 1);
-    assert_eq!(contexts[0].friend_folder, fixture.friend);
-    assert_eq!(contexts[0].settings_home, fixture.settings);
-    assert_eq!(contexts[0].sign_in_folder, fixture.signin);
+    assert_eq!(contexts[0].friend_folder, expected_friend);
+    assert_eq!(contexts[0].settings_home, expected_settings);
+    assert_eq!(contexts[0].sign_in_folder, expected_signin);
     assert_eq!(sign_in.starts(), 0);
     assert_eq!(skills.folder_calls(), 1);
 }
