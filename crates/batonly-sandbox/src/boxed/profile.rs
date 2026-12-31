@@ -227,17 +227,19 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     let skills_q = quote_path(&request.skills_folder)?;
     let program_q = quote_path(&request.agent_program)?;
 
-    // Agent program: the exact binary plus its folder when that folder is not
-    // inside the real Codex settings. A Codex shell-installer folder is added
-    // separately only when the caller named it explicitly.
+    // Agent program: the exact binary plus its own folder, or its package
+    // folder when it is inside an npm `node_modules` tree, when that folder is
+    // not inside the real Codex settings. A Codex shell-installer folder is
+    // added separately only when the caller named it explicitly.
     let mut agent_exec_rules = vec![format!("    (literal {program_q})")];
     let mut agent_read_rules = vec![format!("    (literal {program_q})")];
-    if let Some(parent) = request.agent_program.parent()
-        && !parent.starts_with(&codex_root)
+    let agent_program_folder = agent_program_folder(&request.agent_program);
+    if let Some(folder) = agent_program_folder.as_deref()
+        && !folder.starts_with(&codex_root)
     {
-        let parent_q = quote_path(parent)?;
-        agent_exec_rules.push(format!("    (subpath {parent_q})"));
-        agent_read_rules.push(format!("    (subpath {parent_q})"));
+        let folder_q = quote_path(folder)?;
+        agent_exec_rules.push(format!("    (subpath {folder_q})"));
+        agent_read_rules.push(format!("    (subpath {folder_q})"));
     }
 
     // Metadata-only ancestor stats for the user and agent paths. System
@@ -612,6 +614,47 @@ fn reject_inside_sensitive(real_home: &Path, path: &Path, label: &str) -> Result
         }
     }
     Ok(())
+}
+
+/// The one program folder the profile allows read and execute for:
+/// the npm package directory for a program inside a `node_modules` tree (the
+/// scoped package folder for `@scope/name`), otherwise the program's own
+/// folder. Nothing wider is returned.
+fn agent_program_folder(program: &Path) -> Option<PathBuf> {
+    let parent = program.parent()?;
+    if let Some(package) = npm_package_root(parent) {
+        return Some(package);
+    }
+    Some(parent.to_path_buf())
+}
+
+fn npm_package_root(path: &Path) -> Option<PathBuf> {
+    let components: Vec<Component<'_>> = path.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        if name.to_str() != Some("node_modules") {
+            continue;
+        }
+        let mut end = index + 1;
+        let Some(Component::Normal(first)) = components.get(end) else {
+            return None;
+        };
+        end += 1;
+        if first.to_str().is_some_and(|name| name.starts_with('@')) {
+            let Some(Component::Normal(_)) = components.get(end) else {
+                return None;
+            };
+            end += 1;
+        }
+        let mut root = PathBuf::new();
+        for component in &components[..end] {
+            root.push(component.as_os_str());
+        }
+        return Some(root);
+    }
+    None
 }
 
 fn validate_codex_program_dir(real_home: &Path, dir: &Path) -> Result<(), BoxError> {

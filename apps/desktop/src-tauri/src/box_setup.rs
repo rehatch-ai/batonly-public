@@ -48,7 +48,7 @@ const OWNER_FRIEND_ID: &str = "owner";
 #[derive(Debug, Default)]
 struct AgentPrograms {
     found: Mutex<Vec<(AgentKind, PathBuf)>>,
-    last: Mutex<Option<AgentKind>>,
+    selected: Mutex<Option<AgentKind>>,
 }
 
 impl AgentPrograms {
@@ -59,20 +59,30 @@ impl AgentPrograms {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         found.retain(|(existing, _)| *existing != kind);
         found.push((kind, program));
+        let mut selected = self
+            .selected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if selected.is_none() {
+            *selected = Some(kind);
+        }
+    }
+
+    fn select(&self, kind: AgentKind) {
         *self
-            .last
+            .selected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kind);
     }
 
-    fn last(&self) -> Option<AgentKind> {
+    fn selected(&self) -> Option<AgentKind> {
         *self
-            .last
+            .selected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(all(test, unix), target_os = "macos"))]
     #[allow(dead_code)]
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
         self.found
@@ -117,12 +127,22 @@ impl DesktopAgentFinder {
 
     #[cfg(all(test, unix))]
     fn with_dirs(scratch: PathBuf, path_env: Option<OsString>, dirs: Vec<PathBuf>) -> Self {
+        Self::with_dirs_and_programs(scratch, path_env, dirs, Arc::new(AgentPrograms::default()))
+    }
+
+    #[cfg(all(test, unix))]
+    fn with_dirs_and_programs(
+        scratch: PathBuf,
+        path_env: Option<OsString>,
+        dirs: Vec<PathBuf>,
+        programs: Arc<AgentPrograms>,
+    ) -> Self {
         Self {
             scratch,
             path_env,
             dirs: dirs.clone(),
             codex_dirs: dirs,
-            programs: Arc::new(AgentPrograms::default()),
+            programs,
         }
     }
 
@@ -157,6 +177,13 @@ impl DesktopAgentFinder {
                 });
             }
         }
+        if let Some(chosen) = out
+            .iter()
+            .find(|agent| agent.supported)
+            .or_else(|| out.first())
+        {
+            self.programs.select(chosen.kind);
+        }
         Ok(out)
     }
 }
@@ -165,12 +192,17 @@ impl AgentFinder for DesktopAgentFinder {
     fn find(&self) -> Result<Option<FoundAgent>, FindError> {
         let found = self.found_agents()?;
         // The first install that can be shared is offered, else the first
-        // found (the finder's own choice in the detection screen).
-        Ok(found
+        // found (the finder's own choice in the detection screen). The
+        // selected kind is recorded for the sign-in adapter too.
+        let chosen = found
             .iter()
             .find(|agent| agent.supported)
             .or_else(|| found.first())
-            .cloned())
+            .cloned();
+        if let Some(chosen) = &chosen {
+            self.programs.select(chosen.kind);
+        }
+        Ok(chosen)
     }
 
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
@@ -318,7 +350,7 @@ impl DesktopSignIn {
     }
 
     fn kind(&self) -> AgentKind {
-        self.programs.last().unwrap_or(AgentKind::ClaudeCode)
+        self.programs.selected().unwrap_or(AgentKind::ClaudeCode)
     }
 
     fn provider_for(&self, kind: AgentKind) -> Result<FileSignInProvider, BoxSignInError> {
@@ -925,6 +957,113 @@ mod tests {
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.version.as_deref(), Some("2.1.357"));
         assert!(!found.supported);
+    }
+
+    #[cfg(unix)]
+    fn write_fake_agent_program(path: &Path, version_line: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_agents_found_screen_and_sign_in_choose_claude() {
+        use batonly_box_setup::AgentFinder as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let claude_bin = home.join(".local").join("bin");
+        let codex_bin = home.join(".codex").join("bin");
+        let claude = claude_bin.join("claude");
+        let codex = codex_bin.join("codex");
+        write_fake_agent_program(&claude, "2.1.358 (Claude Code)");
+        write_fake_agent_program(&codex, "codex-cli 0.180.0");
+
+        let data = root.join("data");
+        let programs = Arc::new(AgentPrograms::default());
+        let finder = DesktopAgentFinder::with_dirs_and_programs(
+            root.join("scratch"),
+            None,
+            vec![claude_bin.clone(), codex_bin],
+            Arc::clone(&programs),
+        );
+        let all = finder.find_all().unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].kind, AgentKind::ClaudeCode);
+        assert_eq!(all[1].kind, AgentKind::Codex);
+        let chosen = finder.find().unwrap().unwrap();
+        assert_eq!(chosen.kind, AgentKind::ClaudeCode);
+        assert_eq!(programs.selected(), Some(AgentKind::ClaudeCode));
+        assert_eq!(programs.program(AgentKind::ClaudeCode), Some(claude));
+
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("claude-code")
+            .join(OWNER_FRIEND_ID);
+        let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
+            folder.join("signin").join(".credentials.json"),
+            r#"{"token":"both-agents-claude-canary"}"#,
+        ));
+        let sign_in = DesktopSignIn::with_launcher(
+            &data,
+            Some(home),
+            Arc::clone(&programs),
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        );
+        assert_eq!(sign_in.kind(), AgentKind::ClaudeCode);
+        assert_eq!(sign_in.start().unwrap(), SignInState::SignedIn);
+        let calls = launcher.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].agent, "claude-code");
+        assert_eq!(calls[0].friend_folder, folder.join("work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_only_screen_and_sign_in_choose_codex() {
+        use batonly_box_setup::AgentFinder as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let codex_bin = home.join(".codex").join("bin");
+        let codex = codex_bin.join("codex");
+        write_fake_agent_program(&codex, "codex-cli 0.180.0");
+
+        let data = root.join("data");
+        let programs = Arc::new(AgentPrograms::default());
+        let finder = DesktopAgentFinder::with_dirs_and_programs(
+            root.join("scratch"),
+            None,
+            vec![codex_bin],
+            Arc::clone(&programs),
+        );
+        let chosen = finder.find().unwrap().unwrap();
+        assert_eq!(chosen.kind, AgentKind::Codex);
+        assert_eq!(programs.selected(), Some(AgentKind::Codex));
+        assert_eq!(programs.program(AgentKind::Codex), Some(codex));
+
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("codex")
+            .join(OWNER_FRIEND_ID);
+        let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
+            folder.join("signin").join("codex").join("auth.json"),
+            r#"{"tokens":{"access_token":"codex-only-canary"}}"#,
+        ));
+        let sign_in = DesktopSignIn::with_launcher(
+            &data,
+            Some(home),
+            programs,
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        );
+        assert_eq!(sign_in.kind(), AgentKind::Codex);
+        assert_eq!(sign_in.start().unwrap(), SignInState::SignedIn);
+        let calls = launcher.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].agent, "codex");
+        assert_eq!(calls[0].friend_folder, folder.join("work"));
     }
 
     #[cfg(unix)]
