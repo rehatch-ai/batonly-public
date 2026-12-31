@@ -704,6 +704,21 @@ fn validate_relative_path(name: &str) -> Result<PathBuf, TaskError> {
     Ok(out)
 }
 
+fn slash_relative_path(path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str()?),
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
 fn contained_join(base: &Path, rel: &Path) -> Result<PathBuf, TaskError> {
     let joined = base.join(rel);
     if !joined.starts_with(base) {
@@ -1027,10 +1042,10 @@ fn copy_dir_contents(
         let rel = source
             .strip_prefix(root)
             .map_err(|_| TaskError::UnsafePath(source.display().to_string()))?;
-        let Some(rel_str) = rel.to_str() else {
+        let Some(rel_str) = slash_relative_path(rel) else {
             return Err(TaskError::UnsafePath(rel.display().to_string()));
         };
-        let rel_safe = validate_relative_path(rel_str)?;
+        let rel_safe = validate_relative_path(&rel_str)?;
         let dest = contained_join(staging, &rel_safe)?;
         if file_type.is_symlink() {
             return Err(TaskError::UnsafePath(format!(
@@ -1085,7 +1100,7 @@ fn copy_dir_contents(
             }
             dest_file.sync_all()?;
             *total_bytes = next_total;
-            files.push(rel_safe.to_string_lossy().replace('\\', "/"));
+            files.push(rel_str);
         } else {
             return Err(TaskError::UnsafePath(format!(
                 "not a regular file: {}",
@@ -1301,11 +1316,8 @@ mod tests {
             if entry.file_type()?.is_dir() {
                 collect_files(root, &path, files)?;
             } else {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .to_string();
+                let rel = slash_relative_path(path.strip_prefix(root).unwrap())
+                    .ok_or_else(|| TaskError::UnsafePath(path.display().to_string()))?;
                 files.push((rel, std::fs::read(&path)?));
             }
         }
