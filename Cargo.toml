@@ -11,6 +11,7 @@ members = [
     "crates/batonly-update",
     "crates/batonly-sandbox",
     "crates/batonly-box-signin",
+    "crates/batonly-claude-runner",
     "crates/batonly-codex-runner",
     "crates/batonly-network-gate",
     # Opts out of [workspace.lints]: one of the four shipped crates that

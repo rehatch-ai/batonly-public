@@ -29,13 +29,13 @@ fn apply_no_follow(opts: &mut OpenOptions) {
 
 #[cfg(not(unix))]
 fn reject_symlink(path: &Path) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "refusing a symbolic link",
-            ));
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing a symbolic link",
+        ));
     }
     Ok(())
 }

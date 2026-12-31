@@ -426,6 +426,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "batonly-claude-runner"
+version = "0.9.1"
+dependencies = [
+ "batonly-claude-runner",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "batonly-cli"
 version = "0.9.1"
 dependencies = [
