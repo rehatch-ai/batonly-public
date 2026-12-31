@@ -280,6 +280,7 @@ fn scan_tree_contains(root: &Path, needle: &str) -> bool {
 #[test]
 fn folders_are_separate_from_real_settings_and_each_other() {
     let (tmp, real, home) = setup();
+    assert!(tmp.path().is_dir());
     let provider = provider_for("claude-code", "claude-code", &real);
     let friend_a = home.folder(provider.as_ref(), "friend-a").unwrap();
     let friend_b = home.folder(provider.as_ref(), "friend-b").unwrap();
