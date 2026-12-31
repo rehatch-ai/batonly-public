@@ -96,11 +96,12 @@ values).
   dropped. Check `batonly_file_refused` first.
 - **Tests.** Natively (`src/tests.rs`: the owner's side opens with the app's
   own `envelope::open` and `blob::open`), and in the browsers
-  (`browser-test/checks.js`, step 8): the limit and one byte over, the kinds,
-  the round trip, the repo's blob vector (`blob.vector.json`) opened through
-  the shipped build's own ops, a changed byte, and a key that is gone
-  (forgotten, a reload, then `file_reopen`; and an envelope sealed to an
-  encryption key pruned after 14 days, `envelope.stale_key`).
+  (`browser-test/checks.js`, step 8): the limit and one byte over, the
+  opaque any-type checks (including a bad name and a file over 16 KiB), the
+  round trip, the repo's blob vector (`blob.vector.json`) opened through the
+  shipped build's own ops, a changed byte, and a key that is gone (forgotten,
+  a reload, then `file_reopen`; and an envelope sealed to an encryption key
+  pruned after 14 days, `envelope.stale_key`).
 - **Left to C38 and C31:** the button, the upload and download over the
   relay connection, and the friend's words for each refusal.
 
