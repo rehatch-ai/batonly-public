@@ -357,13 +357,14 @@ mod tests {
         assert_eq!(p("pe", b"MZ\x90\0"), Shape::NativeBinary);
         assert_eq!(p("node", b"#!/usr/bin/env node\n"), Shape::EnvNode);
         assert_eq!(p("nodeS", b"#!/usr/bin/env -S node\n"), Shape::EnvNode);
-        for (name, bytes) in [
+        let others: [(&str, &[u8]); 5] = [
             ("shell", b"#!/bin/sh\nexec x\n"),
             ("other-node", b"#!/usr/bin/env -S node --no-warnings\n"),
             ("text", b"not a binary\n"),
             ("empty", b""),
             ("node-no-newline", b"#!/usr/bin/env node"),
-        ] {
+        ];
+        for (name, bytes) in others {
             assert_eq!(p(name, bytes), Shape::Other, "{name}");
         }
         assert_eq!(shape(&d.path().join("missing")), Shape::Other);
