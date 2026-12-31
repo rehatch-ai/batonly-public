@@ -232,17 +232,21 @@ async fn success_captures_args_env_answer_files_and_record() {
         fs::canonicalize(&fx.friend).unwrap()
     );
 
+    let expected_friend = fs::canonicalize(&fx.friend).unwrap();
+    let expected_settings = fs::canonicalize(&fx.settings).unwrap();
+    let expected_share = fs::canonicalize(&fx.share).unwrap();
+    let expected_tmp = fs::canonicalize(fx.settings.join("tmp")).unwrap();
     let env = parse_env(&fs::read_to_string(fx.capture.join("env")).unwrap());
-    assert_eq!(env.get("HOME"), Some(&fx.settings.display().to_string()));
+    assert_eq!(
+        env.get("HOME"),
+        Some(&expected_settings.display().to_string())
+    );
     assert_eq!(
         env.get("CLAUDE_CONFIG_DIR"),
-        Some(&fx.settings.display().to_string())
+        Some(&expected_settings.display().to_string())
     );
     for key in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
-        assert_eq!(
-            env.get(key),
-            Some(&fx.settings.join("tmp").display().to_string())
-        );
+        assert_eq!(env.get(key), Some(&expected_tmp.display().to_string()));
     }
     assert_eq!(
         env.get("SSL_CERT_FILE"),
@@ -278,16 +282,16 @@ async fn success_captures_args_env_answer_files_and_record() {
     let request = &requests[0];
     assert_eq!(request.agent.name, "claude");
     assert_eq!(request.agent.program, fx.cli);
-    assert_eq!(request.friend_folder, fx.friend);
-    assert_eq!(request.settings_home, fx.settings);
-    assert_eq!(request.sign_in_folder, fx.share);
+    assert_eq!(request.friend_folder, expected_friend);
+    assert_eq!(request.settings_home, expected_settings);
+    assert_eq!(request.sign_in_folder, expected_share);
     assert_eq!(request.limits.wall_clock, limits.wall_clock);
 
     let prepared = launcher.prepared_commands();
     assert_eq!(prepared.len(), 1);
     let command = &prepared[0];
     assert_eq!(command.program, fx.cli);
-    assert_eq!(command.cwd, fx.friend);
+    assert_eq!(command.cwd, expected_friend);
     let expected_args: Vec<std::ffi::OsString> =
         CLAUDE_ARGS.iter().map(std::ffi::OsString::from).collect();
     assert_eq!(command.args, expected_args);
@@ -330,9 +334,9 @@ async fn success_captures_args_env_answer_files_and_record() {
 
     let contexts = sign_in.contexts();
     assert_eq!(contexts.len(), 1);
-    assert_eq!(contexts[0].friend_folder, fx.friend);
-    assert_eq!(contexts[0].settings_home, fx.settings);
-    assert_eq!(contexts[0].sign_in_folder, fx.share);
+    assert_eq!(contexts[0].friend_folder, expected_friend);
+    assert_eq!(contexts[0].settings_home, expected_settings);
+    assert_eq!(contexts[0].sign_in_folder, expected_share);
 
     let link = fx.settings.join(".credentials.json");
     assert!(
@@ -343,7 +347,7 @@ async fn success_captures_args_env_answer_files_and_record() {
     );
     assert_eq!(
         fs::read_link(&link).unwrap(),
-        fx.share.join(".credentials.json")
+        expected_share.join(".credentials.json")
     );
     assert_eq!(
         fs::read(&link).unwrap(),
@@ -430,13 +434,14 @@ async fn two_friends_share_sign_in_but_not_folders_and_token_expiry_can_be_force
             .file_type()
             .is_symlink()
     );
+    let expected_share = fs::canonicalize(&fx.share).unwrap();
     assert_eq!(
         fs::read_link(&link_a).unwrap(),
-        fx.share.join(".credentials.json")
+        expected_share.join(".credentials.json")
     );
     assert_eq!(
         fs::read_link(&link_b).unwrap(),
-        fx.share.join(".credentials.json")
+        expected_share.join(".credentials.json")
     );
     assert_ne!(fx.settings, settings_b);
     assert!(fx.friend.join("result.txt").exists());

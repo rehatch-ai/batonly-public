@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::SignInError;
 use crate::fs_util;
 use crate::provider::SignInProvider;
+use batonly_sandbox::boxed::resolve_box_path;
 
 /// The root under which sharing-only sign-in folders live.
 #[derive(Clone, Debug)]
@@ -47,7 +48,7 @@ impl SharingSignInHome {
                         "sharing root is not a directory".into(),
                     ));
                 }
-                fs::canonicalize(&raw)?
+                resolve_box_path(&raw)?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => resolve_for_compare(&raw)?,
             Err(e) => return Err(e.into()),
@@ -293,33 +294,7 @@ fn absolute_lexical(path: &Path) -> std::io::Result<PathBuf> {
 /// remaining components.
 fn resolve_for_compare(path: &Path) -> std::io::Result<PathBuf> {
     let abs = absolute_lexical(path)?;
-    let mut existing = abs.clone();
-    let mut tail = PathBuf::new();
-    loop {
-        match fs::symlink_metadata(&existing) {
-            Ok(_) => {
-                let canon = fs::canonicalize(&existing)?;
-                if tail.as_os_str().is_empty() {
-                    return Ok(canon);
-                }
-                let mut joined = canon;
-                joined.push(tail);
-                return Ok(joined);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let Some(name) = existing.file_name() else {
-                    return Ok(abs);
-                };
-                let mut next_tail = PathBuf::from(name);
-                next_tail.push(tail);
-                tail = next_tail;
-                if !existing.pop() {
-                    return Ok(abs);
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    resolve_box_path(&abs)
 }
 
 #[cfg(test)]

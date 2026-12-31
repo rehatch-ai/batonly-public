@@ -39,7 +39,7 @@ use batonly_sandbox::boxed::probe::{
 use batonly_sandbox::boxed::{
     AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate,
     NoRealBoxLauncher, PreparedBox, SignIn, Skills, TaskControl, TaskFile, TaskResult,
-    TaskRunRequest, TaskRunner,
+    TaskRunRequest, TaskRunner, resolve_box_path,
 };
 
 use crate::box_probe::{ClaudeProbeShell, CodexProbeShell};
@@ -543,6 +543,12 @@ impl LiveBox {
     #[allow(clippy::too_many_lines)]
     pub fn new(config: &BoxLiveConfig) -> Result<Self, BoxLiveError> {
         config.validate()?;
+        let resolved = BoxLiveConfig {
+            real_home: resolve_box_path(&config.real_home).map_err(BoxError::Io)?,
+            data_dir: resolve_box_path(&config.data_dir).map_err(BoxError::Io)?,
+            ..config.clone()
+        };
+        let config = &resolved;
         let probe_root = config.data_dir.join(PROBE_DIR);
         let store_dir = probe_root.join("reports");
         let work_dir = probe_root.join("work");
