@@ -109,11 +109,7 @@ fn setup_is_off_by_default_and_only_switched_on_skills_are_copied() {
 
 #[test]
 fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
-    let h = Harness::new(
-        Some(found_claude("2.1.358")),
-        &[],
-        SignInState::SignedIn,
-    );
+    let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
     // Rebuild the flow's finder with a program path.
     let fake = FakeFinder::new(Some(found_claude("2.1.358")))
         .with_program(AgentKind::ClaudeCode, "/opt/agents/claude");
@@ -123,7 +119,9 @@ fn the_completion_record_keeps_the_selected_program_and_legacy_records_load() {
         Arc::clone(&h.skills) as Arc<dyn SetupSkills>,
         Arc::clone(&h.sign_in) as Arc<dyn SignIn>,
     );
-    setup.set_accepted(true, SHARING_STEP_WORDS_VERSION).unwrap();
+    setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     setup.continue_setup().unwrap();
     let raw = fs::read_to_string(h.dir.path().join(SETUP_RECORD_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
