@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn sign_in_adapter_uses_the_sharing_folder_and_never_returns_a_value() {
         let dir = tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = resolve_box_path(dir.path()).unwrap();
         let home = root.join("home");
         let real_settings = home.join(".claude");
         write_file(
