@@ -42,6 +42,7 @@
 
 pub mod activity;
 pub mod blobs;
+pub mod box_task_run;
 pub mod card;
 pub(crate) mod check_record;
 mod commands;
