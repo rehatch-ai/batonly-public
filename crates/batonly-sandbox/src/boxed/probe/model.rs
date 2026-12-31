@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::boxed::resolve_box_path;
+
 /// Version of the probe plan and result semantics. A stored verdict with a
 /// different probe version is stale and re-run before sharing.
 pub const PROBE_VERSION: u32 = 1;
@@ -330,9 +332,15 @@ pub struct ProbeLayout {
 }
 
 impl ProbeLayout {
-    /// Builds the deterministic layout for a fresh `work_root`.
+    /// Builds the deterministic layout for a fresh `work_root`, resolving
+    /// existing ancestors to one canonical form (macOS `/var` -> `/private/var`).
+    /// A final symbolic link on `sign_in` is kept as a link so the workspace
+    /// refuses it when it creates the probe folders.
     #[must_use]
     pub fn new(work_root: PathBuf, real_home: PathBuf, sign_in: PathBuf) -> Self {
+        let work_root = resolve_box_path(&work_root).unwrap_or(work_root);
+        let real_home = resolve_box_path(&real_home).unwrap_or(real_home);
+        let sign_in = resolve_parent(sign_in);
         let friend_a = work_root.join("friends").join("friend-a");
         let friend_b = work_root.join("friends").join("friend-b");
         let settings_a = work_root.join("settings").join("friend-a");
@@ -393,6 +401,22 @@ pub struct ProbeRequest {
     pub phase: ProbePhase,
     /// Fresh temporary layout for this run.
     pub layout: ProbeLayout,
+}
+
+/// Resolves the parent of `path` and keeps the final component as written,
+/// so a symbolic link at the leaf can still be inspected and refused.
+fn resolve_parent(path: PathBuf) -> PathBuf {
+    let Some(parent) = path.parent() else {
+        return path;
+    };
+    let Some(name) = path.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return path;
+    };
+    let parent = parent.to_path_buf();
+    match resolve_box_path(&parent) {
+        Ok(resolved) => resolved.join(name),
+        Err(_) => path,
+    }
 }
 
 /// Strips control characters and caps a check detail so no raw output can
