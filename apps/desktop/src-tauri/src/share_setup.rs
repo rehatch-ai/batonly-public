@@ -743,8 +743,9 @@ pub(crate) async fn check(place: Place) -> Result<Value, IpcError> {
         return Err(refused(code::NOT_SET_UP));
     }
     let dir = place.dir;
+    let check_dir = dir.clone();
     let checks = one_at_a_time(&CHECKING, CHECK_WITHIN, move || {
-        let mut o = doctor::DoctorOptions::new(&dir);
+        let mut o = doctor::DoctorOptions::new(&check_dir);
         // The connector runs as the user's service, which has none of the
         // app's environment variables: a key read from one is not there.
         o.service_env = true;
@@ -757,7 +758,16 @@ pub(crate) async fn check(place: Place) -> Result<Value, IpcError> {
     let (ok, lines) = app_lines(checks);
     // The sharing screen's line on a personal subscription (C44).
     crate::offer::remember_check(&lines);
-    Ok(json!({"ok": ok, "checks": lines}))
+    // Whether the app can see the shared agent's model uses an API key; when
+    // not, the subscription warning and its tick box are shown (files and
+    // SQLite: off the async runtime).
+    let api_dir = dir;
+    let api_key_seen = tauri::async_runtime::spawn_blocking(move || {
+        crate::offer::invite::sees_agent_api_key(&api_dir)
+    })
+    .await
+    .unwrap_or(false);
+    Ok(json!({"ok": ok, "checks": lines, "apiKeySeen": api_key_seen}))
 }
 
 /// A private folder in the user's temporary folder for detection's

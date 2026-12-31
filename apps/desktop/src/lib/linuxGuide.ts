@@ -37,7 +37,7 @@ export interface Guide {
 
 /** Dee's words, 15 Dec, final: near the top of the guide, where sharing starts. */
 export const SUBSCRIPTION_PARAGRAPH =
-  "If your agent is signed in with your own Claude or ChatGPT subscription, your friends' cards will use that account. Anthropic's and OpenAI's rules don't allow other people to use your account, and you could lose it. To be safe, give your agent an API key before you share.";
+  "A personal subscription is meant for your own use. Sharing on one is your choice. You can also give your agent an API key before you share.";
 
 /** The app's own sentence (Dee), true for a terminal share too: the connector does the same (docs/dev/connector.md:101). */
 export const OWN_AGENTS_PARAGRAPH =

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 //
-// C44, Sam's choice B: "Turn sharing on" for a share that is switched off (ShareAgain) shows the subscription warning
-// for a subscription sign-in not yet answered, as the first turn-on does: "Use an API key instead" and "Continue", no
-// tick box. Continue saves the answer and turns on; the same provider later goes straight on.
+// C44, Sam's choice B, updated 31 Dec 2026: "Turn sharing on" for a share that is switched off (ShareAgain) shows the
+// subscription warning and its tick box unless the app sees that the agent uses an API key, including a recorded or
+// unseen sign-in. Continue waits for the tick, saves the answer (providers, wording version) and turns on; a new
+// sign-in, or older words, asks again.
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,12 +23,25 @@ vi.mock("../lib/shareFlowApi", () => ({
 import { shareFlowApi } from "../lib/shareFlowApi";
 import { shareSetupApi } from "../lib/shareSetupApi";
 import { ownDevicesApi } from "../lib/ownDevicesApi";
-import { OWN_NOT_SAVED, OWN_USE_KEY_BACK } from "../lib/ownDevices";
-import { SUBSCRIPTION_WARNING_CHATGPT, SUBSCRIPTION_WARNING_TITLE } from "../lib/subscriptionWarning";
+import { OWN_NOT_SAVED, OWN_USE_KEY_BACK, SUBSCRIPTION_WARNING_VERSION } from "../lib/ownDevices";
+import {
+  SUBSCRIPTION_WARNING_TEXT,
+  SUBSCRIPTION_WARNING_TICK,
+  SUBSCRIPTION_WARNING_TITLE,
+} from "../lib/subscriptionWarning";
+import type { CheckLine } from "../lib/shareSetup";
 import ShareAgain from "./ShareAgain.svelte";
 
 const api = vi.mocked(shareFlowApi);
-const SIGNED_IN = [{ code: "subscription_login_warning", status: "warn", params: { provider: "openai_codex" } }];
+const SIGNED_IN_LINES: CheckLine[] = [{ code: "subscription_login_warning", status: "warn", params: { provider: "openai_codex" } }];
+const result = (lines: CheckLine[] = [], apiKeySeen = false) => ({ lines, apiKeySeen });
+const rec = (providers: string[], warning_version: string | null = SUBSCRIPTION_WARNING_VERSION) => ({
+  providers,
+  confirmed_at: 1_800_000_000,
+  agent_version: "1",
+  app_version: "0.9.1",
+  warning_version,
+});
 
 async function settle() {
   for (let i = 0; i < 5; i++) {
@@ -40,6 +54,12 @@ const q = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid
 const text = (id: string) => q(id)?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 async function press(id: string) {
   (q(id) as HTMLButtonElement).click();
+  flushSync();
+  await settle();
+}
+async function tick() {
+  const box = q("sub-warning-tick") as HTMLInputElement;
+  box.click();
   flushSync();
   await settle();
 }
@@ -77,50 +97,96 @@ afterEach(() => {
 });
 
 describe("ShareAgain and the subscription warning", () => {
-  it("a subscription sign-in shows the warning first: Dee's words, no tick box, Continue at once; nothing started", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
+  it("shows the one warning and tick box first; Continue waits for the tick; nothing started", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
     await openAgain();
     await press("again-confirm");
     expect(q("sub-warning")?.querySelector("h3")?.textContent).toBe(SUBSCRIPTION_WARNING_TITLE);
-    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_CHATGPT);
-    expect(q("sub-warning")?.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_TEXT);
+    expect(q("sub-warning")?.textContent).toContain(SUBSCRIPTION_WARNING_TICK);
+    expect(q("sub-warning")?.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(q("sub-warning")?.querySelector("a")).toBeNull();
     const buttons = [...q("sub-warning")!.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(buttons).toEqual(["Use an API key instead", "Continue"]);
-    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(false);
+    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(true);
     expect(document.body.textContent).not.toContain("These are my own devices");
     expect(api.keepSharing).not.toHaveBeenCalled();
   });
 
-  it("Continue saves the answer (providers) and turns on", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
+  it("Continue waits for the tick, then saves the providers and turns on", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
     const confirm = vi.spyOn(ownDevicesApi, "confirm").mockResolvedValue({ providers: ["openai_codex"] } as never);
     await openAgain();
     await press("again-confirm");
+    await press("sub-warning-continue");
+    expect(confirm).not.toHaveBeenCalled();
+    await tick();
+    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(false);
     await press("sub-warning-continue");
     expect(confirm).toHaveBeenCalledWith(["openai_codex"], null);
     expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
 
-  it("an answer already in the record for this provider goes straight on (once)", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
-    vi.spyOn(ownDevicesApi, "read").mockResolvedValue({ providers: ["openai_codex"] } as never);
+  it("an answer already in the record for this provider and wording goes straight on", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
+    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(rec(["openai_codex"]) as never);
     await openAgain();
     await press("again-confirm");
     expect(q("sub-warning")).toBeNull();
     expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
 
-  it("a new provider shows it again", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
-    vi.spyOn(ownDevicesApi, "read").mockResolvedValue({ providers: ["anthropic_claude"] } as never);
+  it("a provider recorded under the older words shows the box again", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
+    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(rec(["openai_codex"], null) as never);
     await openAgain();
     await press("again-confirm");
     expect(q("sub-warning")).not.toBeNull();
     expect(api.keepSharing).not.toHaveBeenCalled();
   });
 
+  it("a new provider shows it again", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
+    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(rec(["anthropic_claude"]) as never);
+    await openAgain();
+    await press("again-confirm");
+    expect(q("sub-warning")).not.toBeNull();
+    expect(api.keepSharing).not.toHaveBeenCalled();
+  });
+
+  it("a sign-in the app cannot see is included; an acceptance with no providers named stops the repeat", async () => {
+    const check = vi.spyOn(shareSetupApi, "check").mockResolvedValue(result([], false));
+    const confirm = vi.spyOn(ownDevicesApi, "confirm").mockResolvedValue(rec([]) as never);
+    await openAgain();
+    await press("again-confirm");
+    expect(q("sub-warning")).not.toBeNull();
+    await tick();
+    await press("sub-warning-continue");
+    expect(confirm).toHaveBeenCalledWith([], null);
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
+    // The same unseen state under the current words is not asked again.
+    for (const m of mounted) unmount(m);
+    mounted = [];
+    document.body.innerHTML = "";
+    api.keepSharing.mockClear();
+    check.mockResolvedValue(result([], false));
+    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(rec([]) as never);
+    await openAgain();
+    await press("again-confirm");
+    expect(q("sub-warning")).toBeNull();
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
+  });
+
+  it("when the app sees the agent uses an API key the box is not shown", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result([], true));
+    await openAgain();
+    await press("again-confirm");
+    expect(q("sub-warning")).toBeNull();
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
+  });
+
   it("Use an API key instead goes back with Dee's advice; nothing saved or started", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
     const confirm = vi.spyOn(ownDevicesApi, "confirm");
     await openAgain();
     await press("again-confirm");
@@ -132,10 +198,11 @@ describe("ShareAgain and the subscription warning", () => {
   });
 
   it("an answer that can't be saved says so, and the owner may still go on", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
     vi.spyOn(ownDevicesApi, "confirm").mockRejectedValue({ code: "internal" });
     await openAgain();
     await press("again-confirm");
+    await tick();
     await press("sub-warning-continue");
     expect(text("own-not-saved")).toBe(OWN_NOT_SAVED);
     expect(api.keepSharing).not.toHaveBeenCalled();
@@ -144,7 +211,7 @@ describe("ShareAgain and the subscription warning", () => {
   });
 
   it("a passing check opened at the check shows the warning too before anything starts (#1490 road)", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue(SIGNED_IN as never);
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue(result(SIGNED_IN_LINES, false));
     await openAgain({ atCheck: true });
     await press("again-continue");
     expect(q("sub-warning")).not.toBeNull();
@@ -160,7 +227,7 @@ describe("ShareAgain and the subscription warning", () => {
     expect(text("again-check-failure-fix")).toBe("Try again");
     expect(api.keepSharing).not.toHaveBeenCalled();
     // Its button checks again; once the check runs and finds the sign-in, the warning shows.
-    check.mockResolvedValue(SIGNED_IN as never);
+    check.mockResolvedValue(result(SIGNED_IN_LINES, false));
     await press("again-check-failure-fix");
     expect(check).toHaveBeenCalledTimes(2);
     expect(q("again-check-failure")).toBeNull();
@@ -174,13 +241,5 @@ describe("ShareAgain and the subscription warning", () => {
     expect(q("again-check-failure")).not.toBeNull();
     expect((q("again-continue") as HTMLButtonElement).disabled).toBe(true);
     expect(api.keepSharing).not.toHaveBeenCalled();
-  });
-
-  it("with no subscription sign-in it turns on as before", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue([]);
-    await openAgain();
-    await press("again-confirm");
-    expect(q("sub-warning")).toBeNull();
-    expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
 });

@@ -280,19 +280,32 @@ fn nothing_ready_names_the_program_found() {
 /// G21 under Steerer's ruling A, for OpenClaw (`on`; off is Hermes): a
 /// check that calls for the warning stops BEFORE the install, after the first yes on a new
 /// setup and before any question on a set-up place.
-fn run_own(on: bool, facts: Facts, answer: Answer, log: &Log) -> Result<Value, DecideError> {
-    run_own_with(on, facts, answer, log, None, &["openai_codex"])
+fn current(providers: &[&str]) -> crate::own_devices::Record {
+    crate::own_devices::Record {
+        providers: providers.iter().map(|x| (*x).to_owned()).collect(),
+        confirmed_at: 1,
+        agent_version: None,
+        app_version: "test".to_owned(),
+        warning_version: Some(crate::own_devices::WARNING_VERSION.to_owned()),
+    }
 }
 
-/// `recorded`: what the record holds with what the owner just confirmed;
-/// `signed_in`: the providers the check finds.
+fn run_own(on: bool, facts: Facts, answer: Answer, log: &Log) -> Result<Value, DecideError> {
+    run_own_with(on, facts, answer, log, None, &["openai_codex"], false)
+}
+
+/// `recorded`: the acceptance record (with what the owner just confirmed);
+/// `signed_in`: the providers the check finds; `api_key_seen`: whether the
+/// app can see the shared agent's model uses an API key.
+#[allow(clippy::fn_params_excessive_bools)]
 fn run_own_with(
     on: bool,
     facts: Facts,
     answer: Answer,
     log: &Log,
-    recorded: Option<&[String]>,
+    recorded: Option<&crate::own_devices::Record>,
     signed_in: &[&str],
+    api_key_seen: bool,
 ) -> Result<Value, DecideError> {
     let lines: Vec<Value> = signed_in.iter().map(|p| sub(p)).collect();
     tauri::async_runtime::block_on(turn_on(
@@ -313,7 +326,7 @@ fn run_own_with(
             log.push("check");
             async move { Ok(json!({"ok": true, "checks": lines})) }
         },
-        |c| stop_for(on, c, recorded),
+        |c| stop_for(on, c, recorded, api_key_seen),
         || {
             log.push("install");
             async { Ok(()) }
@@ -340,7 +353,7 @@ fn own_devices_on_a_new_setup_stops_before_the_install_and_the_next_press_asks_a
         own_done: true,
         ..NEW.clone()
     };
-    let confirmed = ["openai_codex".to_owned()];
+    let confirmed = current(&["openai_codex"]);
     for no in [Answer::No, Answer::TimedOut] {
         let log = Log::default();
         assert!(
@@ -350,7 +363,8 @@ fn own_devices_on_a_new_setup_stops_before_the_install_and_the_next_press_asks_a
                 no,
                 &log,
                 Some(&confirmed),
-                &["openai_codex"]
+                &["openai_codex"],
+                false,
             )
             .is_err()
         );
@@ -364,6 +378,7 @@ fn own_devices_on_a_new_setup_stops_before_the_install_and_the_next_press_asks_a
         &log,
         Some(&confirmed),
         &["openai_codex"],
+        false,
     );
     assert_eq!(r.unwrap(), json!({"on": true}));
     assert_eq!(log.get(), ["ask_last", "check", "install"]);
@@ -376,6 +391,7 @@ fn own_devices_on_a_new_setup_stops_before_the_install_and_the_next_press_asks_a
         &log,
         Some(&confirmed),
         &["openai_codex", "anthropic_claude"],
+        false,
     );
     assert_eq!(
         r.unwrap()["own"]["providers"],
@@ -397,31 +413,38 @@ fn own_devices_on_a_set_up_place_comes_before_the_question() {
 }
 
 #[test]
-fn the_own_devices_screen_is_due_only_for_providers_not_recorded() {
+fn the_box_is_due_unless_an_api_key_is_seen_and_a_new_sign_in_asks_again() {
     let c = json!({"checks": [sub("openai_codex"), sub("anthropic_claude"), sub("Bad Code!")]});
     assert_eq!(
         subscription_providers(&c),
         ["anthropic_claude", "openai_codex", "unknown"]
     );
-    let all = [
-        "anthropic_claude".to_owned(),
-        "openai_codex".to_owned(),
-        "unknown".to_owned(),
-    ];
-    assert_eq!(own_due(&c, Some(&all)), None);
+    let all = current(&["anthropic_claude", "openai_codex", "unknown"]);
+    assert_eq!(own_due(&c, Some(&all), false), None);
     assert!(
-        own_due(&c, Some(&all[..1])).is_some(),
+        own_due(&c, Some(&current(&["anthropic_claude"])), false).is_some(),
         "a new provider asks again"
     );
-    assert_eq!(
-        own_due(&json!({"checks": []}), None),
-        None,
-        "no sign-in, no screen"
-    );
+    // The app sees the agent uses an API key: no box.
+    assert_eq!(own_due(&c, Some(&all), true), None);
+    assert_eq!(own_due(&c, None, true), None);
+    // A provider already recorded under the old words is asked again.
+    let old = crate::own_devices::Record {
+        warning_version: None,
+        ..current(&["anthropic_claude", "openai_codex", "unknown"])
+    };
+    assert!(own_due(&c, Some(&old), false).is_some());
+    // A sign-in the app cannot see is included: no record asks; an acceptance
+    // of the current words with no providers named is not asked again.
+    let empty = json!({"checks": []});
+    assert_eq!(own_due(&empty, None, false), Some(Vec::new()));
+    assert_eq!(own_due(&empty, Some(&current(&[])), false), None);
+    assert_eq!(own_due(&empty, Some(&current(&[])), true), None);
     // Hermes (Dee): never the warning, recorded or not.
-    assert_eq!(stop_for(false, &c, None), None);
+    assert_eq!(stop_for(false, &c, None, false), None);
+    let partial = current(&["anthropic_claude"]);
     assert_eq!(
-        stop_for(true, &c, Some(&all[..1])),
+        stop_for(true, &c, Some(&partial), false),
         Some(json!({"own": {"providers": ["anthropic_claude", "openai_codex", "unknown"]}}))
     );
 }
@@ -451,7 +474,7 @@ fn hermes_and_an_api_key_go_on_without_the_warning() {
         || async {
             Ok(json!({"ok": true, "checks": [{"check": "model_login", "status": "pass"}]}))
         },
-        |c| stop_for(true, c, None),
+        |c| stop_for(true, c, None, true),
         || {
             log.push("install");
             async { Ok(()) }
@@ -509,7 +532,7 @@ fn a_subscription_stop_leaves_no_service_installed() {
                     async { Ok(json!({})) }
                 },
                 || async { Ok(json!({"ok": true, "checks": [sub("openai_codex")]})) },
-                |c| stop_for(on, c, None),
+                |c| stop_for(on, c, None, false),
                 || -> std::future::Ready<Result<(), DecideError>> {
                     panic!("installed after a stop (on: {on}, set_up: {set_up})")
                 },

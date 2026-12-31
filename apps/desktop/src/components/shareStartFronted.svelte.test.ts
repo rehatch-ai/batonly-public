@@ -123,7 +123,9 @@ describe("Share your agent and an old failure", () => {
     expect(wasFronted).toHaveBeenCalledTimes(1);
     expect(fronted.next).toBe(false);
     expect(cont()).toBeDefined();
-    // Continue: the second press fails; a plain focus keeps that failure.
+    // Continue: tick first, then the second press fails; a plain focus keeps that failure.
+    (document.body.querySelector('[data-testid="sub-warning-tick"]') as HTMLInputElement).click();
+    await settle();
     cont()!.click();
     await settle();
     expect(turnOn).toHaveBeenCalledTimes(2);
