@@ -491,6 +491,13 @@ fn any_box_state(dir: &Path) -> bool {
 /// reads it in place, keeping the legacy provider folder only when it holds
 /// box state and the app folder has none (read-only fallback; nothing is
 /// moved, copied over, or cleared). Custom connector folders stay as given.
+///
+/// # Errors
+///
+/// [`BoxSetupError::PathUnsafe`] when `$BATONLY_DATA_DIR` is relative,
+/// missing, a symlink, another owner's or unsafe, or when the resolved box
+/// root or one of its known subfolders is a symlink, escapes the root, has
+/// an unsafe owner/mode, or is not a directory.
 pub fn box_data_dir_in(
     connector_data_dir: &Path,
     data_dir_env: Option<OsString>,
