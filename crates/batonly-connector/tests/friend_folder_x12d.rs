@@ -1,15 +1,20 @@
 //! X12d: connector-side placement of friend attachments in the isolated
-//! friend folder and collection of result files back out, with a fake task
-//! core standing in for X5's task run.
+//! friend folder and collection of result files back out, with the box
+//! task-runner fakes and a folder-reading test runner standing in for X5's
+//! task run.
 #![allow(clippy::needless_pass_by_value)]
 
 use std::fs;
+use std::path::PathBuf;
 
+use async_trait::async_trait;
 use batonly_connector::friend_folder::{
     FriendFileLimits, FriendFileRefusal, FriendFolder, FriendFolderError,
-    FriendStorageAccounting as _, IncomingAttachment, MemoryFriendStorage, RunFilesError,
-    run_with_task_files,
+    FriendStorageAccounting as _, MemoryFriendStorage, RunFilesError, TaskFile,
+    run_with_task_runner,
 };
+use batonly_sandbox::boxed::fake::FakeTaskRunner;
+use batonly_sandbox::boxed::{BoxError, TaskRecord, TaskResult, TaskRunner};
 
 fn limits() -> FriendFileLimits {
     FriendFileLimits {
@@ -29,15 +34,74 @@ fn write_result(folder: &FriendFolder, name: &str, bytes: &[u8]) {
     fs::write(results.join(name), bytes).expect("result file");
 }
 
+fn record(summary: &str) -> TaskRecord {
+    TaskRecord {
+        id: "task-1".into(),
+        summary: summary.into(),
+    }
+}
+
+/// A fake task core that reads the staged attachments from the friend folder
+/// and writes result files into its `results/` folder, as a folder-based
+/// runner does.
+struct FolderRunner {
+    folder: PathBuf,
+    cancel: bool,
+}
+
+#[async_trait]
+impl TaskRunner for FolderRunner {
+    async fn run(&self, text: &str, files: &[TaskFile]) -> Result<TaskResult, BoxError> {
+        if text != "summarize" {
+            return Err(BoxError::Task("unexpected text".into()));
+        }
+        for file in files {
+            let placed = self.folder.join("attachments").join(&file.path);
+            let got = fs::read(&placed).map_err(BoxError::Io)?;
+            if got != file.bytes {
+                return Err(BoxError::Task("attachment bytes differ".into()));
+            }
+        }
+        let results = self.folder.join("results");
+        if self.cancel {
+            fs::create_dir_all(&results).map_err(BoxError::Io)?;
+            fs::write(results.join("partial.txt"), b"partial").map_err(BoxError::Io)?;
+            fs::write(self.folder.join("attachments").join("scratch.tmp"), b"junk")
+                .map_err(BoxError::Io)?;
+            return Err(BoxError::Task("cancelled".into()));
+        }
+        fs::write(results.join("summary.txt"), b"one row").map_err(BoxError::Io)?;
+        fs::write(results.join("chart.bin"), [0xde, 0xad, 0xbe, 0xef]).map_err(BoxError::Io)?;
+        Ok(TaskResult {
+            answer: "finished".into(),
+            files: Vec::new(),
+            record: record("ok"),
+        })
+    }
+}
+
+#[test]
+fn io_error_never_carries_the_host_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("hostfolder").join("missing");
+    let error = FriendFolder::open(&missing, "friend-a", limits()).expect_err("missing folder");
+    let shown = format!("{error} {error:?}");
+    let host = dir.path().to_string_lossy();
+    assert!(!shown.contains(host.as_ref()), "host path leaked: {shown}");
+    assert!(!shown.contains("hostfolder"), "path leaked: {shown}");
+    assert!(!shown.contains("missing"), "path leaked: {shown}");
+    assert_eq!(error.code(), "file.failed");
+}
+
 #[test]
 fn attachments_of_any_type_are_placed_opaque_and_non_executable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = FriendFolder::open(dir.path(), "friend-a", limits()).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(limits());
     let incoming = [
-        IncomingAttachment::new("report.pdf", b"%PDF-1.7\x00\xff".to_vec()),
-        IncomingAttachment::new("payload.exe", b"MZ\x90\x00run me".to_vec()),
-        IncomingAttachment::new("empty", Vec::new()),
+        TaskFile::new("report.pdf", b"%PDF-1.7\x00\xff".to_vec()),
+        TaskFile::new("payload.exe", b"MZ\x90\x00run me".to_vec()),
+        TaskFile::new("empty", Vec::new()),
     ];
     let mut task = folder
         .stage_attachments(&incoming, &mut accounting)
@@ -71,7 +135,7 @@ fn oversize_and_bad_names_are_refused_without_writing() {
     let folder = FriendFolder::open(dir.path(), "friend-a", limits()).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(limits());
 
-    let over = [IncomingAttachment::new("big.bin", vec![0u8; 33])];
+    let over = [TaskFile::new("big.bin", vec![0u8; 33])];
     assert!(matches!(
         folder.stage_attachments(&over, &mut accounting),
         Err(FriendFolderError::Refused(FriendFileRefusal::TooLarge))
@@ -80,7 +144,7 @@ fn oversize_and_bad_names_are_refused_without_writing() {
     assert!(!folder.attachments_dir().exists());
 
     for name in ["../escape", "a/b", "a\\b", "..", ".", "line\nbreak", ""] {
-        let bad = [IncomingAttachment::new(name, b"x".to_vec())];
+        let bad = [TaskFile::new(name, b"x".to_vec())];
         assert!(
             matches!(
                 folder.stage_attachments(&bad, &mut accounting),
@@ -100,7 +164,7 @@ fn task_count_total_and_duplicate_names_are_enforced() {
     let mut accounting = MemoryFriendStorage::new(limits());
 
     let many: Vec<_> = (0..4)
-        .map(|i| IncomingAttachment::new(format!("f{i}.bin"), vec![1]))
+        .map(|i| TaskFile::new(format!("f{i}.bin"), vec![1]))
         .collect();
     assert!(matches!(
         folder.stage_attachments(&many, &mut accounting),
@@ -108,8 +172,8 @@ fn task_count_total_and_duplicate_names_are_enforced() {
     ));
 
     let heavy = [
-        IncomingAttachment::new("a.bin", vec![0u8; 25]),
-        IncomingAttachment::new("b.bin", vec![0u8; 25]),
+        TaskFile::new("a.bin", vec![0u8; 25]),
+        TaskFile::new("b.bin", vec![0u8; 25]),
     ];
     assert!(matches!(
         folder.stage_attachments(&heavy, &mut accounting),
@@ -117,8 +181,8 @@ fn task_count_total_and_duplicate_names_are_enforced() {
     ));
 
     let twice = [
-        IncomingAttachment::new("same.bin", b"one".to_vec()),
-        IncomingAttachment::new("same.bin", b"two".to_vec()),
+        TaskFile::new("same.bin", b"one".to_vec()),
+        TaskFile::new("same.bin", b"two".to_vec()),
     ];
     assert!(matches!(
         folder.stage_attachments(&twice, &mut accounting),
@@ -149,10 +213,7 @@ fn traversal_and_symlinks_never_leave_the_friend_folder() {
     let mut accounting = MemoryFriendStorage::new(limits());
 
     // A traversal name is refused and nothing appears outside.
-    let escape = [IncomingAttachment::new(
-        "../outside/evil.txt",
-        b"bad".to_vec(),
-    )];
+    let escape = [TaskFile::new("../outside/evil.txt", b"bad".to_vec())];
     assert!(matches!(
         folder.stage_attachments(&escape, &mut accounting),
         Err(FriendFolderError::Refused(FriendFileRefusal::Name))
@@ -162,7 +223,7 @@ fn traversal_and_symlinks_never_leave_the_friend_folder() {
 
     // A link in place of the attachments folder is unlinked, not followed.
     symlink(&outside, folder.attachments_dir()).expect("attachments symlink");
-    let good = [IncomingAttachment::new("inside.txt", b"ok".to_vec())];
+    let good = [TaskFile::new("inside.txt", b"ok".to_vec())];
     let mut task = folder
         .stage_attachments(&good, &mut accounting)
         .expect("staged");
@@ -217,7 +278,7 @@ fn traversal_and_symlinks_never_leave_the_friend_folder() {
 #[cfg(unix)]
 #[test]
 fn hard_linked_result_is_refused_and_not_removed_outside() {
-    use std::os::unix::fs::hard_link;
+    use std::fs::hard_link;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let friend = dir.path().join("friend");
@@ -258,13 +319,11 @@ fn result_files_of_any_type_are_collected_removed_and_sorted() {
     write_result(&folder, "empty", b"");
 
     let collected = task.collect_results(&mut accounting).expect("collected");
-    let names: Vec<_> = collected.iter().map(|f| f.name.as_str()).collect();
+    let names: Vec<_> = collected.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(names, ["a.txt", "empty", "z.bin"]);
     assert_eq!(collected[0].bytes, b"hello");
-    assert_eq!(collected[0].media_type, "text/plain");
     assert_eq!(collected[1].bytes, b"");
     assert_eq!(collected[2].bytes, [0xff, 0x00, 0x01]);
-    assert_eq!(collected[2].media_type, "application/octet-stream");
     assert!(!folder.results_dir().join("a.txt").exists());
     assert!(!folder.results_dir().join("z.bin").exists());
     assert_eq!(accounting.totals(), (0, 0));
@@ -327,10 +386,7 @@ fn result_count_size_and_storage_limits_are_enforced() {
     let folder = FriendFolder::open(dir.path(), "friend-a", tight).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(tight);
     let mut task = folder
-        .stage_attachments(
-            &[IncomingAttachment::new("in.bin", vec![0u8; 6])],
-            &mut accounting,
-        )
+        .stage_attachments(&[TaskFile::new("in.bin", vec![0u8; 6])], &mut accounting)
         .expect("staged");
     write_result(&folder, "out.bin", &[0u8; 3]);
     assert!(matches!(
@@ -344,10 +400,7 @@ fn result_count_size_and_storage_limits_are_enforced() {
     assert_eq!(accounting.totals(), (0, 0));
 
     let mut task = folder
-        .stage_attachments(
-            &[IncomingAttachment::new("in.bin", vec![0u8; 6])],
-            &mut accounting,
-        )
+        .stage_attachments(&[TaskFile::new("in.bin", vec![0u8; 6])], &mut accounting)
         .expect("staged");
     accounting
         .reserve("friend-b", 6)
@@ -364,8 +417,8 @@ fn result_count_size_and_storage_limits_are_enforced() {
     assert_eq!(accounting.totals(), (0, 0));
 }
 
-#[test]
-fn fake_task_core_reads_attachments_and_results_are_collected_then_cleaned() {
+#[tokio::test]
+async fn box_task_runner_fake_returns_checked_result_files_and_cleans_up() {
     let dir = tempfile::tempdir().expect("tempdir");
     let friend = dir.path().join("friend");
     let outside = dir.path().join("outside");
@@ -377,35 +430,25 @@ fn fake_task_core_reads_attachments_and_results_are_collected_then_cleaned() {
     let folder = FriendFolder::open(&friend, "friend-a", limits()).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(limits());
     let incoming = [
-        IncomingAttachment::new("input.csv", b"a,b\n1,2\n".to_vec()),
-        IncomingAttachment::new("shot.png", vec![0x89, b'P', b'N', b'G']),
+        TaskFile::new("input.csv", b"a,b\n1,2\n".to_vec()),
+        TaskFile::new("shot.png", vec![0x89, b'P', b'N', b'G']),
     ];
-    let completed = run_with_task_files(&folder, &incoming, &mut accounting, |view| {
-        assert_eq!(view.workspace(), folder.root());
-        assert_eq!(view.attachments().len(), 2);
-        assert_eq!(
-            fs::read(view.attachments_dir().join("input.csv")).expect("reads attachment"),
-            b"a,b\n1,2\n"
-        );
-        assert_eq!(
-            fs::read(view.attachments_dir().join("shot.png")).expect("reads attachment"),
-            [0x89, b'P', b'N', b'G']
-        );
-        fs::write(view.results_dir().join("summary.txt"), b"one row").expect("result");
-        fs::write(
-            view.results_dir().join("chart.bin"),
-            [0xde, 0xad, 0xbe, 0xef],
-        )
-        .expect("result");
-        Ok::<_, &'static str>("finished")
-    })
-    .expect("completed");
-
-    assert_eq!(completed.task, "finished");
-    let names: Vec<_> = completed.results.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["chart.bin", "summary.txt"]);
-    assert_eq!(completed.results[0].bytes, [0xde, 0xad, 0xbe, 0xef]);
-    assert_eq!(completed.results[1].bytes, b"one row");
+    let runner = FakeTaskRunner::new(TaskResult {
+        answer: "finished".into(),
+        files: vec![TaskFile::new("summary.txt", b"one row".to_vec())],
+        record: record("ok"),
+    });
+    let completed = run_with_task_runner(&folder, "summarize", &incoming, &mut accounting, &runner)
+        .await
+        .expect("completed");
+    assert_eq!(completed.answer, "finished");
+    assert_eq!(completed.files.len(), 1);
+    assert_eq!(completed.files[0].path, "summary.txt");
+    assert_eq!(completed.files[0].bytes, b"one row");
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].text, "summarize");
+    assert_eq!(calls[0].files.as_slice(), incoming.as_slice());
     assert_eq!(accounting.totals(), (0, 0));
     assert!(!folder.attachments_dir().exists());
     assert!(!folder.results_dir().exists());
@@ -414,8 +457,38 @@ fn fake_task_core_reads_attachments_and_results_are_collected_then_cleaned() {
     assert_eq!(fs::read_dir(&friend).expect("friend").count(), 0);
 }
 
-#[test]
-fn cancelled_task_cleans_partial_results_and_attachments() {
+#[tokio::test]
+async fn box_task_runner_fake_oversize_result_is_refused_and_cleaned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = FriendFolder::open(dir.path(), "friend-a", limits()).expect("friend folder");
+    let mut accounting = MemoryFriendStorage::new(limits());
+    let runner = FakeTaskRunner::new(TaskResult {
+        answer: "too big".into(),
+        files: vec![TaskFile::new("big.bin", vec![0u8; 33])],
+        record: record("ok"),
+    });
+    let result = run_with_task_runner(
+        &folder,
+        "summarize",
+        &[TaskFile::new("in.txt", b"input".to_vec())],
+        &mut accounting,
+        &runner,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(RunFilesError::Collect {
+            collect: FriendFolderError::Refused(FriendFileRefusal::TooLarge),
+            cleanup: None
+        })
+    ));
+    assert_eq!(accounting.totals(), (0, 0));
+    assert!(!folder.attachments_dir().exists());
+    assert!(!folder.results_dir().exists());
+}
+
+#[tokio::test]
+async fn folder_runner_reads_attachments_and_results_are_collected_then_cleaned() {
     let dir = tempfile::tempdir().expect("tempdir");
     let friend = dir.path().join("friend");
     let outside = dir.path().join("outside");
@@ -426,18 +499,55 @@ fn cancelled_task_cleans_partial_results_and_attachments() {
 
     let folder = FriendFolder::open(&friend, "friend-a", limits()).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(limits());
-    let incoming = [IncomingAttachment::new("in.txt", b"input".to_vec())];
-    let result = run_with_task_files(&folder, &incoming, &mut accounting, |view| {
-        fs::write(view.results_dir().join("partial.txt"), b"partial").expect("partial result");
-        fs::write(view.attachments_dir().join("scratch.tmp"), b"junk").expect("scratch");
-        Err::<(), _>("cancelled")
-    });
+    let incoming = [
+        TaskFile::new("input.csv", b"a,b\n1,2\n".to_vec()),
+        TaskFile::new("shot.png", vec![0x89, b'P', b'N', b'G']),
+    ];
+    let runner = FolderRunner {
+        folder: folder.root().to_owned(),
+        cancel: false,
+    };
+    let completed = run_with_task_runner(&folder, "summarize", &incoming, &mut accounting, &runner)
+        .await
+        .expect("completed");
+    assert_eq!(completed.answer, "finished");
+    let names: Vec<_> = completed.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["chart.bin", "summary.txt"]);
+    assert_eq!(completed.files[0].bytes, [0xde, 0xad, 0xbe, 0xef]);
+    assert_eq!(completed.files[1].bytes, b"one row");
+    assert_eq!(accounting.totals(), (0, 0));
+    assert!(!folder.attachments_dir().exists());
+    assert!(!folder.results_dir().exists());
+    assert_eq!(fs::read(&sentinel).expect("sentinel"), b"keep");
+    assert_eq!(fs::read_dir(&outside).expect("outside").count(), 1);
+    assert_eq!(fs::read_dir(&friend).expect("friend").count(), 0);
+}
+
+#[tokio::test]
+async fn cancelled_task_cleans_partial_results_and_attachments() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let friend = dir.path().join("friend");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&friend).expect("friend");
+    fs::create_dir_all(&outside).expect("outside");
+    let sentinel = outside.join("sentinel.txt");
+    fs::write(&sentinel, b"keep").expect("sentinel");
+
+    let folder = FriendFolder::open(&friend, "friend-a", limits()).expect("friend folder");
+    let mut accounting = MemoryFriendStorage::new(limits());
+    let incoming = [TaskFile::new("in.txt", b"input".to_vec())];
+    let runner = FolderRunner {
+        folder: folder.root().to_owned(),
+        cancel: true,
+    };
+    let result =
+        run_with_task_runner(&folder, "summarize", &incoming, &mut accounting, &runner).await;
     assert!(matches!(
         result,
         Err(RunFilesError::Task {
-            task: "cancelled",
+            task: BoxError::Task(message),
             cleanup: None
-        })
+        }) if message == "cancelled"
     ));
     assert_eq!(accounting.totals(), (0, 0));
     assert!(!folder.attachments_dir().exists());
@@ -448,9 +558,25 @@ fn cancelled_task_cleans_partial_results_and_attachments() {
 }
 
 #[cfg(unix)]
-#[test]
-fn cancel_and_cleanup_unlink_a_replaced_results_folder_without_touching_outside() {
+#[tokio::test]
+async fn cancel_and_cleanup_unlink_a_replaced_results_folder_without_touching_outside() {
     use std::os::unix::fs::symlink;
+
+    struct ReplacingRunner {
+        folder: PathBuf,
+        outside: PathBuf,
+    }
+    #[async_trait]
+    impl TaskRunner for ReplacingRunner {
+        async fn run(&self, _text: &str, _files: &[TaskFile]) -> Result<TaskResult, BoxError> {
+            let results = self.folder.join("results");
+            fs::write(results.join("partial.txt"), b"partial").map_err(BoxError::Io)?;
+            fs::remove_file(results.join("partial.txt")).map_err(BoxError::Io)?;
+            fs::remove_dir(&results).map_err(BoxError::Io)?;
+            symlink(&self.outside, &results).map_err(BoxError::Io)?;
+            Err(BoxError::Task("cancelled".into()))
+        }
+    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let friend = dir.path().join("friend");
@@ -462,18 +588,18 @@ fn cancel_and_cleanup_unlink_a_replaced_results_folder_without_touching_outside(
 
     let folder = FriendFolder::open(&friend, "friend-a", limits()).expect("friend folder");
     let mut accounting = MemoryFriendStorage::new(limits());
-    let result = run_with_task_files(
+    let runner = ReplacingRunner {
+        folder: folder.root().to_owned(),
+        outside: outside.clone(),
+    };
+    let result = run_with_task_runner(
         &folder,
-        &[IncomingAttachment::new("in.txt", b"input".to_vec())],
+        "summarize",
+        &[TaskFile::new("in.txt", b"input".to_vec())],
         &mut accounting,
-        |view| {
-            fs::write(view.results_dir().join("partial.txt"), b"partial").expect("partial");
-            fs::remove_file(view.results_dir().join("partial.txt")).expect("remove partial");
-            fs::remove_dir(view.results_dir()).expect("remove results dir");
-            symlink(&outside, view.results_dir()).expect("replace with symlink");
-            Err::<(), _>("cancelled")
-        },
-    );
+        &runner,
+    )
+    .await;
     assert!(matches!(result, Err(RunFilesError::Task { .. })));
     assert_eq!(accounting.totals(), (0, 0));
     assert_eq!(fs::read(&secret).expect("secret"), b"outside-secret");

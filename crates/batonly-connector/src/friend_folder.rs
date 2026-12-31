@@ -23,15 +23,14 @@
 //!    attachments' accounting. Safe to call after a failure, cancellation or
 //!    successful collection.
 //!
-//! **Integration with X5 task run.** [`run_with_task_files`] is the slice's
-//! seam: it stages the incoming files, builds a [`TaskRunView`] (the friend
-//! folder, the attachments folder and metadata, and the results folder) for
-//! X5's task core, calls it, collects result files on success, and always
-//! cleans up on success, failure or cancellation. X0 and X5 are not merged on
-//! `feature/phase3-claude-code-mac` yet, so the view and error types here are
-//! the clearly documented slice-local stand-in for X5's task-run interface;
-//! no X0-owned file is edited. When X0/X5 merge, their task run calls the
-//! same `stage`/`collect`/`cleanup` sequence (or `run_with_task_files`).
+//! **Integration with X5 task run.** [`run_with_task_runner`] is the seam
+//! against X0's real [`batonly_sandbox::boxed::TaskRunner`] interface
+//! ([`TaskFile`], [`TaskResult`], [`BoxError`]): it stages the incoming
+//! [`TaskFile`]s into the friend folder, calls the task runner with the text
+//! and files, collects result files from `results/` and validates any files
+//! returned in the [`TaskResult`], and always cleans up on success, failure or
+//! cancellation. X5's task run can use that helper or call the same
+//! `stage_attachments`/`collect_results`/`cleanup` sequence directly.
 //!
 //! **X12a dependency.** X12a's new `batonly_core::file` contract is not
 //! merged yet either; [`x12a`] is a slice-local copy of its planned constants,
@@ -49,10 +48,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use batonly_sandbox::boxed::{BoxError, TaskResult, TaskRunner};
 
 mod x12a;
 
+pub use batonly_sandbox::boxed::TaskFile;
 pub use x12a::{
     FRIEND_FILE_MAX_BYTES, FRIEND_FILE_NAME_MAX_BYTES, FRIEND_FILES_MAX_PER_TASK,
     FRIEND_STORAGE_PER_FRIEND_BYTES, FRIEND_STORAGE_PER_FRIEND_FILES, FRIEND_STORAGE_TOTAL_BYTES,
@@ -81,11 +83,11 @@ pub enum FriendFolderError {
     /// Two attachments in one task had the same display name.
     #[error("duplicate file name {0:?}")]
     DuplicateName(String),
-    /// An operating-system read/write/remove failed.
-    #[error("{path}: {source}")]
+    /// An operating-system read/write/remove failed. The error carries no
+    /// host path: only the operating system's message, so a friend never
+    /// sees where the owner's folder is.
+    #[error("friend folder I/O failed: {source}")]
     Io {
-        /// The path acted on.
-        path: PathBuf,
         /// The underlying error.
         #[source]
         source: io::Error,
@@ -104,11 +106,33 @@ impl FriendFolderError {
     }
 }
 
-fn io_at(path: &Path, source: io::Error) -> FriendFolderError {
-    FriendFolderError::Io {
-        path: path.to_owned(),
-        source,
+fn io_at(_path: &Path, source: io::Error) -> FriendFolderError {
+    FriendFolderError::Io { source }
+}
+
+/// Whether `name` is one plain path component on this platform, so joining it
+/// to a verified folder can only make a direct child (no Windows drive prefix).
+fn is_plain_component(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
+    )
+}
+
+fn checked_child_path(parent: &Path, name: &str) -> Result<PathBuf, FriendFolderError> {
+    if !is_plain_component(name) {
+        return Err(FriendFolderError::UnsafePath(
+            "a file name is not one plain path component",
+        ));
     }
+    let path = parent.join(name);
+    if path.parent() != Some(parent) {
+        return Err(FriendFolderError::UnsafePath(
+            "a task file path leaves its task folder",
+        ));
+    }
+    Ok(path)
 }
 
 /// One friend's isolated folder and the limits its task files use.
@@ -212,7 +236,7 @@ impl FriendFolder {
     /// [`FriendFolderError::Io`] for unsafe/failing placement.
     pub fn stage_attachments(
         &self,
-        incoming: &[IncomingAttachment],
+        incoming: &[TaskFile],
         accounting: &mut dyn FriendStorageAccounting,
     ) -> Result<StagedTask, FriendFolderError> {
         self.stage_attachments_with(incoming, accounting, |path, bytes, name| {
@@ -228,7 +252,7 @@ impl FriendFolder {
 
     fn stage_attachments_with(
         &self,
-        incoming: &[IncomingAttachment],
+        incoming: &[TaskFile],
         accounting: &mut dyn FriendStorageAccounting,
         mut write_file: impl FnMut(&Path, &[u8], &str) -> Result<(), FriendFolderError>,
     ) -> Result<StagedTask, FriendFolderError> {
@@ -236,24 +260,19 @@ impl FriendFolder {
         let mut names = BTreeSet::new();
         for input in incoming {
             let size = u64::try_from(input.bytes.len()).unwrap_or(u64::MAX);
-            let meta = x12a::check_friend_file_meta(&input.name, size, &self.limits)?;
-            if !names.insert(input.name.clone()) {
-                return Err(FriendFolderError::DuplicateName(input.name.clone()));
+            let meta = x12a::check_friend_file_meta(&input.path, size, &self.limits)?;
+            if !is_plain_component(&input.path) {
+                return Err(FriendFolderError::UnsafePath(
+                    "a file name is not one plain path component",
+                ));
+            }
+            if !names.insert(input.path.clone()) {
+                return Err(FriendFolderError::DuplicateName(input.path.clone()));
             }
             metas.push(meta);
         }
         x12a::check_friend_task_files(&metas, &self.limits)?;
-
-        let mut reserved = Vec::with_capacity(metas.len());
-        for meta in &metas {
-            if let Err(refusal) = accounting.reserve(&self.friend, meta.size) {
-                for size in reserved.iter().rev() {
-                    accounting.release(&self.friend, *size);
-                }
-                return Err(refusal.into());
-            }
-            reserved.push(meta.size);
-        }
+        let reserved = self.reserve_all(&metas, accounting)?;
 
         let attachments_dir = self.attachments_dir();
         let results_dir = self.results_dir();
@@ -263,7 +282,7 @@ impl FriendFolder {
             create_private_dir(&self.root, &attachments_dir)?;
             create_private_dir(&self.root, &results_dir)?;
             for (input, meta) in incoming.iter().zip(&metas) {
-                let dest = attachments_dir.join(&meta.name);
+                let dest = checked_child_path(&attachments_dir, &meta.name)?;
                 write_file(&dest, &input.bytes, &meta.name)?;
                 verify_private_file(&dest)?;
             }
@@ -272,9 +291,7 @@ impl FriendFolder {
         if let Err(error) = placed {
             let _ = remove_task_path(&attachments_dir);
             let _ = remove_task_path(&results_dir);
-            for size in reserved.iter().rev() {
-                accounting.release(&self.friend, *size);
-            }
+            release_reserved(&self.friend, &reserved, accounting);
             return Err(error);
         }
 
@@ -294,26 +311,50 @@ impl FriendFolder {
             released: false,
         })
     }
-}
 
-/// A friend attachment to place in the friend folder. Its bytes are opaque; any
-/// type is allowed and nothing in them is parsed or executed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IncomingAttachment {
-    /// The display name, checked by [`check_friend_file_name`].
-    pub name: String,
-    /// The file's bytes.
-    pub bytes: Vec<u8>,
-}
-
-impl IncomingAttachment {
-    /// Build an attachment from its display name and bytes.
-    #[must_use]
-    pub fn new(name: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
-        Self {
-            name: name.into(),
-            bytes: bytes.into(),
+    fn reserve_all(
+        &self,
+        metas: &[x12a::FriendFile],
+        accounting: &mut dyn FriendStorageAccounting,
+    ) -> Result<Vec<u64>, FriendFolderError> {
+        let mut reserved = Vec::with_capacity(metas.len());
+        for meta in metas {
+            if let Err(refusal) = accounting.reserve(&self.friend, meta.size) {
+                release_reserved(&self.friend, &reserved, accounting);
+                return Err(refusal.into());
+            }
+            reserved.push(meta.size);
         }
+        Ok(reserved)
+    }
+
+    fn checked_task_files(
+        &self,
+        files: &[TaskFile],
+    ) -> Result<Vec<x12a::FriendFile>, FriendFolderError> {
+        let mut metas = Vec::with_capacity(files.len());
+        let mut names = BTreeSet::new();
+        for file in files {
+            let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
+            let meta = x12a::check_friend_file_meta(&file.path, size, &self.limits)?;
+            if !is_plain_component(&file.path) {
+                return Err(FriendFolderError::UnsafePath(
+                    "a file name is not one plain path component",
+                ));
+            }
+            if !names.insert(file.path.clone()) {
+                return Err(FriendFolderError::DuplicateName(file.path.clone()));
+            }
+            metas.push(meta);
+        }
+        x12a::check_friend_task_files(&metas, &self.limits)?;
+        Ok(metas)
+    }
+}
+
+fn release_reserved(friend: &str, reserved: &[u64], accounting: &mut dyn FriendStorageAccounting) {
+    for size in reserved.iter().rev() {
+        accounting.release(friend, *size);
     }
 }
 
@@ -326,19 +367,6 @@ pub struct PlacedFile {
     pub media_type: &'static str,
     /// Plaintext size, bytes.
     pub size: u64,
-}
-
-/// A result file collected back out of the friend folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CollectedFile {
-    /// The validated display name.
-    pub name: String,
-    /// Advisory media type from the name; never an execution choice.
-    pub media_type: &'static str,
-    /// Byte size.
-    pub size: u64,
-    /// The file's bytes, read from a regular file inside `results/`.
-    pub bytes: Vec<u8>,
 }
 
 /// A task's attachments staged in its friend folder, with the accounting
@@ -393,7 +421,7 @@ impl StagedTask {
     pub fn collect_results(
         &mut self,
         accounting: &mut dyn FriendStorageAccounting,
-    ) -> Result<Vec<CollectedFile>, FriendFolderError> {
+    ) -> Result<Vec<TaskFile>, FriendFolderError> {
         self.folder
             .collect_results_from(&self.results_dir, accounting)
     }
@@ -435,7 +463,7 @@ impl FriendFolder {
         &self,
         results_dir: &Path,
         accounting: &mut dyn FriendStorageAccounting,
-    ) -> Result<Vec<CollectedFile>, FriendFolderError> {
+    ) -> Result<Vec<TaskFile>, FriendFolderError> {
         match fs::symlink_metadata(results_dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(io_at(results_dir, error)),
@@ -461,7 +489,7 @@ impl FriendFolder {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 return Err(FriendFolderError::Refused(FriendFileRefusal::Name));
             };
-            entries.push((name, entry.path()));
+            entries.push((name.clone(), checked_child_path(results_dir, &name)?));
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -498,28 +526,10 @@ impl FriendFolder {
                 return Err(FriendFolderError::Refused(FriendFileRefusal::TotalTooLarge));
             }
             actual_metas.push(actual.clone());
-            ordered.push((
-                path.clone(),
-                CollectedFile {
-                    name: actual.name,
-                    media_type: actual.media_type,
-                    size: actual.size,
-                    bytes,
-                },
-            ));
+            ordered.push((path.clone(), TaskFile::new(actual.name, bytes)));
         }
         x12a::check_friend_task_files(&actual_metas, &self.limits)?;
-
-        let mut reserved = Vec::with_capacity(actual_metas.len());
-        for meta in &actual_metas {
-            if let Err(refusal) = accounting.reserve(&self.friend, meta.size) {
-                for size in reserved.iter().rev() {
-                    accounting.release(&self.friend, *size);
-                }
-                return Err(refusal.into());
-            }
-            reserved.push(meta.size);
-        }
+        let reserved = self.reserve_all(&actual_metas, accounting)?;
 
         let mut remove_error = None;
         for (path, _) in &ordered {
@@ -529,73 +539,40 @@ impl FriendFolder {
                 remove_error = Some(error);
             }
         }
-        for size in reserved.iter().rev() {
-            accounting.release(&self.friend, *size);
-        }
+        release_reserved(&self.friend, &reserved, accounting);
         if let Some(error) = remove_error {
             return Err(error);
         }
         Ok(ordered.into_iter().map(|(_, file)| file).collect())
     }
-}
 
-/// What X5's task run sees while it runs with staged files: the friend folder
-/// workspace, the placed attachments and the folder for result files. This is
-/// the slice-local stand-in for X5's task-run view until X0/X5 merge.
-#[derive(Debug)]
-pub struct TaskRunView<'a> {
-    workspace: &'a Path,
-    attachments_dir: &'a Path,
-    results_dir: &'a Path,
-    attachments: &'a [PlacedFile],
-}
-
-impl TaskRunView<'_> {
-    /// The isolated friend folder (the workspace for the agent run).
-    #[must_use]
-    pub fn workspace(&self) -> &Path {
-        self.workspace
-    }
-
-    /// The folder holding the task's placed attachments.
-    #[must_use]
-    pub fn attachments_dir(&self) -> &Path {
-        self.attachments_dir
-    }
-
-    /// The folder the task's result files are collected from.
-    #[must_use]
-    pub fn results_dir(&self) -> &Path {
-        self.results_dir
-    }
-
-    /// The placed attachments' metadata, in input order.
-    #[must_use]
-    pub fn attachments(&self) -> &[PlacedFile] {
-        self.attachments
+    /// Validate result files returned by a [`TaskRunner`] with the X12a rules
+    /// and storage accounting, rejecting duplicates.
+    fn validate_result_files(
+        &self,
+        files: Vec<TaskFile>,
+        accounting: &mut dyn FriendStorageAccounting,
+    ) -> Result<Vec<TaskFile>, FriendFolderError> {
+        let metas = self.checked_task_files(&files)?;
+        let reserved = self.reserve_all(&metas, accounting)?;
+        release_reserved(&self.friend, &reserved, accounting);
+        let mut files = files;
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
     }
 }
 
-/// A finished task run and its collected result files.
-#[derive(Debug)]
-pub struct CompletedTaskFiles<R> {
-    /// What X5's task run returned (answer/record).
-    pub task: R,
-    /// Result files collected out of the friend folder, sorted by name.
-    pub results: Vec<CollectedFile>,
-}
-
-/// Why [`run_with_task_files`] did not complete, or completed with a cleanup
+/// Why [`run_with_task_runner`] did not complete, or completed with a cleanup
 /// failure. Cleanup is attempted on every failed path.
 #[derive(Debug)]
-pub enum RunFilesError<E> {
+pub enum RunFilesError {
     /// Staging the incoming attachments failed; nothing was left behind.
     Files(FriendFolderError),
     /// The task run failed or was cancelled; `cleanup` is set when cleanup
     /// also failed.
     Task {
-        /// The task core's error (for cancellation, its cancelled error).
-        task: E,
+        /// The task runner's error (for cancellation, its cancelled error).
+        task: BoxError,
         /// A cleanup failure, if any.
         cleanup: Option<FriendFolderError>,
     },
@@ -611,7 +588,7 @@ pub enum RunFilesError<E> {
     Cleanup(FriendFolderError),
 }
 
-impl<E: fmt::Display> fmt::Display for RunFilesError<E> {
+impl fmt::Display for RunFilesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Files(error) => write!(f, "staging friend files: {error}"),
@@ -631,47 +608,50 @@ impl<E: fmt::Display> fmt::Display for RunFilesError<E> {
     }
 }
 
-impl<E: fmt::Debug + fmt::Display> std::error::Error for RunFilesError<E> {}
+impl std::error::Error for RunFilesError {}
 
-/// Integration seam for X5's task run: stage `incoming` in `folder`, call
-/// `run` with the [`TaskRunView`], collect result files on success, and clean
-/// up the task folders and accounting on every path (success, failure or
-/// cancellation). `run` returning `Err` is how X5 signals a failed or
-/// cancelled task; its error is returned unchanged with any cleanup failure.
+/// Integration seam for X5's task run: stage `files` in `folder`, call X0's
+/// [`TaskRunner::run`] with `text` and `files`, collect result files from the
+/// friend folder's `results/` folder plus any files the runner returns in its
+/// [`TaskResult`] (all checked by the X12a rules), and clean up the task
+/// folders and accounting on every path (success, failure or cancellation).
+/// A runner `Err(BoxError)` is returned unchanged with any cleanup failure.
 ///
 /// # Errors
 ///
 /// [`RunFilesError`] for a staging, collection or cleanup refusal, or the
-/// task core's own error.
-pub fn run_with_task_files<R, E>(
+/// task runner's [`BoxError`].
+pub async fn run_with_task_runner(
     folder: &FriendFolder,
-    incoming: &[IncomingAttachment],
+    text: &str,
+    files: &[TaskFile],
     accounting: &mut dyn FriendStorageAccounting,
-    run: impl FnOnce(&TaskRunView<'_>) -> Result<R, E>,
-) -> Result<CompletedTaskFiles<R>, RunFilesError<E>> {
+    runner: &dyn TaskRunner,
+) -> Result<TaskResult, RunFilesError> {
     let mut staged = folder
-        .stage_attachments(incoming, accounting)
+        .stage_attachments(files, accounting)
         .map_err(RunFilesError::Files)?;
-    let task = {
-        let view = TaskRunView {
-            workspace: folder.root(),
-            attachments_dir: staged.attachments_dir(),
-            results_dir: staged.results_dir(),
-            attachments: staged.files(),
-        };
-        match run(&view) {
-            Ok(task) => task,
-            Err(error) => {
-                let cleanup = staged.cleanup(accounting).err();
-                return Err(RunFilesError::Task {
-                    task: error,
-                    cleanup,
-                });
-            }
+    let result = match runner.run(text, files).await {
+        Ok(result) => result,
+        Err(error) => {
+            let cleanup = staged.cleanup(accounting).err();
+            return Err(RunFilesError::Task {
+                task: error,
+                cleanup,
+            });
         }
     };
-    let results = match staged.collect_results(accounting) {
-        Ok(results) => results,
+    let folder_files = match staged.collect_results(accounting) {
+        Ok(files) => files,
+        Err(collect) => {
+            let cleanup = staged.cleanup(accounting).err();
+            return Err(RunFilesError::Collect { collect, cleanup });
+        }
+    };
+    let mut all_files = folder_files;
+    all_files.extend(result.files);
+    let files = match folder.validate_result_files(all_files, accounting) {
+        Ok(files) => files,
         Err(collect) => {
             let cleanup = staged.cleanup(accounting).err();
             return Err(RunFilesError::Collect { collect, cleanup });
@@ -680,7 +660,11 @@ pub fn run_with_task_files<R, E>(
     if let Err(cleanup) = staged.cleanup(accounting) {
         return Err(RunFilesError::Cleanup(cleanup));
     }
-    Ok(CompletedTaskFiles { task, results })
+    Ok(TaskResult {
+        answer: result.answer,
+        files,
+        record: result.record,
+    })
 }
 
 /// Create a directory below the already-canonical `root` without following a
@@ -931,8 +915,8 @@ mod tests {
             FriendFolder::open(dir.path(), "friend-a", small_limits()).expect("friend folder");
         let mut accounting = MemoryFriendStorage::new(small_limits());
         let incoming = [
-            IncomingAttachment::new("first.bin", vec![1, 2, 3]),
-            IncomingAttachment::new("second.bin", vec![4, 5, 6]),
+            TaskFile::new("first.bin", vec![1, 2, 3]),
+            TaskFile::new("second.bin", vec![4, 5, 6]),
         ];
         let mut calls = 0u8;
         let result = folder.stage_attachments_with(&incoming, &mut accounting, |path, bytes, _| {
