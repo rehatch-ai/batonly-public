@@ -85,6 +85,10 @@ pub enum BoxSetupError {
     /// A completed record has no usable absolute program path.
     #[error("box program is missing")]
     ProgramMissing,
+    /// A box data folder or environment path is unsafe (relative, a link,
+    /// another owner's, group/other writable, or outside the box root).
+    #[error("box data folder is invalid")]
+    PathUnsafe,
 }
 
 impl BoxSetupError {
@@ -96,6 +100,7 @@ impl BoxSetupError {
             Self::Unreadable => "box_setup_unreadable",
             Self::AgentUnsupported => "box_agent_unsupported",
             Self::ProgramMissing => "box_program_missing",
+            Self::PathUnsafe => "box_data_dir_invalid",
         }
     }
 }
@@ -174,10 +179,28 @@ impl BoxPaths {
         self.root.join(BOX_PLACEHOLDER_DIR)
     }
 
+    /// Validates the box root and its known subfolders (canonical, no
+    /// symlinks, contained, owner and safe modes).
+    ///
+    /// # Errors
+    ///
+    /// [`BoxSetupError::PathUnsafe`] when any path is unsafe.
+    pub fn validate(&self) -> Result<PathBuf, BoxSetupError> {
+        validate_box_root(&self.root)
+    }
+
     /// Reads the setup record without requiring a program path (UI/readers);
     /// a missing or invalid record reads as not complete.
     #[must_use]
     pub fn read_setup_record(&self) -> SetupRecordInfo {
+        if self.validate().is_err() {
+            return SetupRecordInfo {
+                complete: false,
+                agent: None,
+                version: None,
+                program: None,
+            };
+        }
         match self.load_setup() {
             Ok(setup) => SetupRecordInfo {
                 complete: true,
@@ -243,7 +266,11 @@ impl BoxPaths {
     ///
     /// [`BoxSetupError`] with a stable code; fail closed.
     pub fn load_setup(&self) -> Result<BoxSetup, BoxSetupError> {
-        let path = self.setup_record();
+        let canonical_root = self.validate()?;
+        if !canonical_root.exists() {
+            return Err(BoxSetupError::Missing);
+        }
+        let path = canonical_root.join(BOX_SETUP_FILE);
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -269,10 +296,29 @@ impl BoxPaths {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(BoxSetupError::ProgramMissing)?;
+        let program_real =
+            std::fs::canonicalize(&program).map_err(|_| BoxSetupError::ProgramMissing)?;
         let program_meta =
-            std::fs::metadata(&program).map_err(|_| BoxSetupError::ProgramMissing)?;
+            std::fs::metadata(&program_real).map_err(|_| BoxSetupError::ProgramMissing)?;
         if !program_meta.is_file() {
             return Err(BoxSetupError::ProgramMissing);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if program_meta.permissions().mode() & 0o111 == 0 {
+                return Err(BoxSetupError::ProgramMissing);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = &program_meta;
+        if agent == AgentKind::Codex {
+            let under_codex = |p: &Path| p.components().any(|c| c.as_os_str() == ".codex");
+            if (under_codex(&program) || under_codex(&program_real))
+                && crate::runtime::acp::find::codex_program_dir(&program).is_none()
+            {
+                return Err(BoxSetupError::ProgramMissing);
+            }
         }
         let version = record
             .agent_version
@@ -286,6 +332,130 @@ impl BoxPaths {
             version,
         })
     }
+}
+
+#[cfg(unix)]
+fn check_owner_only(meta: &std::fs::Metadata) -> Result<(), BoxSetupError> {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let me = rustix::process::geteuid().as_raw();
+    if meta.uid() != me || meta.permissions().mode() & 0o022 != 0 {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_owner_only(_meta: &std::fs::Metadata) -> Result<(), BoxSetupError> {
+    Ok(())
+}
+
+fn canonical_existing_dir(path: &Path) -> Result<PathBuf, BoxSetupError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| BoxSetupError::PathUnsafe)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    check_owner_only(&meta)?;
+    let canonical = std::fs::canonicalize(path).map_err(|_| BoxSetupError::PathUnsafe)?;
+    if !canonical.is_dir() {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    Ok(canonical)
+}
+
+fn canonical_maybe_missing(path: &Path) -> Result<PathBuf, BoxSetupError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => canonical_existing_dir(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let absolute = std::path::absolute(path).map_err(|_| BoxSetupError::PathUnsafe)?;
+            // Refuse a link on the last existing component of the path.
+            let mut cur = absolute.as_path();
+            while let Some(parent) = cur.parent() {
+                if std::fs::symlink_metadata(parent).is_ok() {
+                    let real =
+                        std::fs::canonicalize(parent).map_err(|_| BoxSetupError::PathUnsafe)?;
+                    let rest = absolute
+                        .strip_prefix(parent)
+                        .map_err(|_| BoxSetupError::PathUnsafe)?;
+                    return Ok(real.join(rest));
+                }
+                cur = parent;
+            }
+            Ok(absolute)
+        }
+        Err(_) => Err(BoxSetupError::PathUnsafe),
+    }
+}
+
+/// Checks one existing entry under the box root: not a link, owned by this
+/// user, not group/other writable, and its canonical path is inside `root`.
+fn check_child(root: &Path, path: &Path, want_dir: bool) -> Result<(), BoxSetupError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(BoxSetupError::PathUnsafe),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    if want_dir && !meta.is_dir() {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    check_owner_only(&meta)?;
+    let canonical = std::fs::canonicalize(path).map_err(|_| BoxSetupError::PathUnsafe)?;
+    if !canonical.starts_with(root) || canonical == root {
+        return Err(BoxSetupError::PathUnsafe);
+    }
+    Ok(())
+}
+
+fn validate_box_root(root: &Path) -> Result<PathBuf, BoxSetupError> {
+    let canonical = canonical_maybe_missing(root)?;
+    match std::fs::symlink_metadata(&canonical) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(BoxSetupError::PathUnsafe);
+            }
+            check_owner_only(&meta)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(canonical),
+        Err(_) => return Err(BoxSetupError::PathUnsafe),
+    }
+    for dir in [
+        SHARING_ROOT_DIR,
+        SWITCHED_ON_DIR,
+        SKILLS_SWITCHES_DIR,
+        BOX_PROBES_DIR,
+        BOX_SESSIONS_DIR,
+        BOX_PLACEHOLDER_DIR,
+    ] {
+        check_child(&canonical, &canonical.join(dir), true)?;
+    }
+    for agent in ["claude-code", "codex"] {
+        check_child(
+            &canonical,
+            &canonical.join(SHARING_ROOT_DIR).join(agent),
+            true,
+        )?;
+        check_child(
+            &canonical,
+            &canonical.join(SHARING_ROOT_DIR).join(agent).join("owner"),
+            true,
+        )?;
+        check_child(
+            &canonical,
+            &canonical.join(SWITCHED_ON_DIR).join(agent),
+            true,
+        )?;
+        check_child(
+            &canonical,
+            &canonical
+                .join(SKILLS_SWITCHES_DIR)
+                .join(format!("{agent}.json")),
+            false,
+        )?;
+    }
+    Ok(canonical)
 }
 
 fn parse_agent(value: &str) -> Option<AgentKind> {
@@ -321,39 +491,46 @@ fn any_box_state(dir: &Path) -> bool {
 /// reads it in place, keeping the legacy provider folder only when it holds
 /// box state and the app folder has none (read-only fallback; nothing is
 /// moved, copied over, or cleared). Custom connector folders stay as given.
-#[must_use]
 pub fn box_data_dir_in(
     connector_data_dir: &Path,
     data_dir_env: Option<OsString>,
     home: Option<&Path>,
-) -> PathBuf {
+) -> Result<PathBuf, BoxSetupError> {
     let connector = absolute(connector_data_dir);
     if let Some(dir) = data_dir_env.filter(|v| !v.is_empty()) {
-        return absolute(Path::new(&dir));
+        let p = PathBuf::from(&dir);
+        if !p.is_absolute() {
+            return Err(BoxSetupError::PathUnsafe);
+        }
+        return canonical_existing_dir(&p);
     }
     let Some(home) = home.filter(|h| h.is_absolute()) else {
-        return connector;
+        return Ok(connector);
     };
     let app = home.join(".config").join("batonly");
     let provider = home.join(".config").join("batonly-provider");
     if connector == app {
-        return app;
+        return validate_box_root(&app);
     }
     if connector == provider {
-        if any_box_state(&app) {
-            return app;
+        let app_state = any_box_state(&app);
+        let provider_state = !app_state && any_box_state(&provider);
+        if app_state || !provider_state {
+            return validate_box_root(&app);
         }
-        if any_box_state(&provider) {
-            return provider;
-        }
-        return app;
+        return validate_box_root(&provider);
     }
-    connector
+    validate_box_root(&connector)
 }
 
 /// Resolves the canonical box data root for `connector_data_dir`.
-#[must_use]
-pub fn resolve_box_root(connector_data_dir: &Path) -> PathBuf {
+///
+/// # Errors
+///
+/// [`BoxSetupError::PathUnsafe`] for an invalid `$BATONLY_DATA_DIR` or an
+/// unsafe box root (relative, symlink, wrong owner, group/other writable or
+/// escaping path).
+pub fn resolve_box_root(connector_data_dir: &Path) -> Result<PathBuf, BoxSetupError> {
     box_data_dir(connector_data_dir)
 }
 
@@ -365,8 +542,12 @@ pub fn read_setup_record(box_root: &Path) -> SetupRecordInfo {
 }
 
 /// Resolves the box data folder from the current process environment.
-#[must_use]
-pub fn box_data_dir(connector_data_dir: &Path) -> PathBuf {
+///
+/// # Errors
+///
+/// [`BoxSetupError::PathUnsafe`] for an invalid `$BATONLY_DATA_DIR` or an
+/// unsafe box root.
+pub fn box_data_dir(connector_data_dir: &Path) -> Result<PathBuf, BoxSetupError> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
@@ -406,7 +587,7 @@ mod tests {
         )
         .unwrap();
 
-        let root = box_data_dir_in(&provider, None, Some(home));
+        let root = box_data_dir_in(&provider, None, Some(home)).unwrap();
         assert_eq!(root, app);
         let paths = BoxPaths::new(root);
         let setup = paths.load_setup().unwrap();
@@ -429,11 +610,14 @@ mod tests {
         let app = home.join(".config/batonly");
         let provider = home.join(".config/batonly-provider");
         fs::create_dir_all(provider.join("sharing")).unwrap();
-        assert_eq!(box_data_dir_in(&provider, None, Some(home)), provider);
+        assert_eq!(
+            box_data_dir_in(&provider, None, Some(home)).unwrap(),
+            provider
+        );
         fs::create_dir_all(&app).unwrap();
         // Existing app state wins once present; provider stays untouched.
         fs::create_dir_all(app.join("switched-on")).unwrap();
-        assert_eq!(box_data_dir_in(&provider, None, Some(home)), app);
+        assert_eq!(box_data_dir_in(&provider, None, Some(home)).unwrap(), app);
         assert!(provider.join("sharing").exists());
     }
 
@@ -443,13 +627,14 @@ mod tests {
         let home = d.path();
         let custom = home.join("custom");
         assert_eq!(
-            box_data_dir_in(&custom, None, Some(home)),
+            box_data_dir_in(&custom, None, Some(home)).unwrap(),
             absolute(&custom)
         );
         let env = home.join("shared");
+        fs::create_dir_all(&env).unwrap();
         assert_eq!(
-            box_data_dir_in(&custom, Some(env.clone().into_os_string()), Some(home)),
-            absolute(&env)
+            box_data_dir_in(&custom, Some(env.clone().into_os_string()), Some(home)).unwrap(),
+            fs::canonicalize(&env).unwrap()
         );
     }
 
@@ -506,6 +691,71 @@ mod tests {
             fs::write(&target, setup_json("/bin/sh")).unwrap();
             symlink(&target, paths.setup_record()).unwrap();
             assert_eq!(paths.load_setup().unwrap_err(), BoxSetupError::Unreadable);
+        }
+    }
+    #[test]
+    fn invalid_env_and_symlinked_paths_fail_closed() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let custom = home.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+
+        // Relative BATONLY_DATA_DIR is refused.
+        assert_eq!(
+            box_data_dir_in(
+                &custom,
+                Some(std::ffi::OsString::from("relative/box")),
+                Some(home),
+            )
+            .unwrap_err(),
+            BoxSetupError::PathUnsafe
+        );
+        // Missing env folder is refused.
+        assert_eq!(
+            box_data_dir_in(
+                &custom,
+                Some(home.join("missing").into_os_string()),
+                Some(home),
+            )
+            .unwrap_err(),
+            BoxSetupError::PathUnsafe
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = home.join("real-env");
+            fs::create_dir_all(&real).unwrap();
+            let link = home.join("linked-env");
+            symlink(&real, &link).unwrap();
+            assert_eq!(
+                box_data_dir_in(&custom, Some(link.into_os_string()), Some(home),).unwrap_err(),
+                BoxSetupError::PathUnsafe
+            );
+
+            // Symlinked box root is refused.
+            let real_root = home.join("real-root");
+            fs::create_dir_all(&real_root).unwrap();
+            let linked_root = home.join("linked-root");
+            symlink(&real_root, &linked_root).unwrap();
+            assert_eq!(
+                BoxPaths::new(&linked_root).validate().unwrap_err(),
+                BoxSetupError::PathUnsafe
+            );
+
+            // Symlinked subfolders (sharing, skills, probes) are refused.
+            for sub in ["sharing", "switched-on", "box-probes"] {
+                let root = home.join(format!("root-{sub}"));
+                fs::create_dir_all(&root).unwrap();
+                let target = home.join(format!("target-{sub}"));
+                fs::create_dir_all(&target).unwrap();
+                symlink(&target, root.join(sub)).unwrap();
+                assert_eq!(
+                    BoxPaths::new(&root).validate().unwrap_err(),
+                    BoxSetupError::PathUnsafe,
+                    "{sub}"
+                );
+            }
         }
     }
 }

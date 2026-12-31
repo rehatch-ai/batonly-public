@@ -3023,7 +3023,8 @@ pub async fn build_runtime_for_mode3(
             let connector_data_dir = connector_dir
                 .parent()
                 .map_or_else(|| connector_dir.to_path_buf(), Path::to_path_buf);
-            let box_root = crate::box_paths::resolve_box_root(&connector_data_dir);
+            let box_root = crate::box_paths::resolve_box_root(&connector_data_dir)
+                .map_err(|e| ConfigError(format!("[runtime] kind = \"boxed\": {}", e.code())))?;
             let setup = crate::box_paths::BoxPaths::new(&box_root)
                 .load_setup()
                 .map_err(|e| ConfigError(format!("[runtime] kind = \"boxed\": {}", e.code())))?;
