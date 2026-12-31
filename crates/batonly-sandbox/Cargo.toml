@@ -26,6 +26,7 @@ tracing.workspace = true
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
+batonly-network-gate = { path = "../batonly-network-gate" }
 if-addrs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "io-util", "time"] }
 
