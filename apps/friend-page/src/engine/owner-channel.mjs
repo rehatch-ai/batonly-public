@@ -8,13 +8,15 @@
 // `unreadable` ({code}: nothing that came can be listed, and the check that dropped it, #861); `file_sealed`,
 // `file_refused` and `file` (C38).
 //
-// The friend's file (C38, #1439; N22): `seal_file {id, file}` checks and seals a chosen file at once (core.js
-// `sealFile`: size, name, kind, UTF-8, before anything is sealed), so a refusal is said before the card is passed;
-// the sealed bytes wait here, in memory only, under the core's handle. `pass_card {..., file: handle}` uploads them
-// (`blob.put` readable by the owner's computer, then the store's `PUT`) and only then seals the pass with the file's
-// part. Nothing of the file is stored: a reload forgets a file not yet passed. A piece that comes back as a file is
-// opened on `open_file {id, version}`: `blob.get`, the download, then the core's `openFile` (every chunk, the size and
-// the SHA-256 checked first); the page gets its text only, never its bytes.
+// The friend's file (C38, #1439; N22; X12b): `seal_file {id, file}` checks and seals a chosen file at once (the core's
+// rules, X12a; while X12a is a stub the page's cap is in `card/file-rules.mjs`), with `file_progress` while the file is
+// read, so a refusal is said before the card is passed; the sealed bytes wait here, in memory only, under the core's
+// handle. `pass_card {..., file: handle}` uploads them (`blob.put` readable by the owner's computer, then the store's
+// `PUT`, with `file_progress` for bytes sent and `cancel_upload {id}` to stop it) and only then seals the pass with the
+// file's part. Nothing of the file is stored: a reload forgets a file not yet passed. A cancelled or failed upload keeps
+// the sealed file, so passing again retries the upload without reading or sealing it again. A piece that comes back as
+// a file is opened on `open_file {id, version}`: `blob.get`, the download, then the core's `openFile` (every chunk, the
+// size and the SHA-256 checked first); the page gets its text only, never its bytes.
 //
 // What it keeps, in the page's one store (Forget wipes it with the rest), in one record (`ENGINE_RECORD`), written
 // before anything it says is sent: the owner's pin, the grant, the last Agent Card, the join waiting for its answer
@@ -118,6 +120,7 @@ const envelopeId = (text) => {
  * @param {object} [o.locks]          Web Locks, for "Forget this browser"
  * @param {string} [o.fileStore]      the build's file store origin (deploy/targets.mjs): the only place files move
  * @param {typeof fetch} [o.fetch]    tests only: in place of the browser's fetch
+ * @param {typeof XMLHttpRequest} [o.xhr] tests only: in place of the browser's XMLHttpRequest for upload progress
  */
 export function openOwnerChannel(o) {
   const now = o.now ?? Date.now;
@@ -140,9 +143,11 @@ export function openOwnerChannel(o) {
   const sealed = new Map();
   /** Passes whose file is uploading, by the page's ID. */
   const sending = new Set();
+  /** X12b: active uploads by pass ID, each with its abort for `cancel_upload`. */
+  const uploading = new Map();
   /** Aborted by stop(): every transfer still running. */
   const halt = new AbortController();
-  const transfer = { fileStore: o.fileStore, fetch: o.fetch };
+  const transfer = { fileStore: o.fileStore, fetch: o.fetch, xhr: o.xhr };
 
   const owner = () => (st.pair ? { device_id: st.pair.device_id, enc_pk: st.pair.enc_key.enc_pk } : null);
   const ownerName = () => st.pair?.name ?? o.link?.name ?? null;
@@ -496,6 +501,11 @@ export function openOwnerChannel(o) {
       }
       return;
     }
+    if (msg.type === 'cancel_upload') {
+      // X12b: stop this pass's upload; its rejection answers as `file.cancelled` and the sealed file stays chosen.
+      if (typeof msg.id === 'string') uploading.get(msg.id)?.();
+      return;
+    }
     if (st.pair && st.grant?.status === 'revoked') {
       // Nothing is sent under a revoked grant, not even a list request. At a page start (hello) a revoke still held
       // (kept from before C39, or an unpairing's whose `pair.remove` never came) ends it as a removal.
@@ -547,7 +557,7 @@ export function openOwnerChannel(o) {
         // The upload runs outside the one-at-a-time chain, so what the relay brings meanwhile is not held up; the pass
         // itself is sealed and kept in the chain once the file is at the store.
         sending.add(msg.id);
-        sendFile(msg.file).then(
+        sendFile(msg.file, msg.id).then(
           (file) => run(async () => {
             sending.delete(msg.id);
             // A pass that did not go leaves no file at the relay (it would count against this browser's files).
@@ -628,46 +638,119 @@ export function openOwnerChannel(o) {
     conn.blobDelete?.(blobId).catch(() => {});
   }
 
-  /** Check and seal a chosen file: `file_sealed {replyTo, file: handle}` or `file_refused {replyTo, code}`. */
+  /** A file being read into the core, reported in chunks (never the content): the wrapper keeps the same File shape. */
+  function readWithProgress(file, onProgress) {
+    const isBlob = typeof file?.arrayBuffer === 'function' && typeof file?.size === 'number';
+    if (!isBlob) return file;
+    const size = Math.max(0, Number(file.size) || 0);
+    const chunk = 256 * 1024;
+    if (typeof file.slice !== 'function') {
+      return {
+        name: file.name,
+        size,
+        async arrayBuffer() {
+          onProgress(0, size);
+          const buf = await file.arrayBuffer();
+          onProgress(size, size);
+          return buf;
+        },
+      };
+    }
+    return {
+      name: file.name,
+      size,
+      async arrayBuffer() {
+        const out = new Uint8Array(size);
+        let at = 0;
+        if (size === 0) onProgress(0, 0);
+        while (at < size) {
+          const end = Math.min(size, at + chunk);
+          const part = new Uint8Array(await file.slice(at, end).arrayBuffer());
+          const take = Math.min(part.byteLength, end - at);
+          out.set(part.subarray(0, take), at);
+          at += take;
+          onProgress(at, size);
+          if (take === 0) break;
+        }
+        return out.buffer;
+      },
+    };
+  }
+
+  const fileSizeOf = (file) => (typeof file?.size === 'number' ? file.size : ArrayBuffer.isView(file?.bytes) ? file.bytes.byteLength : file?.bytes instanceof ArrayBuffer ? file.bytes.byteLength : 0);
+
+  /** Check and seal a chosen file: `file_sealed {replyTo, file: handle}` or `file_refused {replyTo, code}`.
+   *  X12b: `file_progress {replyTo, phase: 'sealing', loaded, total}` while its bytes are read. */
   async function sealFile(msg) {
+    const replyTo = msg.id ?? null;
+    const total = Math.max(0, Number(fileSizeOf(msg.file)) || 0);
+    let last = -1;
+    const progress = (loaded, whole = total) => {
+      const l = Math.max(0, Math.min(Number(loaded) || 0, Number(whole) || 0));
+      if (l === last) return;
+      last = l;
+      emit({ type: 'file_progress', replyTo, phase: 'sealing', loaded: l, total: Number(whole) || 0 });
+    };
+    progress(0);
     let out;
     try {
-      out = await o.core.sealFile(msg.file);
+      out = await o.core.sealFile(readWithProgress(msg.file, progress));
     } catch (e) {
-      emit({ type: 'file_refused', replyTo: msg.id ?? null, code: codeOf(e, 'file.failed') });
+      emit({ type: 'file_refused', replyTo, code: codeOf(e, 'file.failed') });
       return;
     }
+    progress(total || out?.size || 0, total || out?.size || 0);
     sealed.set(out.handle, { ciphertext: out.ciphertext });
-    emit({ type: 'file_sealed', replyTo: msg.id ?? null, file: out.handle });
+    emit({ type: 'file_sealed', replyTo, file: out.handle });
   }
 
   /** Upload a sealed file for the owner's computer: the placeholder its part goes in as. Within FILE_SEND_MS, or
-   *  `relay.transfer` (no connection: the relay request waits for one, so it never waits on nothing). */
-  async function sendFile(handle) {
+   *  `relay.transfer` (no connection: the relay request waits for one, so it never waits on nothing).
+   *  X12b: progress for bytes sent, and `cancel_upload` stops it with `file.cancelled`, keeping the sealed file. */
+  async function sendFile(handle, passId = null) {
     const { ciphertext } = sealed.get(handle);
+    const total = ciphertext.byteLength;
     const ctl = limited(FILE_SEND_MS);
+    const cancel = () => ctl.abort(Object.assign(new Error('the upload was cancelled'), { code: 'file.cancelled' }));
+    if (passId) uploading.set(passId, cancel);
     let slot = null;
     try {
-      slot = await conn.blobPut({ size: ciphertext.byteLength, readers: [st.pair.device_id], expiresAt: now() + FILE_TTL_MS }, { signal: ctl.signal });
+      slot = await conn.blobPut({ size: total, readers: [st.pair.device_id], expiresAt: now() + FILE_TTL_MS }, { signal: ctl.signal });
       if (!Number.isSafeInteger(slot?.expires_at) || typeof slot?.blob_id !== 'string') throw Object.assign(new Error('blob.put answer'), { code: 'relay.bad_request' });
-      await upload(slot, ciphertext, { ...transfer, signal: ctl.signal });
+      if (passId) emit({ type: 'file_progress', replyTo: passId, phase: 'uploading', loaded: 0, total });
+      let lastSent = -1;
+      const onProgress = passId
+        ? (loaded) => {
+            const n = Math.max(0, Math.min(total, Number(loaded) || 0));
+            if (n === lastSent) return;
+            lastSent = n;
+            emit({ type: 'file_progress', replyTo: passId, phase: 'uploading', loaded: n, total });
+          }
+        : undefined;
+      await upload(slot, ciphertext, { ...transfer, signal: ctl.signal, onProgress });
       return { handle, blobId: slot.blob_id, expiresAt: slot.expires_at };
     } catch (e) {
       if (typeof slot?.blob_id === 'string') dropBlob(slot.blob_id);
-      throw ctl.signal.aborted ? ctl.signal.reason : e;
+      const reason = ctl.signal.aborted ? ctl.signal.reason : null;
+      throw reason ?? e;
     } finally {
+      if (passId) uploading.delete(passId);
       ctl.done();
     }
   }
 
-  /** An abort signal that fires after `ms` with `relay.transfer`, or at stop(). */
+  /** An abort signal that fires after `ms` with `relay.transfer`, or at stop(); `abort(reason)` stops it early. */
   function limited(ms) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(Object.assign(new Error('the file took too long'), { code: 'relay.transfer' })), ms);
     const onHalt = () => ctl.abort(halt.signal.reason);
     if (halt.signal.aborted) onHalt();
     else halt.signal.addEventListener('abort', onHalt, { once: true });
-    return { signal: ctl.signal, done: () => { clearTimeout(timer); halt.signal.removeEventListener('abort', onHalt); } };
+    return {
+      signal: ctl.signal,
+      abort: (reason) => ctl.abort(reason),
+      done: () => { clearTimeout(timer); halt.signal.removeEventListener('abort', onHalt); },
+    };
   }
 
   /** The sealed length the reference names (envelope.md § Large payloads and blobs), or null: no size, or over the

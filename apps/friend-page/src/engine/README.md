@@ -81,9 +81,9 @@ work under way since the engine's start or the answer, whichever is later). A ca
 
 | Page | What happens |
 | --- | --- |
-| `seal_file {id, file}` | The core checks the chosen file (size before it is read, then name, kind by its ending, UTF-8: `file.too_large`, `file.name`, `file.kind`, `file.not_text`) and seals it: `file_sealed {replyTo, file}` (the core's handle) or `file_refused {replyTo, code}`. Nothing is sent or stored; the sealed bytes wait in memory |
+| `seal_file {id, file}` | The core checks the chosen file (X12a rules; while X12a is a stub the page's cap and any-type flag are in `../card/file-rules.mjs`) and seals it, reporting `file_progress {replyTo, phase: 'sealing', loaded, total}` while it reads the bytes (never its content): `file_sealed {replyTo, file}` (the core's handle) or `file_refused {replyTo, code}`. Nothing is sent or stored; the sealed bytes wait in memory |
 | `drop_file {file}` | The chosen file is let go (`file_forget`) |
-| `pass_card {..., file}` | Only on a card whose switch is on, never "Something else" (`card_file_not_allowed`). `blob.put` readable by the owner's computer only, 7 days at most, then one `PUT` to the build's file store (`../relay/files.mjs`), within 2 minutes; then the pass, with the file's part after the note (the core puts the part, with its key, in place of `{batonly_file, blob_id, expires_at}`). A file that could not go: `error {replyTo, code}` (`relay.quota_exceeded`, `relay.not_allowed`, `relay.rate_limited`, `relay.transfer`, ...), the card not passed, the file still chosen, and a file already uploaded deleted (`blob.delete`). `blob.put` is never sent again by itself |
+| `pass_card {..., file}` | Only on a card whose switch is on, never "Something else" (`card_file_not_allowed`). `blob.put` readable by the owner's computer only, 7 days at most, then one `PUT` to the build's file store (`../relay/files.mjs`), within 2 minutes, with `file_progress {replyTo, phase: 'uploading', loaded, total}` for bytes sent; `cancel_upload {id}` stops it (`error {replyTo, code: 'file.cancelled'}`), deletes any uploaded blob and keeps the sealed file so passing again retries the upload; then the pass, with the file's part after the note (the core puts the part, with its key, in place of `{batonly_file, blob_id, expires_at}`). A file that could not go: `error {replyTo, code}` (`relay.quota_exceeded`, `relay.not_allowed`, `relay.rate_limited`, `relay.transfer`, ...), the card not passed, the file still chosen, and a file already uploaded deleted (`blob.delete`). `blob.put` is never sent again by itself |
 | `open_file {id, version}` | A piece that is a file (a version's `file {name, mediaType, refused}`, never its handle): `blob.get`, whose size must be the sealed length the reference names (else `file.integrity`, nothing downloaded), the download of exactly that size, within 2 minutes, the core's `openFile` (every chunk, the size and the SHA-256). `file {replyTo, version, name, mediaType, text}` (`text` null: not a text file) or `file {replyTo, version, code}` (`relay.not_found`, `relay.transfer`, `file.decrypt`, `file.integrity`, `file.too_large`, ...) |
 
 A file moves only to and from the build's file store (`deploy/targets.mjs` `fileStore`, the origin the content
@@ -104,7 +104,8 @@ transfer still running.
   own file store only, of exactly the size given.
 - `tests/engine-e2e.mjs` (C38): a picture, a long file and one that is not text refused before anything is sealed;
   a file passed with a card reaches the agent; a piece that is a file opens as text; neither file's words reach the
-  relay's envelopes.
+  relay's envelopes. The channel's X12b tests (sealing and upload progress, cancel and retry) run on fake XHR/core in
+  `src/engine/test/owner-channel.test.mjs`; `engine-e2e.mjs` still runs the old 16 KiB text-only core until X12a merges.
 - The core's ops natively (`core-wasm/src/tests_invite.rs`), against the owner's side of the core itself.
 
 Windows: nothing here is specific to an operating system.

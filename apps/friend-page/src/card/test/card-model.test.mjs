@@ -39,7 +39,7 @@ test('"+ Add a note" adds a note slip; notes can be typed and removed', () => {
 test('"+ Add a file" only on a card whose switch is on, never on "Something else"', () => {
   const dr = C.createDrafts();
   assert.equal(C.view(trip, dr.get(trip)).addFile, null);
-  assert.deepEqual(C.view(doc, dr.get(doc)).addFile, { label: '+ Add a file', limits: 'A text document, up to about 5 pages.', chosen: null, said: null });
+  assert.deepEqual(C.view(doc, dr.get(doc)).addFile, { label: '+ Add a file', limits: 'Any file up to 8 MB.', chosen: null, progress: null, said: null });
   assert.equal(C.view({ ...elseCard, allowsFile: true }, dr.get(elseCard)).addFile, null);
 });
 
@@ -96,8 +96,7 @@ test('words: "your friend" wording when the owner has no name; no letter stands 
   assert.equal(words(null).pass, "Pass to your friend's agent");
   assert.equal(words('Sam').back, '‹ All cards');
   const all = JSON.stringify([words('Sam'), words(null)]);
-  // The article of Dee's C38 line "A text document, up to about 5 pages." is not a letter standing for a person.
-  assert.doesNotMatch(all.replaceAll('"A text document,', '"text document,'), /\b[AB]\b/);
+  assert.doesNotMatch(all, /\b[AB]\b/);
 });
 
 test('Dee\'s three texts (14 Dec) are in, and nothing is left open', () => {

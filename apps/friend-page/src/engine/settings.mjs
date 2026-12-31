@@ -12,8 +12,9 @@ export const LIST_TTL_S = 24 * 3600;
  *  7 days at most (relay.md § Browsers, `[browser] file_max_ttl_secs`) and answers with what it keeps. */
 export const FILE_TTL_MS = 7 * 24 * 3600 * 1000;
 
-/** How long passing a card may wait for its file to be at the store (`blob.put` and the upload of at most 16 KiB
- *  sealed) before the pass is refused as not sent (`relay.transfer`). */
+/** How long passing a card may wait for its file to be at the store (`blob.put` and the upload of the sealed file,
+ *  up to the X12a cap; the page's stub is in `card/file-rules.mjs`) before the pass is refused as not sent
+ *  (`relay.transfer`). */
 export const FILE_SEND_MS = 120_000;
 
 /** How long opening a piece's file may wait for `blob.get` and the download before it is `relay.transfer`. */
