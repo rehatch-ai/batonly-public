@@ -76,7 +76,7 @@ test('file rules keep the effective 16 KiB text limit when the core advertises 6
   c.stop();
 });
 
-test('a core that also says any-type is still capped to 16 KiB text on the page until the relay setting lands', async () => {
+test('a core that also says any-type is still capped to 16 KiB text on the page until the page wiring lands', async () => {
   const { o } = opts({
     loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true } : {}) }),
     openStore: async () => { throw new Error('stop after core'); },

@@ -1,8 +1,10 @@
 //! Files to and from a browser (#1411, C10): a page that `[browser]
 //! origins` lists uploads a friend's file and downloads a piece's file
 //! through the relay's file store, and no other page can. A page's upload
-//! is held to N22's limits (`[browser] file_max_bytes`, 16 KiB of text
-//! sealed, and `file_max_ttl_secs`, 7 days); the apps' are not changed.
+//! is held to the Phase 3 friend-file limits (`[browser] file_max_bytes`,
+//! 64 MiB before sealing, and `file_max_ttl_secs`, 7 days) and to the
+//! relay-wide storage cap (`blobs.max_total_bytes`, 10 GiB by default); the
+//! apps' per-blob limits are not changed.
 
 mod common;
 
@@ -22,8 +24,8 @@ type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<T
 
 const PAGE: &str = "https://pair.example";
 const DAY_MS: i64 = 86_400_000;
-/// N22's 16 KiB of text, sealed as a blob: header, the text, one tag.
-const SEALED_MAX: u64 = 24 + 16 * 1024 + 16;
+/// A 16 KiB file sealed as a blob: header, plaintext, one tag.
+const SEALED_16K: u64 = 24 + 16 * 1024 + 16;
 
 fn config() -> Config {
     let mut c = test_config();
@@ -154,9 +156,9 @@ async fn a_listed_page_uploads_a_file_and_downloads_a_piece() {
     assert_eq!(a["op"], "ok", "{a}");
 
     // The friend's file, at N22's size exactly.
-    let up = page_put(&mut friend, SEALED_MAX, &ko, relay.now() + DAY_MS).await;
+    let up = page_put(&mut friend, SEALED_16K, &ko, relay.now() + DAY_MS).await;
     assert_eq!(up["op"], "ok", "{up}");
-    let file = "f".repeat(usize::try_from(SEALED_MAX).unwrap());
+    let file = "f".repeat(usize::try_from(SEALED_16K).unwrap());
     let path = path_of(up["url"].as_str().unwrap()).to_owned();
     // The page's browser asks first, then uploads.
     let pre = raw(
@@ -316,10 +318,10 @@ async fn with_no_page_listed_every_page_is_refused_and_apps_are_not() {
     assert_eq!(header(&put, "access-control-allow-origin"), None);
 }
 
-// ---------- N22's limits on a page's upload ----------
+// ---------- the friend-file cap and relay storage cap on a page's upload ----------
 
 #[tokio::test]
-async fn a_page_upload_is_held_to_n22_and_an_app_upload_is_not() {
+async fn a_page_upload_is_held_to_the_friend_file_cap_and_an_app_upload_is_not() {
     let relay = Relay::with_config(config()).await;
     let (kf, ko) = (key("friend page 3"), key("owner computer 3"));
     let mut owner = relay.connect(&ko, Mode::Pull).await;
@@ -333,17 +335,19 @@ async fn a_page_upload_is_held_to_n22_and_an_app_upload_is_not() {
     .await;
     assert_eq!(a["op"], "ok", "{a}");
 
-    // One byte over 16 KiB of text, sealed: refused.
-    let over = page_put(&mut friend, SEALED_MAX + 1, &ko, relay.now() + DAY_MS).await;
+    // One byte over the Phase 3 friend-file cap, sealed: refused.
+    let sealed_max =
+        batonly_core::blob::ciphertext_len(batonly_core::file::FRIEND_FILE_MAX_BYTES).unwrap();
+    let over = page_put(&mut friend, sealed_max + 1, &ko, relay.now() + DAY_MS).await;
     assert_eq!(over["op"], "err", "{over}");
     assert_eq!(over["code"], "relay.too_large", "{over}");
     assert_eq!(
-        over["message"], "a file from a web page is above browser.file_max_bytes of text, sealed",
+        over["message"], "a file from a web page is above browser.file_max_bytes, sealed",
         "{over}"
     );
     // A month asked for: kept at most 7 days.
     let now = relay.now();
-    let up = page_put(&mut friend, SEALED_MAX, &ko, now + 30 * DAY_MS).await;
+    let up = page_put(&mut friend, sealed_max, &ko, now + 30 * DAY_MS).await;
     assert_eq!(up["op"], "ok", "{up}");
     assert_eq!(up["expires_at"], now + 7 * DAY_MS, "{up}");
 
@@ -351,10 +355,52 @@ async fn a_page_upload_is_held_to_n22_and_an_app_upload_is_not() {
     drop(friend);
     let mut app = relay.connect(&kf, Mode::Pull).await;
     let slot = app
-        .blob_put(SEALED_MAX * 4, &[id_of(&ko)], now + DAY_MS)
+        .blob_put(SEALED_16K * 4, &[id_of(&ko)], now + DAY_MS)
         .await
         .unwrap();
     assert!(slot.expires_at <= now + 7 * DAY_MS);
+}
+
+#[tokio::test]
+async fn a_page_upload_is_held_to_the_relay_total_storage_cap() {
+    let mut cfg = config();
+    cfg.browser.file_max_bytes = 900;
+    let sealed = batonly_core::blob::ciphertext_len(900).unwrap();
+    cfg.limits.blob_max_size = sealed;
+    cfg.limits.blob_bytes = 10_000;
+    cfg.blobs.max_total_bytes = Some(sealed + 1);
+    cfg.validate().unwrap();
+    let relay = Relay::with_config(cfg).await;
+    let (ka, kb, ko) = (
+        key("friend page total A"),
+        key("friend page total B"),
+        key("owner computer total"),
+    );
+    let mut owner = relay.connect(&ko, Mode::Pull).await;
+    owner.peers_allow(&id_of(&ka)).await.unwrap();
+    owner.peers_allow(&id_of(&kb)).await.unwrap();
+    let mut first = page(&relay, &ka).await;
+    let mut second = page(&relay, &kb).await;
+    for p in [&mut first, &mut second] {
+        let a = ask(
+            p,
+            "peers.allow",
+            serde_json::json!({ "device_id": id_of(&ko).to_string() }),
+        )
+        .await;
+        assert_eq!(a["op"], "ok", "{a}");
+    }
+    let now = relay.now();
+    let up = page_put(&mut first, sealed, &ko, now + DAY_MS).await;
+    assert_eq!(up["op"], "ok", "{up}");
+    // A second page, within its own device quota, is over the relay cap.
+    let over = page_put(&mut second, sealed, &ko, now + DAY_MS).await;
+    assert_eq!(over["op"], "err", "{over}");
+    assert_eq!(over["code"], "relay.quota_exceeded", "{over}");
+    assert_eq!(
+        over["message"], "this relay's blob store is full; try again later",
+        "{over}"
+    );
 }
 
 #[tokio::test]
@@ -399,13 +445,21 @@ async fn the_file_limits_come_from_browser_settings_and_the_shorter_lifetime_win
 }
 
 #[test]
-fn the_defaults_are_n22s() {
+fn the_defaults_align_with_the_phase_three_file_contract() {
     let c = Config::default();
-    assert_eq!(c.browser.file_max_bytes, 16 * 1024);
-    assert_eq!(c.browser.file_max_ttl_secs, 7 * 86_400);
-    assert_eq!(c.browser.file_max_sealed(), SEALED_MAX);
     assert_eq!(
-        Some(SEALED_MAX),
-        batonly_core::blob::ciphertext_len(16 * 1024)
+        c.browser.file_max_bytes,
+        batonly_core::file::FRIEND_FILE_MAX_BYTES
     );
+    assert_eq!(c.browser.file_max_bytes, 64 * 1024 * 1024);
+    assert_eq!(c.browser.file_max_ttl_secs, 7 * 86_400);
+    let sealed_max =
+        batonly_core::blob::ciphertext_len(batonly_core::file::FRIEND_FILE_MAX_BYTES).unwrap();
+    assert_eq!(c.browser.file_max_sealed(), sealed_max);
+    assert!(sealed_max <= c.limits.blob_max_size);
+    assert_eq!(
+        c.blobs.max_total_bytes,
+        Some(batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES)
+    );
+    assert_eq!(c.blobs.max_total_bytes, Some(10 * 1024 * 1024 * 1024));
 }
