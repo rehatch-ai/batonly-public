@@ -101,26 +101,19 @@ export const PAID_BY_KEY = "Their tasks run on your computer and are paid from y
 export const HERMES_NEEDS_KEY = "Their tasks run on your computer and need an AI key, which you add once.";
 export const OWN_ACCOUNT = "Their tasks run on your computer and use your own AI account.";
 
-/** The plan's own name, for the personal-subscription sentence; a provider not here keeps the line above. */
-const PLAN_NAME: Record<string, string> = {
-  openai_codex: "ChatGPT",
-  anthropic_claude: "Claude",
-};
-
-/** Where the agent runs on one personal AI subscription (Dee). */
-export const subscriptionLine = (plan: string): string => `Friends' tasks will use your personal ${plan} subscription.`;
+/** Where the agent runs on a personal AI subscription (Dee, 31 Dec 2026: one line for every sign-in). */
+export const SUBSCRIPTION_LINE = "A personal subscription is meant for your own use. Sharing on one is your choice.";
 
 /**
  * The last line under "Copy invite link". It follows the key: with an AI key saved, for both programs, the tasks are
  * paid from the OpenRouter credit; Hermes without one needs one; OpenClaw without one uses the owner's own AI account,
- * and where that is one personal subscription the plan's sentence takes the place of the second sentence. "Friends get
+ * and where that is a personal subscription the subscription line takes the place of the second sentence. "Friends get
  * only what is switched on." always stands first (Dee, 15 Dec).
  */
 export function lastLine(v: Pick<OfferView, "runtime" | "keySaved" | "subscriptions">): string {
   if (v.keySaved) return `${FRIENDS_GET} ${PAID_BY_KEY}`;
   if (v.runtime === "hermes") return `${FRIENDS_GET} ${HERMES_NEEDS_KEY}`;
-  const plans = v.subscriptions.map((p) => PLAN_NAME[p]);
-  if (plans.length === 1 && plans[0] !== undefined) return `${FRIENDS_GET} ${subscriptionLine(plans[0])}`;
+  if (v.subscriptions.length > 0) return `${FRIENDS_GET} ${SUBSCRIPTION_LINE}`;
   return `${FRIENDS_GET} ${OWN_ACCOUNT}`;
 }
 

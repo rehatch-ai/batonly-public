@@ -1,10 +1,10 @@
 // The invite link's fragment over the batonly.ai/pair redirect (C42, #1443; design note part one, N7: "C42 checks
 // this on every browser we promise"). Two servers on 127.0.0.1, each its own origin: the "site" answers every form
-// of each address of SITE_REDIRECTS (deploy/targets.mjs) as the zone rule does (deploy/redirect-rules.mjs: a 302
+// of each address of SITE_REDIRECTS (deploy/targets.mjs: /pair only) as the zone rule does (deploy/redirect-rules.mjs: a 302
 // with an empty body, Location the page's address with its origin swapped for the local one), and the "page" answers any
 // path with a small page. In Chromium, Firefox and WebKit, opening `<site>/pair#<payload>` must land on the page's
-// own address with the fragment kept, and neither server may ever see the fragment. The terms addresses land on
-// their pages with no fragment added.
+// own address with the fragment kept, and neither server may ever see the fragment. The main site serves /terms,
+// /beta-terms and /privacy itself, so they are not redirected here.
 //
 //   pnpm test:redirect
 //
@@ -69,6 +69,11 @@ function expect(ok, what) {
   if (!ok) failed++;
 }
 
+expect(
+  SITE_REDIRECTS.map((r) => r.name).join(",") === "pair",
+  "only /pair is redirected; /terms, /beta-terms and /privacy stay on the main site",
+);
+
 try {
   for (const b of browsers) {
     const engine = ENGINES[/** @type {keyof typeof ENGINES} */ (b)];
@@ -103,4 +108,4 @@ if (failed) {
   console.error(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log("ok: every batonly.ai address lands on the page's own, and an invite's fragment survives the redirect, in every browser tried");
+console.log("ok: the batonly.ai/pair redirect lands on the page's own, and an invite's fragment survives the redirect, in every browser tried");

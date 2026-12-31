@@ -9,6 +9,7 @@
 
 import { mountGlove as mountGloveDefault } from '../glove/glove-view.mjs';
 import { mountForget } from '../key/forget-view.mjs';
+import { wordmark } from '../brand/wordmark.mjs';
 import { TERMS_PATH } from './settings.mjs';
 
 /**
@@ -57,6 +58,7 @@ export function mountList(root, { onOpen, onForget, onTryAgain, mountGlove = mou
     const piecesLine = el('p', 'pieces-line');
     mine.append(mineHeading, mineRows, piecesLine);
     const question = el('p', 'list-question');
+    const taskLine = el('p', 'task-line');
     const rows = el('ul', 'card-rows');
     const line = el('p', 'bottom-line');
     const lineText = el('span', 'bottom-line-text');
@@ -64,15 +66,15 @@ export function mountList(root, { onOpen, onForget, onTryAgain, mountGlove = mou
     terms.setAttribute('href', TERMS_PATH);
     terms.setAttribute('target', '_blank');
     terms.setAttribute('rel', 'noopener noreferrer');
-    line.append(lineText, doc.createTextNode(' '), terms);
+    line.append(lineText, terms);
     // The owner lends nothing on this link (#861): Dee's sentences in the rows' place. Hidden while there are rows.
     const nothing = el('div', 'nothing-yet');
     nothing.hidden = true;
     const nothingLine = el('p', 'nothing-line');
     nothing.append(nothingLine);
-    section.append(pausedLine, offLine, badLinkLine, heading, mine, question, rows, nothing, line);
-    root.replaceChildren(section);
-    return { section, badLinkLine, pausedLine, offLine, dot, name, mine, mineHeading, mineRows, piecesLine, question, rows, nothing, nothingLine, line, lineText, terms, rowEls: new Map(), mineEls: new Map(), forget: null };
+    section.append(pausedLine, offLine, badLinkLine, heading, mine, question, taskLine, rows, nothing, line);
+    root.replaceChildren(wordmark(doc), section);
+    return { section, badLinkLine, pausedLine, offLine, dot, name, mine, mineHeading, mineRows, piecesLine, question, taskLine, rows, nothing, nothingLine, line, lineText, terms, rowEls: new Map(), mineEls: new Map(), forget: null };
   }
 
   function mountForgetLink(ownerName) {
@@ -174,6 +176,9 @@ export function mountList(root, { onOpen, onForget, onTryAgain, mountGlove = mou
     if (parts.offLine.textContent !== s.offLine) parts.offLine.textContent = s.offLine;
     drawMine(s, ownerName);
     if (parts.question.textContent !== s.question) parts.question.textContent = s.question;
+    const taskLine = s.taskLine ?? '';
+    if (parts.taskLine.textContent !== taskLine) parts.taskLine.textContent = taskLine;
+    parts.taskLine.hidden = taskLine === '';
     drawRows(s.rows);
     if (fromTry) (parts.rowEls.values().next().value?.b ?? parts.name).focus?.();
     const nothingLine = s.nothingLine ?? '';
@@ -202,7 +207,7 @@ export function mountList(root, { onOpen, onForget, onTryAgain, mountGlove = mou
     if (kind === key) return;
     parts?.forget?.destroy();
     parts = null;
-    const kids = [];
+    const kids = [wordmark(doc)];
     if (s.title) {
       const h = el('h1', 'page-title', s.title);
       h.setAttribute('data-code', s.code);

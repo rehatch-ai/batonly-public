@@ -30,6 +30,7 @@ import { createPieceDrafts, openedFile, pendingFiles } from '../card/piece-model
 import { mountPiece } from '../card/piece-view.mjs';
 import { words as cardWords } from '../card/strings.mjs';
 import { mountGlove } from '../glove/glove-view.mjs';
+import { wordmark } from '../brand/wordmark.mjs';
 import { mountPass } from '../glove/pass-view.mjs';
 import { createAnnouncer } from './announce.mjs';
 import { COPIED, COPIED_MS, COPY_DETAILS, staysWithYou } from './card-causes.mjs';
@@ -157,7 +158,7 @@ export function mountHands(container, {
   root.addEventListener('pointerup', () => { byPointer = true; }, true);
   root.addEventListener('click', (e) => { byPointer = (e?.detail ?? 0) > 0; }, true);
   root.addEventListener('keydown', () => { byPointer = false; }, true);
-  root.append(back, heading, took, extra, passArea, tableEl, line, slipEl, actions, lastPieceEl, said.element);
+  root.append(back, wordmark(doc), heading, took, extra, passArea, tableEl, line, slipEl, actions, lastPieceEl, said.element);
   container.replaceChildren(root);
 
   let stage = null;

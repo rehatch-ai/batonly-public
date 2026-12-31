@@ -370,14 +370,29 @@ pub fn release_param(text: &str) -> String {
 /// [`Check::with_code`] for a runtime-release check.
 #[must_use]
 pub fn release_code(check: Check, runtime: &str, version: &str, status: &str) -> Check {
-    check.with_code(
-        RUNTIME_RELEASE,
-        vec![
-            ("runtime", runtime.to_owned()),
-            ("version", release_param(version)),
-            ("status", status.to_owned()),
-        ],
-    )
+    release_code_with_reason(check, runtime, version, status, None)
+}
+
+/// [`release_code`], with an optional `reason` parameter for a refusal
+/// that is not about the version (`program_trust` for a Hermes the trust
+/// check refused).
+#[must_use]
+pub fn release_code_with_reason(
+    check: Check,
+    runtime: &str,
+    version: &str,
+    status: &str,
+    reason: Option<&str>,
+) -> Check {
+    let mut params = vec![
+        ("runtime", runtime.to_owned()),
+        ("version", release_param(version)),
+        ("status", status.to_owned()),
+    ];
+    if let Some(reason) = reason {
+        params.push(("reason", reason.to_owned()));
+    }
+    check.with_code(RUNTIME_RELEASE, params)
 }
 
 /// What the checks run against.
@@ -935,9 +950,17 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
                 copies: cfg.isolation_of(agent) == Isolation::PerRequester,
                 service_env: o.service_env,
             };
-            hermes(out, &h);
+            // A0b (#68): check the version before the model/setup checks, so
+            // an unsupported Hermes names the version found and the one that
+            // works instead of asking to set it up.
+            let mut release = Vec::new();
             // `hermes --version` and git run on a blocking thread.
-            hermes_release(out, &h).await;
+            let version_refused = hermes_release(&mut release, &h).await;
+            out.extend(release);
+            if version_refused {
+                return;
+            }
+            hermes(out, &h);
             model_login(out, &detect_model_login(&o.data_dir, cfg).await, cfg);
             // A copies agent has no shared home: its copies' homes are the
             // ones a requester's agent sees, under the same data directory.
@@ -2100,20 +2123,20 @@ fn verdict_with_paths(
 /// Whether the `hermes` the connector would run is the reviewed commit
 /// ([`crate::runtime::hermes::version`]): a failure, or a warning when B
 /// opted in to serving another commit.
-async fn hermes_release(out: &mut Vec<Check>, h: &HermesInput<'_>) {
+async fn hermes_release(out: &mut Vec<Check>, h: &HermesInput<'_>) -> bool {
     use crate::runtime::hermes::version::{self, Verdict};
     // The path the connector would run (on Windows with `.exe`, `.cmd` or
     // `.bat` added, as the gateway start does).
     #[cfg(any(unix, windows))]
     let Ok(bin) = crate::runtime::hermes::supervisor::hermes_program(h.hermes_bin) else {
         // The `Hermes` check says the executable is missing.
-        return;
+        return false;
     };
     #[cfg(not(any(unix, windows)))]
     let Some(bin) =
         crate::runtime::resolve_program(h.hermes_bin.unwrap_or_else(|| Path::new("hermes")))
     else {
-        return;
+        return false;
     };
     // The throwaway home for `hermes --version` goes in the connector's
     // directory when it exists, else the system's temporary one.
@@ -2153,6 +2176,10 @@ async fn hermes_release(out: &mut Vec<Check>, h: &HermesInput<'_>) {
             "install Hermes in a folder that only you can change, inside your own user folder, and point hermes_bin at it",
         ));
     }
+    let version_refused = matches!(
+        verdict,
+        Verdict::Unreviewed(_) | Verdict::Unknown(_) | Verdict::Unsupported(_)
+    );
     let unsupported = matches!(verdict, Verdict::Unsupported(_));
     out.push(hermes_release_check(verdict, &line, h.allow_unreviewed));
     // A Hermes newer than the reviewed commit (#1312) names no install
@@ -2168,6 +2195,7 @@ async fn hermes_release(out: &mut Vec<Check>, h: &HermesInput<'_>) {
     let _ = unsupported;
     #[cfg(not(any(unix, windows)))]
     let _ = dir;
+    version_refused
 }
 
 /// The "Hermes install .env" check for a Hermes that is not supported
@@ -2244,10 +2272,21 @@ fn hermes_release_check(
     use crate::runtime::hermes::version::{REVIEWED_COMMIT, Verdict};
     let key = crate::runtime::UNREVIEWED_VERSION_OPT_IN;
     let commit = &REVIEWED_COMMIT[..12];
-    let (check, status) = match verdict {
+    let refusal_prefix = |why: &str| {
+        why.split_once("): ")
+            .map_or_else(|| why.to_owned(), |(p, _)| format!("{p})"))
+    };
+    let words = |why: &str, version: Option<&str>| {
+        crate::version_words::with_prefix(
+            &refusal_prefix(why),
+            &crate::version_words::terminal_hermes(version),
+        )
+    };
+    let (check, status, reason) = match verdict {
         Verdict::Reviewed => (
             Check::pass("Hermes release", format!("reviewed: {line}")),
             RELEASE_REVIEWED,
+            None,
         ),
         Verdict::Unreviewed(why) if allow_unreviewed => (
             Check::warn(
@@ -2256,15 +2295,20 @@ fn hermes_release_check(
                 format!("install Hermes at commit {commit} and remove {key} from connector.toml"),
             ),
             RELEASE_UNREVIEWED_ALLOWED,
+            None,
         ),
-        Verdict::Unreviewed(why) | Verdict::Unknown(why) => (
-            Check::fail(
-                "Hermes release",
-                why,
-                format!("install Hermes at commit {commit} from a git checkout"),
-            ),
-            RELEASE_UNREVIEWED_REFUSED,
-        ),
+        Verdict::Unreviewed(why) | Verdict::Unknown(why) => {
+            let version = crate::version_words::shown_version(Some(line));
+            (
+                Check::fail(
+                    "Hermes release",
+                    words(&why, version.as_deref()),
+                    format!("install Hermes at commit {commit} from a git checkout"),
+                ),
+                RELEASE_UNREVIEWED_REFUSED,
+                None,
+            )
+        }
         Verdict::NotAllowed(why, _) => (
             Check::fail(
                 "Hermes release",
@@ -2272,20 +2316,22 @@ fn hermes_release_check(
                 "install Hermes in a folder that only you can change, inside your own user folder, and point hermes_bin at it",
             ),
             RELEASE_UNREVIEWED_REFUSED,
+            Some("program_trust"),
         ),
         Verdict::Unsupported(why) => (
             Check::fail(
                 "Hermes release",
-                why,
+                words(&why, None),
                 format!(
                     "this Hermes is newer than Batonly supports: install Hermes at commit {commit} from a git checkout beside it, and {}",
                     crate::runtime::hermes::version::hermes_bin_advice()
                 ),
             ),
             RELEASE_UNREVIEWED_REFUSED,
+            None,
         ),
     };
-    release_code(check, "hermes", line, status)
+    release_code_with_reason(check, "hermes", line, status, reason)
 }
 
 /// The relay the daemon would use ([`relay_url::chosen`]): `--relay`, else
@@ -2775,6 +2821,32 @@ mod tests {
             assert_eq!(c.status, Status::Skip);
             assert!(!c.detail.contains("allow_") && c.fix.is_empty(), "{c:?}");
         }
+        // A trust refusal is not a version refusal: its code carries the
+        // reason `program_trust` and its detail starts `hermes_program_*`.
+        let c = hermes_release_check(
+            Verdict::NotAllowed(
+                "hermes_program_other_account: x".into(),
+                crate::runtime::program_trust::Problem::OtherAccount,
+            ),
+            line,
+            false,
+        );
+        assert_eq!(c.status, Status::Fail);
+        assert_eq!(
+            release_params(&c),
+            vec![
+                ("runtime", "hermes".to_owned()),
+                ("version", "Hermes-Agent-v0.12.0-2026.11.1-2J".to_owned()),
+                ("status", "unreviewed_refused".to_owned()),
+                ("reason", "program_trust".to_owned()),
+            ]
+        );
+        assert!(
+            c.detail.starts_with("hermes_program_other_account"),
+            "{}",
+            c.detail
+        );
+        assert!(!c.detail.contains("Can't share Hermes"), "{}", c.detail);
         // Unknown even with the opt-in, and no version line: "unknown".
         let c = hermes_release_check(Verdict::Unknown("y".into()), "", true);
         assert_eq!(c.status, Status::Fail);
@@ -3039,7 +3111,7 @@ mod tests {
         );
         assert_eq!(
             out[0].fix,
-            "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription"
+            "use an API key for that model, or choose to share with your subscription"
         );
         // The code, structured (for `--json`).
         assert_eq!(

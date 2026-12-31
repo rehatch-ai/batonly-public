@@ -106,6 +106,11 @@ describe("Share your agent, opened by Turn sharing on", () => {
     const cont = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
     cont!.click();
     await settle();
+    expect(calls.mock.calls).toEqual([[false]]);
+    (document.body.querySelector('[data-testid="sub-warning-tick"]') as HTMLInputElement).click();
+    await settle();
+    cont!.click();
+    await settle();
     expect(calls.mock.calls).toEqual([[false], [true]]);
   });
 });

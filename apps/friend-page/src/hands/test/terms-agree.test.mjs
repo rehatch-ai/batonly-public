@@ -12,12 +12,12 @@ test('the terms\' date is dates.terms of terms/release.json, the one place it is
   assert.match(TERMS_DATE, /^\d{4}-\d{2}-\d{2}$/);
 });
 
-test('the privacy notice\'s date does not change the terms date kept for acceptance', () => {
+test('the Beta Terms and privacy notice dates do not change the terms date kept for acceptance', () => {
   const release = JSON.parse(readFileSync(new URL('../../../terms/release.json', import.meta.url), 'utf8'));
   assert.equal(TERMS_DATE, '2026-12-15');
   assert.equal(release.dates.terms, '2026-12-15');
-  assert.equal(release.dates['beta-terms'], '2026-12-15');
-  assert.equal(release.dates.privacy, '2026-12-30');
+  assert.equal(release.dates['beta-terms'], '2026-12-31');
+  assert.equal(release.dates.privacy, '2026-12-31');
 });
 
 test('first card: the line; after a pass: gone; after the terms changed: the changed line until the next pass', () => {

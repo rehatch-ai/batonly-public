@@ -1,27 +1,36 @@
-/* A card in the friend's hand (C34). Purple is for the gaps only; the rest of the card is black and white.
-   The purple is the plan's #5546e8 (phase plan, handover point 8); its contrast is checked in C41. */
+/* A card in the friend's hand (C34), in the look Dee drew (30 Dec): purple for the words that can change and the
+   one main button, white cards with rounded corners. The purple is #5546e8; its contrast is checked in C41. */
 :root { --gap-purple: #5546e8; }
-.card { color: #000; background: #fff; overflow-wrap: anywhere; } /* a long owner name in "Pass to ..." wraps (C33) */
+.card { color: #000; background: #fff; border-radius: 18px; overflow-wrap: anywhere; } /* a long owner name in "Pass to ..." wraps (C33) */
 .card .sentence { font-size: 1.5rem; line-height: 1.6; }
-.card .gap { color: var(--gap-purple); background: none; border: 0; border-bottom: 2px solid var(--gap-purple); font: inherit; padding: 0 .1em; cursor: pointer; }
+.card .gap { color: var(--purple, #5546e8); background: var(--purple-soft, #eeecff); border: 0; border-bottom: 2px solid var(--purple-line, #c9c3fb); border-radius: 8px; font: inherit; font-weight: 600; padding: .05em .4em; cursor: pointer; }
 .card .gap[aria-invalid="true"] { border-bottom-style: dotted; }
-/* The friend's own words in a gap of the real engine's cards (C67): purple like the gap it opens from. */
-.card .gap-input { font: inherit; color: var(--gap-purple); background: none; border: 0; border-bottom: 2px solid var(--gap-purple); padding: 0 .1em; max-width: 100%; box-sizing: border-box; }
+/* The friend's own words in a gap of the real engine's cards (C67): purple on the same soft tag as the gap it opens from. */
+.card .gap-input { font: inherit; color: var(--purple, #5546e8); background: var(--purple-soft, #eeecff); border: 0; border-bottom: 2px solid var(--purple-line, #c9c3fb); border-radius: 8px; font-weight: 600; padding: .05em .4em; max-width: 100%; box-sizing: border-box; }
 .card .gap-error { display: block; font-size: 1rem; color: #595959; } /* plain grey: not red, not purple */
 .card .options { display: block; }
 .card .option, .card .back, .card .add-note, .card .add-file, .card .pass { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
-/* The friend's file (C38): its name on the card, the line before choosing and why a file is not on it, plain grey. */
-.card .file-chosen { display: flex; align-items: center; gap: .5rem; border: 1px solid #000; padding: 0 0 0 .5rem; margin: .5rem 0; }
-.card .file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
-.card .remove-file { color: #000; background: #fff; border: 0; border-left: 1px solid #000; font: inherit; }
-.card .file-limits, .card .file-said { font-size: 1rem; color: #595959; margin: .25rem 0 .5rem; }
-.card .note-slip textarea, .card .own-words { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid #000; font: inherit; }
+.card .option { border: 1px solid var(--purple-line, #c9c3fb); border-radius: 999px; color: var(--purple, #5546e8); background: #fff; padding: 0 1rem; margin: 0 .25rem .25rem 0; }
+.card .add-note, .card .add-file { border: 0; background: none; color: var(--purple, #5546e8); font-weight: 600; padding: 0; }
+/* File sending is hidden on the page for now: it comes later. The picker and its lines stay out of the page and the tab order. */
+.card .add-file, .card .file-pick, .card .file-limits, .card .file-said, .card .file-chosen { display: none; }
 
-/* The back of a card (C37). The piece is the first and largest thing: bigger than the version line and the buttons,
+/* The friend's file (C38): its name on the card, the line before choosing and why a file is not on it, plain grey. */
+.card .file-chosen { display: flex; align-items: center; gap: .5rem; border: 1px solid var(--line, #e4e4ec); border-radius: 12px; padding: 0 0 0 .5rem; margin: .5rem 0; }
+.card .file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
+.card .remove-file { color: #000; background: #fff; border: 0; border-left: 1px solid var(--line, #e4e4ec); font: inherit; }
+.card .file-limits, .card .file-said { font-size: 1rem; color: #595959; margin: .25rem 0 .5rem; }
+.card .note-slip, .back-of-card .note-slip { background: #fff8dc; border: 1px solid #f0e2a8; border-radius: 10px; padding: .5rem .625rem; margin: .5rem 0; }
+.card .note-slip textarea, .card .own-words { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid var(--purple-line, #c9c3fb); border-radius: 8px; font: inherit; }
+.card .note-slip textarea:focus-visible, .card .own-words:focus-visible, .back-of-card .note-slip textarea:focus-visible { outline: none; border-color: var(--purple, #5546e8); box-shadow: 0 0 0 3px rgba(85, 70, 232, .16); }
+.card .note-slip .remove-note, .back-of-card .note-slip .remove-note { background: none; border: 0; color: #595959; font: inherit; padding: 0; cursor: pointer; display: flex; align-items: center; justify-content: flex-start; }
+
+/* The back of a card (C37). The piece is the first and largest thing: bigger than the version line, title and buttons,
    which come after it. The piece wraps and has no height limit, so a long one is read in full on a phone. */
 .back-of-card { color: #000; background: #fff; overflow-wrap: anywhere; }
 .back-of-card .version-line { font-size: .875rem; margin: 0 0 .75rem; }
 .back-of-card .version-step { color: #000; background: none; border: 0; border-bottom: 1px solid #000; font: inherit; padding: 0; cursor: pointer; }
+.back-of-card .piece-title { font-size: 1.125rem; font-weight: 700; line-height: 1.3; margin: 0 0 .5rem; }
 .back-of-card .piece { font-size: 1.5rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The agent's markdown in the piece (#882; Dee's look, 16 Dec). Everything stays at the piece's own size and black.
    Blocks sit a paragraph's space apart; a heading is a bold line, the same at every level; lists use the browser's own
@@ -41,10 +50,12 @@
 .back-of-card .piece-md pre { white-space: pre; overflow-wrap: normal; overflow-x: auto; background: none; }
 .back-of-card .file-line { font-size: 1rem; color: #595959; margin: .5rem 0 0; } /* C38: plain grey, text only */
 .back-of-card .under-piece { font-size: .875rem; margin: .5rem 0 0; }
-.back-of-card .save-failed { font-size: .875rem; color: #595959; margin: .5rem 0 0; }
+.back-of-card .save-failed, .back-of-card .save-done { font-size: .875rem; color: #595959; margin: .5rem 0 0; }
 .back-of-card .back-buttons { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; } /* two buttons, not one (#1791, Dee) */
 .back-of-card .save, .back-of-card .ask-change { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
-.back-of-card .note-slip textarea { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid #000; font: inherit; }
+.back-of-card .save { background: var(--purple, #5546e8); border: 1px solid var(--purple, #5546e8); color: #fff; border-radius: 999px; font-weight: 650; padding: .625rem 1.5rem; box-shadow: 0 4px 12px rgba(85, 70, 232, .28); }
+.back-of-card .ask-change { background: #fff; border: 1px solid var(--purple-line, #c9c3fb); color: var(--purple, #5546e8); border-radius: 999px; font-weight: 600; padding: .75rem 1.25rem; }
+.back-of-card .note-slip textarea { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid var(--purple-line, #c9c3fb); border-radius: 8px; font: inherit; }
 .back-of-card .note-slip textarea[aria-invalid="true"] { border-style: dotted; }
 
 /* Real fingers (C41, #1442; Steerer, 15 Dec): every button that is not a gap inside the sentence takes a finger over at

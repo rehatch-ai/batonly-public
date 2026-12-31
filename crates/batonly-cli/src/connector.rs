@@ -1019,6 +1019,62 @@ fn init_peers_note(chosen: &crate::data_dir::Chosen) {
     }
 }
 
+/// A0b (#68): before `connector init` writes anything, check the version of
+/// the runtime it was asked to set up, when one is found. Terminal words are
+/// Dee's exact words (the same on macOS, Windows and Linux), with the code
+/// in front when the refusal has one. `None`: nothing found, or a version
+/// that can be set up (or no version problem that stops a setup).
+fn version_refusal_before_init(dir: &Path, runtime: RuntimeKind) -> Option<String> {
+    use batonly_connector::version_words::{OpenclawStanding, VersionProblem};
+    if matches!(runtime, RuntimeKind::Fake) {
+        return None;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let config = daemon::config_path(dir);
+    match runtime {
+        RuntimeKind::Openclaw => {
+            // Look only for OpenClaw: init does not need to search for or
+            // run every Hermes on this computer.
+            let detected = rt.block_on(daemon::detect::this_computer_openclaw(
+                &config,
+                &std::env::temp_dir(),
+            ));
+            let oc = detected.openclaw?;
+            if !oc.program || oc.problem.is_some() {
+                return None;
+            }
+            let p = oc.version_problem()?;
+            let standing = match p {
+                VersionProblem::OpenclawTooNew => OpenclawStanding::TooNew,
+                VersionProblem::OpenclawTooOld => OpenclawStanding::TooOld,
+                _ => OpenclawStanding::Unreadable,
+            };
+            // `connector init` prints no codes (errors.md § Setup codes): the
+            // terminal words alone, with the version found and the one that
+            // works.
+            Some(batonly_connector::version_words::terminal_openclaw(
+                standing,
+                oc.version.as_deref(),
+            ))
+        }
+        RuntimeKind::Hermes => {
+            // Look only for Hermes: init does not need to search for or run
+            // OpenClaw on this computer.
+            let detected = rt.block_on(daemon::detect::this_computer_hermes(
+                &config,
+                &std::env::temp_dir(),
+            ));
+            let h = detected.hermes?;
+            h.version_problem()
+                .map(|_| batonly_connector::version_words::terminal_hermes(h.version.as_deref()))
+        }
+        RuntimeKind::Fake => None,
+    }
+}
+
 fn init(
     dir: &Path,
     runtime: RuntimeKind,
@@ -1027,6 +1083,14 @@ fn init(
     openclaw: daemon::setup::Overrides<'_>,
 ) -> u8 {
     use daemon::setup::{self, InitRuntime};
+    // A0b (#68): the version check comes before the setup itself; nothing is
+    // written when the runtime found is a version Batonly does not support.
+    if !daemon::config_path(dir).exists()
+        && let Some(words) = version_refusal_before_init(dir, runtime)
+    {
+        eprintln!("{words}");
+        return exit::NOT_DONE;
+    }
     let env = |k: &str| std::env::var_os(k);
     let cwd = std::env::current_dir().unwrap_or_default();
     let lookup = setup::Lookup {

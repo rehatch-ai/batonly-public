@@ -275,6 +275,16 @@
     overflow: auto;
     padding: 1rem;
   }
+  /* The app already shows its own Batonly mark in the top bar: the web page's wordmark stays on the web only. */
+  .page :global(.batonly-mark) {
+    display: none;
+  }
+  /* Give the friend page's grey panel room inside the app window. */
+  .page :global(.card-list),
+  .page :global(.hands) {
+    padding: 1rem;
+    box-sizing: border-box;
+  }
   .field {
     max-width: 36rem;
     margin: 2rem auto;

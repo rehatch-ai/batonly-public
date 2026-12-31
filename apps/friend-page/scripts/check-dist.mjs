@@ -136,6 +136,7 @@ export function checkDist(name, dist) {
 
   // 3. Every file.
   const allowedUrls = new Set([t.origin, t.relay, t.fileStore]);
+  const ownFile = (url) => url === t.origin || url.startsWith(`${t.origin}/`);
   for (const f of files) {
     const r = rel(f);
     if (r === "_headers") continue;
@@ -146,7 +147,7 @@ export function checkDist(name, dist) {
     const text = readFileSync(f, "utf8");
     for (const m of text.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`)<>\\]*/g)) {
       const url = m[0];
-      if (allowedUrls.has(url.replace(/\/$/, ""))) continue;
+      if (allowedUrls.has(url.replace(/\/$/, "")) || ownFile(url)) continue;
       if (HARMLESS_URL.some((re) => re.test(url))) continue;
       problems.push(`${r}: names another address: ${url}`);
     }

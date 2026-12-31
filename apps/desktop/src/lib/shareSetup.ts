@@ -7,6 +7,7 @@
 import { checkWords } from "./checkWords";
 import { UNKNOWN_STEP_LINE } from "./failure";
 import { ownCause } from "./failureWords";
+import type { VersionProblem } from "./versionWords";
 
 export type ShareRuntime = "openclaw" | "hermes";
 
@@ -35,6 +36,8 @@ export interface FoundRuntime {
   verdict: ShareVerdict;
   /** #1351 (OpenClaw on a Mac): why it can't be used, when the verdict does not say it. */
   problem?: OpenclawProblem;
+  /** A0b (#68): why its version is not supported yet (the app's words pick their case from it). */
+  versionProblem?: VersionProblem;
 }
 
 /** #1351: why an OpenClaw found on a Mac can't be used. */
@@ -64,6 +67,8 @@ export interface HermesRow {
   folder: string;
   version: string | null;
   verdict: ShareVerdict;
+  /** A0b (#68): why its version is not supported yet. */
+  versionProblem?: VersionProblem;
 }
 
 export type CheckStatus = "pass" | "warn" | "fail";

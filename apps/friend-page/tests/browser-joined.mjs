@@ -6,7 +6,8 @@
 //   - every request goes to the page's own origin or to its relay;
 //   - nothing breaks the content policy, and no script error is thrown;
 //   - no cookie exists and no service worker is registered;
-//   - the page's envelopes reach the relay, and the owner's computer lets the page in (its card is listed).
+//   - the page's envelopes reach the relay, and the owner's computer lets the page in (its card is listed);
+//   - every envelope the local relay stored is sealed and holds none of the card's names or words.
 //
 // The page is dist/test with one change, made in a copy under the temp folder: the relay address of the test build
 // (deploy/targets.mjs) is replaced by the harness's loopback relay, in the bundle and in the connect-src of _headers
@@ -37,6 +38,7 @@ import { SUBPROTOCOL } from "../src/relay/settings.mjs";
 import { ALLOWED, ATTRS } from "../src/card/markdown.mjs";
 import { HOSTILE } from "../src/card/test/hostile-corpus.mjs";
 import { problemsIn } from "./page-words.mjs";
+import { sealedProblems } from "./relay-sealed.mjs";
 import { serveDist } from "./serve.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -72,6 +74,7 @@ const PIECE = [
   "",
   ...HOSTILE.filter((h) => !h.includes("```") && !/[\u0000-\u0008\u000b-\u001f]/.test(h)).flatMap((h) => [h, ""]),
 ].join("\n");
+const pageNeedles = new Set(["Trip planner", "Plans a trip", "Plan the trip.", "Plans trips.", "trip-planner", "a2a.request", "SendMessage", "pass_card", "invite.request", PIECE]);
 
 let failed = 0;
 /** @param {boolean} ok @param {string} what */
@@ -333,7 +336,9 @@ try {
               await gaps.nth(i).click();
               const input = page.locator("input.gap-input");
               if (await input.count()) {
-                await input.fill(`two days in Porto ${i}`);
+                const words = `two days in Porto ${i}`;
+                pageNeedles.add(words);
+                await input.fill(words);
                 await input.press("Enter");
               } else {
                 await page.locator("button.option").first().click();
@@ -343,6 +348,7 @@ try {
             // the Pass button opens the Terms in a new tab, this page stays as it was; "‹ All cards" and back keeps the
             // card's words too.
             const typed = await page.locator("button.gap").allTextContents();
+            for (const word of typed) pageNeedles.add(word);
             const termsLink = page.locator(".hands-pass a.terms-line-link");
             expect((await termsLink.count()) === 1, `${b}: the Terms link under the Pass button`);
             if (await termsLink.count()) {
@@ -425,6 +431,8 @@ try {
         const problems = shown.flatMap((s) => problemsIn(s.where, s.text, codes));
         expect(problems.length === 0, `${b}: no device code and no letter for a person in ${shown.length} texts of the page${problems.length ? `: ${problems.join("; ")}` : ""}`);
         expect(seen.length > seenBefore, `${b}: the page's envelopes reached the relay (${seen.length - seenBefore})`);
+        const sealed = sealedProblems(seen, [...pageNeedles]);
+        expect(sealed.length === 0, `${b}: every envelope the relay stored is sealed and holds none of the card's names or words${sealed.length ? `: ${sealed.join("; ")}` : ""}`);
 
         const relayOrigin = new URL(relay).origin;
         // WebKit's upgraded relay address (above) is the same relay.

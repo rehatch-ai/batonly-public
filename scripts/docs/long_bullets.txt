@@ -4,7 +4,6 @@
 cec657bcdca3f10c 3281 Each device keeps its state in one directory: `--data-dir DI
 7be7ac3d7b15413e 2266 **Containers: a group-writable folder above an existing data
 d0c927bad9bf291b 2370 - **The Beta Terms, once (C79, #1692).** Sharing does not st
-d231ce8eefa08e25 3722 **A personal subscription login is a warning (#525).** If a 
 c4f92a5ea30ad9db 2096 **The relay.** The connector uses the relay its paired devic
 eb64032e369e0f62 2779 **The model key in a file (`api_key_file`, Phase 2B G3).** A
 4182fcd404161a55 3325 - **Reviewed runtime releases.** The connector serves only t

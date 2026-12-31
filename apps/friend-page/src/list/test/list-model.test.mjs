@@ -10,10 +10,11 @@ test("Dee's words, with the owner's name", () => {
   assert.equal(w.agentName, "Sam's agent");
   assert.equal(w.question, 'What can it do for you?');
   assert.equal(w.somethingElse, 'Something else');
-  assert.equal(w.bottomLine, 'Nothing to install. Sam can see what you send.');
+  assert.equal(w.taskLine, "Pick one. Sam's agent does it on Sam's computer, and the result comes back here. Sam and the AI company the agent uses can see what you send.");
+  assert.equal(w.bottomLine, '');
   assert.equal(w.terms, 'Terms');
   assert.equal(w.offNoCards, "Sam's agent is off right now. This page keeps trying, so you can leave it open.");
-  assert.equal(w.connecting, "Connecting to Sam's agent. This usually takes less than a minute.");
+  assert.equal(w.connecting, "Connecting to Sam's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.");
   assert.equal(w.offWaiting, "Sam's agent is off right now. The cards show here when it is back on.");
   assert.equal(w.offTop, "Sam's agent is off right now.");
   assert.equal(w.appOnly, 'This link only works in the Batonly app. Ask Sam how to get it.');
@@ -23,9 +24,10 @@ test('without a name: "your friend" and "your friend\'s agent", in every sentenc
   for (const name of [null, undefined, '', '  ']) {
     const w = listWords(name);
     assert.equal(w.agentName, "Your friend's agent");
-    assert.equal(w.bottomLine, 'Nothing to install. Your friend can see what you send.');
+    assert.equal(w.taskLine, "Pick one. Your friend's agent does it on your friend's computer, and the result comes back here. Your friend and the AI company the agent uses can see what you send.");
+    assert.equal(w.bottomLine, '');
     assert.equal(w.offNoCards, "Your friend's agent is off right now. This page keeps trying, so you can leave it open.");
-    assert.equal(w.connecting, "Connecting to your friend's agent. This usually takes less than a minute.");
+    assert.equal(w.connecting, "Connecting to your friend's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.");
     assert.equal(w.offWaiting, "Your friend's agent is off right now. The cards show here when it is back on.");
     assert.equal(w.offTop, "Your friend's agent is off right now.");
     assert.equal(w.appOnly, 'This link only works in the Batonly app. Ask your friend how to get it.');
@@ -34,7 +36,7 @@ test('without a name: "your friend" and "your friend\'s agent", in every sentenc
 });
 
 test('the friend\'s page never says the computer is off', () => {
-  for (const n of ['Sam', null]) for (const s of Object.values(listWords(n))) assert.doesNotMatch(String(s), /computer/);
+  for (const n of ['Sam', null]) for (const s of Object.values(listWords(n))) assert.doesNotMatch(String(s), /computer is off/i);
 });
 
 test('no word of the list is OPEN (Dee gave the lost-data screen on 15 Dec, C39)', () => {
@@ -69,7 +71,7 @@ test('refused (C39): a page still waiting ends on any code it has a screen for; 
 
 test('first open: nothing yet; nothing back in time: the agent is off (N5)', () => {
   let s = createListState({ ownerName: 'Sam' });
-  assert.deepEqual(screen(s), { kind: 'sentence', code: 'connecting', text: "Connecting to Sam's agent. This usually takes less than a minute." });
+  assert.deepEqual(screen(s), { kind: 'sentence', code: 'connecting', text: "Connecting to Sam's agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page." });
   s = step(s, { type: 'nothing_came_back' });
   assert.equal(screen(s).text, "Sam's agent is off right now. This page keeps trying, so you can leave it open.");
 });
@@ -88,7 +90,8 @@ test('the list: one row per card, "Something else" last when on, the bottom line
   assert.equal(v.agentName, "Sam's agent");
   assert.equal(v.question, 'What can it do for you?');
   assert.deepEqual(v.rows.map((r) => r.title), ['Plan a trip', 'Summarise a document', 'Something else']);
-  assert.equal(v.bottomLine, 'Nothing to install. Sam can see what you send.');
+  assert.equal(v.taskLine, "Pick one. Sam's agent does it on Sam's computer, and the result comes back here. Sam and the AI company the agent uses can see what you send.");
+  assert.equal(v.bottomLine, '');
   assert.equal(v.dot, 'on');
   assert.equal(v.offLine, '');
   const without = screen(step(s, { ...CARDS_MSG, somethingElse: false }));

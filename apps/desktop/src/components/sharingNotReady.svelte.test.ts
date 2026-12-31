@@ -68,7 +68,7 @@ beforeEach(() => {
   flow.needsRewrite.mockResolvedValue(false);
   flow.clearLeftOver.mockResolvedValue(false);
   flow.startError.mockResolvedValue(null);
-  vi.spyOn(shareSetupApi, "check").mockResolvedValue([] as never);
+  vi.spyOn(shareSetupApi, "check").mockResolvedValue({ lines: [], apiKeySeen: true } as never);
   vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
 });
 afterEach(() => {
