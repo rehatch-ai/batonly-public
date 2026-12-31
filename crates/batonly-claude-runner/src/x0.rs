@@ -28,11 +28,8 @@ use std::time::Duration;
 /// The gate checks the TLS server name and refuses anything else. The trial
 /// records any further host the installed CLI asks for (R2 in the plan); add
 /// only provider-owned hosts here.
-pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
-    "api.anthropic.com",
-    "claude.ai",
-    "console.anthropic.com",
-];
+pub const CLAUDE_ALLOWED_HOSTS: &[&str] =
+    &["api.anthropic.com", "claude.ai", "console.anthropic.com"];
 
 /// The runner's name for the installed Claude Code CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +77,8 @@ pub struct BoxLimits {
     pub max_input_files: usize,
     /// Maximum size of one input file.
     pub max_input_file_bytes: usize,
+    /// Maximum total size of all input files for one task.
+    pub max_total_input_bytes: usize,
     /// Maximum number of result files returned from the friend folder.
     pub max_output_files: usize,
     /// Maximum size of one result file.
@@ -95,6 +94,7 @@ impl Default for BoxLimits {
             max_output_bytes: 4 * 1024 * 1024,
             max_input_files: 32,
             max_input_file_bytes: 16 * 1024 * 1024,
+            max_total_input_bytes: 64 * 1024 * 1024,
             max_output_files: 64,
             max_output_file_bytes: 16 * 1024 * 1024,
             max_total_output_bytes: 64 * 1024 * 1024,
@@ -158,8 +158,7 @@ pub trait BoxLauncher: Send + Sync {
     /// # Errors
     ///
     /// The box profile could not be built or applied.
-    fn prepare(&self, request: BoxRequest, command: CommandSpec)
-    -> Result<PreparedBox, BoxError>;
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError>;
 }
 
 /// Error from the box launcher.

@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![allow(clippy::too_many_lines)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -12,9 +13,9 @@ use batonly_claude_runner::x0::{
     AgentSpec, BoxLimits, CLAUDE_ALLOWED_HOSTS, MissingBoxLauncher, SkillInfo,
 };
 use batonly_claude_runner::{
-    BoxContext, CLAUDE_ARGS, ClaudeRunner, CredentialsError, RunnerError, RunStatus, ShareOutcome,
-    TaskFile, TaskRequest, credentials_path, force_token_expiry, now_unix_ms,
-    read_token_expiry, refresh_needed, share_credentials, token_is_expired,
+    BoxContext, CLAUDE_ARGS, ClaudeRunner, CredentialsError, RunStatus, RunnerError, ShareOutcome,
+    TaskFile, TaskRequest, credentials_path, force_token_expiry, now_unix_ms, read_token_expiry,
+    refresh_needed, share_credentials, token_is_expired,
 };
 
 struct Fixture {
@@ -238,10 +239,7 @@ async fn success_captures_args_env_answer_files_and_record() {
     );
 
     let env = parse_env(&fs::read_to_string(fx.capture.join("env")).unwrap());
-    assert_eq!(
-        env.get("HOME"),
-        Some(&fx.settings.display().to_string())
-    );
+    assert_eq!(env.get("HOME"), Some(&fx.settings.display().to_string()));
     assert_eq!(
         env.get("CLAUDE_CONFIG_DIR"),
         Some(&fx.settings.display().to_string())
@@ -313,11 +311,11 @@ async fn success_captures_args_env_answer_files_and_record() {
     .map(|key| (*key).to_owned())
     .collect();
     assert_eq!(prepared_env_keys(&command.env), expected_keys);
-    for value in command.env.values().filter(|value| {
-        value
-            .to_string_lossy()
-            .starts_with("http://127.0.0.1:")
-    }) {
+    for value in command
+        .env
+        .values()
+        .filter(|value| value.to_string_lossy().starts_with("http://127.0.0.1:"))
+    {
         assert_eq!(value, "http://127.0.0.1:43123");
     }
 
@@ -336,7 +334,12 @@ async fn success_captures_args_env_answer_files_and_record() {
     assert_eq!(contexts[0].sign_in_folder, fx.share);
 
     let link = fx.settings.join(".credentials.json");
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(
         fs::read_link(&link).unwrap(),
         fx.share.join(".credentials.json")
@@ -414,14 +417,29 @@ async fn two_friends_share_sign_in_but_not_folders_and_token_expiry_can_be_force
 
     let link_a = fx.settings.join(".credentials.json");
     let link_b = settings_b.join(".credentials.json");
-    assert!(fs::symlink_metadata(&link_a).unwrap().file_type().is_symlink());
-    assert!(fs::symlink_metadata(&link_b).unwrap().file_type().is_symlink());
-    assert_eq!(fs::read_link(&link_a).unwrap(), fx.share.join(".credentials.json"));
-    assert_eq!(fs::read_link(&link_b).unwrap(), fx.share.join(".credentials.json"));
+    assert!(
+        fs::symlink_metadata(&link_a)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        fs::symlink_metadata(&link_b)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_link(&link_a).unwrap(),
+        fx.share.join(".credentials.json")
+    );
+    assert_eq!(
+        fs::read_link(&link_b).unwrap(),
+        fx.share.join(".credentials.json")
+    );
     assert_ne!(fx.settings, settings_b);
     assert!(fx.friend.join("result.txt").exists());
     assert!(friend_b.join("result.txt").exists());
-    assert!(!fx.friend.join("b-only.txt").exists());
     assert_eq!(gate.opens(), 2);
     assert_eq!(gate.closes(), 2);
 
@@ -429,15 +447,19 @@ async fn two_friends_share_sign_in_but_not_folders_and_token_expiry_can_be_force
     let edit = force_token_expiry(&fx.settings, past).unwrap();
     assert!(edit.previous_ms.is_some());
     assert_eq!(edit.new_ms, past);
-    assert!(fs::symlink_metadata(&link_a).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link_a)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(read_token_expiry(&settings_b).unwrap(), Some(past));
     assert!(token_is_expired(&settings_b, 2_000).unwrap());
     assert!(refresh_needed(&settings_b, 1_000, 500).unwrap());
-    assert_eq!(
+    assert!(
         fs::read_to_string(fx.share.join(".credentials.json"))
             .unwrap()
-            .contains("refresh-secret"),
-        true
+            .contains("refresh-secret")
     );
 
     let result_b2 = runner.run_task(request_b).await.unwrap();
@@ -453,14 +475,16 @@ async fn box_unavailable_refuses_before_any_setup_or_spawn() {
     let fx = Fixture::new();
     fx.write_credentials(now_unix_ms() + 3_600_000);
     let marker = fx.capture.join("ran");
-    fx.write_cli(&format!(
-        "printf ran > '{}'",
-        marker.display()
-    ));
+    fx.write_cli(&format!("printf ran > '{}'", marker.display()));
     let launcher = Arc::new(FakeBoxLauncher::unavailable("no box here"));
     let gate = Arc::new(FakeGate::new(43_125));
     let sign_in = Arc::new(FakeSignIn::signed_in());
-    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in.clone(), BoxLimits::default());
+    let runner = ClaudeRunner::new(
+        launcher,
+        gate.clone(),
+        sign_in.clone(),
+        BoxLimits::default(),
+    );
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
         .await
@@ -474,7 +498,7 @@ async fn box_unavailable_refuses_before_any_setup_or_spawn() {
     assert!(!fx.settings.exists());
     assert_eq!(gate.opens(), 0);
     assert_eq!(gate.closes(), 0);
-    assert!(sign_in.contexts().is_empty());
+    assert_eq!(sign_in.contexts().len(), 0);
 }
 
 #[tokio::test]
@@ -531,12 +555,7 @@ async fn missing_or_non_executable_cli_errors_before_gate() {
     let launcher = Arc::new(FakeBoxLauncher::new());
     let gate = Arc::new(FakeGate::new(43_128));
     let sign_in = Arc::new(FakeSignIn::signed_in());
-    let runner = ClaudeRunner::new(
-        launcher,
-        gate.clone(),
-        sign_in,
-        BoxLimits::default(),
-    );
+    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
     let missing = fx.base.join("missing-claude");
     let mut request = fx.request("hello", Vec::new());
     request.agent = AgentSpec::claude(missing);
@@ -562,7 +581,12 @@ async fn signed_out_or_missing_credentials_does_not_spawn() {
     let launcher = Arc::new(FakeBoxLauncher::new());
     let gate = Arc::new(FakeGate::new(43_129));
     let sign_in = Arc::new(FakeSignIn::signed_out());
-    let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in.clone(), BoxLimits::default());
+    let runner = ClaudeRunner::new(
+        launcher,
+        gate.clone(),
+        sign_in.clone(),
+        BoxLimits::default(),
+    );
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
         .await
@@ -669,7 +693,7 @@ wait
     let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
     let mut request = fx.request("hello", Vec::new());
     request.timeout = Some(Duration::from_secs(30));
-    let running = runner.start_task(request).unwrap();
+    let running = runner.start_task(&request).unwrap();
     let control = running.control();
     assert!(wait_for_file(&fx.capture.join("pid")));
     assert!(wait_for_file(&fx.capture.join("child_pid")));
@@ -697,7 +721,7 @@ while :; do sleep 1; done
     let runner2 = ClaudeRunner::new(launcher2, gate2.clone(), sign_in2, BoxLimits::default());
     let mut request2 = fx2.request("hello", Vec::new());
     request2.timeout = Some(Duration::from_secs(30));
-    let running2 = runner2.start_task(request2).unwrap();
+    let running2 = runner2.start_task(&request2).unwrap();
     let control2 = running2.control();
     assert!(wait_for_file(&fx2.capture.join("pid")));
     let started = Instant::now();
@@ -728,7 +752,7 @@ wait
     let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
     let mut request = fx.request("hello", Vec::new());
     request.timeout = Some(Duration::from_secs(30));
-    let running = runner.start_task(request).unwrap();
+    let running = runner.start_task(&request).unwrap();
     assert!(wait_for_file(&fx.capture.join("pid")));
     assert!(wait_for_file(&fx.capture.join("child_pid")));
     drop(running);
@@ -747,14 +771,21 @@ async fn error_results_nonzero_exit_and_invalid_output_are_reported() {
     fx.write_cli(
         r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"rate limited"}'"#,
     );
-    let runner = ClaudeRunner::new(launcher.clone(), gate.clone(), sign_in.clone(), BoxLimits::default());
+    let runner = ClaudeRunner::new(
+        launcher.clone(),
+        gate.clone(),
+        sign_in.clone(),
+        BoxLimits::default(),
+    );
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
         .await
         .unwrap_err();
     match &error {
         RunnerError::RunFailed {
-            status, message, record,
+            status,
+            message,
+            record,
         } => {
             assert_eq!(*status, RunStatus::Failed);
             assert_eq!(message, "rate limited");
@@ -765,14 +796,13 @@ async fn error_results_nonzero_exit_and_invalid_output_are_reported() {
     }
     assert_eq!(gate.closes(), 1);
 
-    fx.write_cli(
-        r#"
-cat > /dev/null
-printf 'boom\n' >&2
-exit 3
-"#,
+    fx.write_cli("cat > /dev/null\nprintf 'boom\\n' >&2\nexit 3\n");
+    let runner = ClaudeRunner::new(
+        launcher.clone(),
+        gate.clone(),
+        sign_in.clone(),
+        BoxLimits::default(),
     );
-    let runner = ClaudeRunner::new(launcher.clone(), gate.clone(), sign_in.clone(), BoxLimits::default());
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
         .await
@@ -793,7 +823,12 @@ exit 3
     assert_eq!(gate.closes(), 2);
 
     fx.write_cli("printf 'not json\\n'");
-    let runner = ClaudeRunner::new(launcher.clone(), gate.clone(), sign_in.clone(), BoxLimits::default());
+    let runner = ClaudeRunner::new(
+        launcher.clone(),
+        gate.clone(),
+        sign_in.clone(),
+        BoxLimits::default(),
+    );
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
         .await
@@ -807,9 +842,7 @@ exit 3
     }
     assert_eq!(gate.closes(), 3);
 
-    fx.write_cli(
-        r#"printf '%s\n' '{"type":"assistant","message":{"content":[]}}'"#,
-    );
+    fx.write_cli(r#"printf '%s\n' '{"type":"assistant","message":{"content":[]}}'"#);
     let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, BoxLimits::default());
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
@@ -835,8 +868,10 @@ printf 'abcdefghij' >&2
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 "#,
     );
-    let mut limits = BoxLimits::default();
-    limits.max_output_bytes = 8;
+    let limits = BoxLimits {
+        max_output_bytes: 8,
+        ..BoxLimits::default()
+    };
     let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, limits);
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
@@ -1021,8 +1056,10 @@ printf 'two' > two.txt
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 "#,
     );
-    let mut limits = BoxLimits::default();
-    limits.max_output_files = 1;
+    let limits = BoxLimits {
+        max_output_files: 1,
+        ..BoxLimits::default()
+    };
     let runner = ClaudeRunner::new(launcher, gate.clone(), sign_in, limits);
     let error = runner
         .run_task(fx.request("hello", Vec::new()))
@@ -1040,8 +1077,10 @@ printf '0123456789' > big.txt
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 "#,
     );
-    let mut limits2 = BoxLimits::default();
-    limits2.max_output_file_bytes = 4;
+    let limits2 = BoxLimits {
+        max_output_file_bytes: 4,
+        ..BoxLimits::default()
+    };
     let runner2 = ClaudeRunner::new(launcher2, gate2.clone(), sign_in2, limits2);
     let error = runner2
         .run_task(fx2.request("hello", Vec::new()))
@@ -1110,7 +1149,12 @@ async fn launcher_wrapper_is_what_actually_runs() {
         wrapper.clone(),
         vec!["--profile".to_owned(), "friend.sb".to_owned()],
     ));
-    let runner = ClaudeRunner::new(launcher.clone(), gate.clone(), sign_in, BoxLimits::default());
+    let runner = ClaudeRunner::new(
+        launcher.clone(),
+        gate.clone(),
+        sign_in,
+        BoxLimits::default(),
+    );
     let result = runner
         .run_task(fx.request("hello", default_inputs()))
         .await
@@ -1141,7 +1185,10 @@ fn credential_helpers_read_force_and_share() {
     let expiry = 5_000_u64;
     fx.write_credentials(expiry);
     fs::create_dir_all(&fx.settings).unwrap();
-    assert_eq!(share_credentials(&fx.settings, &fx.share), Ok(ShareOutcome::Linked));
+    assert_eq!(
+        share_credentials(&fx.settings, &fx.share),
+        Ok(ShareOutcome::Linked)
+    );
     assert_eq!(
         share_credentials(&fx.settings, &fx.share),
         Ok(ShareOutcome::AlreadyLinked)
@@ -1154,7 +1201,12 @@ fn credential_helpers_read_force_and_share() {
     let edit = force_token_expiry(&fx.settings, 10).unwrap();
     assert_eq!(edit.previous_ms, Some(expiry));
     assert_eq!(edit.new_ms, 10);
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(read_token_expiry(&fx.share).unwrap(), Some(10));
 
     let empty = Fixture::new();

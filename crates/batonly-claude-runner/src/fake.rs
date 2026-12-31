@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::x0::{
-    AgentSpec, BoxError, BoxLauncher, BoxRequest, CommandSpec, GateError, NetworkGate,
-    PreparedBox, SignIn, SignInContext, SignInError, SignInState, SkillInfo, Skills, SkillsError,
+    AgentSpec, BoxError, BoxLauncher, BoxRequest, CommandSpec, GateError, NetworkGate, PreparedBox,
+    SignIn, SignInContext, SignInError, SignInState, SkillInfo, Skills, SkillsError,
 };
 
 /// Fake box launcher that records every request and returns the command as
@@ -83,11 +83,7 @@ impl BoxLauncher for FakeBoxLauncher {
         self.ready.clone()
     }
 
-    fn prepare(
-        &self,
-        request: BoxRequest,
-        command: CommandSpec,
-    ) -> Result<PreparedBox, BoxError> {
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
         if let Ok(mut requests) = self.requests.lock() {
             requests.push(request);
         }
@@ -173,13 +169,13 @@ impl FakeGate {
     /// Number of successful opens.
     #[must_use]
     pub fn opens(&self) -> usize {
-        self.state.lock().map(|s| s.opens).unwrap_or(0)
+        self.state.lock().map_or(0, |s| s.opens)
     }
 
     /// Number of closes.
     #[must_use]
     pub fn closes(&self) -> usize {
-        self.state.lock().map(|s| s.closes).unwrap_or(0)
+        self.state.lock().map_or(0, |s| s.closes)
     }
 }
 
@@ -255,7 +251,7 @@ impl FakeSignIn {
     /// Number of `start` calls.
     #[must_use]
     pub fn starts(&self) -> usize {
-        self.starts.lock().map(|n| *n).unwrap_or(0)
+        self.starts.lock().map_or(0, |n| *n)
     }
 }
 
@@ -299,7 +295,7 @@ impl FakeSkills {
     /// Number of calls to `switched_on_folder`.
     #[must_use]
     pub fn folder_calls(&self) -> usize {
-        self.calls.lock().map(|n| *n).unwrap_or(0)
+        self.calls.lock().map_or(0, |n| *n)
     }
 }
 

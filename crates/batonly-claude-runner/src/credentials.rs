@@ -68,8 +68,7 @@ pub fn credentials_path(settings_home: &Path) -> PathBuf {
 pub fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Read the stored access-token expiry (Unix milliseconds) from a settings
@@ -144,7 +143,10 @@ pub fn force_token_expiry(
     let object = value
         .as_object_mut()
         .ok_or_else(|| CredentialsError::Malformed("top-level JSON is not an object".to_owned()))?;
-    if let Some(oauth) = object.get_mut("claudeAiOauth").and_then(Value::as_object_mut) {
+    if let Some(oauth) = object
+        .get_mut("claudeAiOauth")
+        .and_then(Value::as_object_mut)
+    {
         oauth.insert("expiresAt".to_owned(), Value::from(expired_at_ms));
     } else if object.contains_key("expiresAt") {
         object.insert("expiresAt".to_owned(), Value::from(expired_at_ms));
@@ -232,8 +234,7 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
 #[cfg(not(unix))]
 fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, CredentialsError> {
     let existed = target.exists();
-    let same = existed
-        && fs::read(target).ok().as_deref() == fs::read(source).ok().as_deref();
+    let same = existed && fs::read(target).ok().as_deref() == fs::read(source).ok().as_deref();
     if !same {
         fs::copy(source, target).map_err(|e| io_error(target, &e))?;
     }
@@ -257,7 +258,7 @@ fn write_json_following_symlink(path: &Path, value: &Value) -> Result<(), Creden
         std::process::id(),
         now_unix_ms()
     ));
-    fs::write(&temp, &bytes).map_err(|e| io_error(&temp, &e))?;
+    write_private(&temp, &bytes)?;
     if let Ok(meta) = fs::metadata(&target) {
         let _ = fs::set_permissions(&temp, meta.permissions());
     }
@@ -265,6 +266,24 @@ fn write_json_following_symlink(path: &Path, value: &Value) -> Result<(), Creden
         let _ = fs::remove_file(&temp);
         io_error(&target, &e)
     })
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CredentialsError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| io_error(path, &e))?;
+    file.write_all(bytes).map_err(|e| io_error(path, &e))
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CredentialsError> {
+    fs::write(path, bytes).map_err(|e| io_error(path, &e))
 }
 
 fn io_error(path: &Path, error: &io::Error) -> CredentialsError {

@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::credentials::{
-    credentials_path, now_unix_ms, read_token_expiry, share_credentials, ShareOutcome,
+    ShareOutcome, credentials_path, now_unix_ms, read_token_expiry, share_credentials,
 };
 use crate::parse::{ParsedOutput, parse_stream_json};
 use crate::x0::{
@@ -295,10 +295,9 @@ impl RunningTask {
     /// Any [`RunnerError`], including a timeout/cancel/failed run with its
     /// record attached.
     pub async fn wait(mut self) -> Result<TaskResult, RunnerError> {
-        let inner = self
-            .inner
-            .take()
-            .expect("RunningTask is only built with an inner state");
+        let Some(inner) = self.inner.take() else {
+            return Err(RunnerError::Io("running task has no state".to_owned()));
+        };
         wait_inner(inner, self.control).await
     }
 }
@@ -437,7 +436,7 @@ impl ClaudeRunner {
     ///
     /// Any [`RunnerError`].
     pub async fn run_task(&self, request: TaskRequest) -> Result<TaskResult, RunnerError> {
-        self.start_task(request)?.wait().await
+        self.start_task(&request)?.wait().await
     }
 
     /// Prepare the box, start the CLI and return a cancel/stop handle.
@@ -447,8 +446,8 @@ impl ClaudeRunner {
     /// Validation, box readiness, CLI presence, sign-in, gate or spawn
     /// failures; nothing is started on any of them.
     #[allow(clippy::too_many_lines)]
-    pub fn start_task(&self, request: TaskRequest) -> Result<RunningTask, RunnerError> {
-        validate_request(&request, &self.limits)?;
+    pub fn start_task(&self, request: &TaskRequest) -> Result<RunningTask, RunnerError> {
+        validate_request(request, &self.limits)?;
         self.launcher
             .check_ready(&request.agent)
             .map_err(|e| match e {
@@ -491,8 +490,7 @@ impl ClaudeRunner {
         let token_expires_at_ms = read_token_expiry(&context.settings_home)
             .map_err(|e| RunnerError::Credentials(e.to_string()))?;
         let now_ms = now_unix_ms();
-        let token_expired_before_run =
-            token_expires_at_ms.is_some_and(|expiry| expiry <= now_ms);
+        let token_expired_before_run = token_expires_at_ms.is_some_and(|expiry| expiry <= now_ms);
 
         let tmp_dir = context.settings_home.join("tmp");
         fs::create_dir_all(&tmp_dir)
@@ -504,7 +502,7 @@ impl ClaudeRunner {
             .map_err(|e| RunnerError::Gate(e.to_string()))?;
         let mut gate_lease = GateLease::new(Arc::clone(&self.gate));
 
-        let command = build_command(&request, &request.agent, &tmp_dir, port);
+        let command = build_command(request, &request.agent, &tmp_dir, port);
         let prepared = match self.launcher.prepare(
             BoxRequest {
                 agent: request.agent.clone(),
@@ -540,12 +538,14 @@ impl ClaudeRunner {
             }
         };
         let guard = ChildGuard::new(child.id());
-        let stdout = child.stdout.take().map(|pipe| {
-            tokio::spawn(read_capped(pipe, limits.max_output_bytes))
-        });
-        let stderr = child.stderr.take().map(|pipe| {
-            tokio::spawn(read_capped(pipe, limits.max_output_bytes))
-        });
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| tokio::spawn(read_capped(pipe, limits.max_output_bytes)));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|pipe| tokio::spawn(read_capped(pipe, limits.max_output_bytes)));
         let writer = child.stdin.take().map(|mut stdin| {
             let text = request.text.clone().into_bytes();
             tokio::spawn(async move {
@@ -680,9 +680,10 @@ fn validate_request(request: &TaskRequest, limits: &BoxLimits) -> Result<(), Run
         }
     }
     let total_input: usize = request.files.iter().map(|f| f.bytes.len()).sum();
-    if total_input > limits.max_total_output_bytes {
+    if total_input > limits.max_total_input_bytes {
         return Err(RunnerError::InvalidRequest(format!(
-            "input files are too large in total: {total_input}"
+            "input files exceed the total limit of {} bytes: {total_input}",
+            limits.max_total_input_bytes
         )));
     }
     Ok(())
@@ -799,13 +800,13 @@ fn prepare_folders(context: &BoxContext) -> Result<(), RunnerError> {
             })?;
         }
     }
-    if let Ok(meta) = fs::symlink_metadata(&context.sign_in_folder) {
-        if !meta.is_dir() {
-            return Err(RunnerError::InvalidRequest(format!(
-                "sign-in folder {} is not a directory",
-                context.sign_in_folder.display()
-            )));
-        }
+    if let Ok(meta) = fs::symlink_metadata(&context.sign_in_folder)
+        && !meta.is_dir()
+    {
+        return Err(RunnerError::InvalidRequest(format!(
+            "sign-in folder {} is not a directory",
+            context.sign_in_folder.display()
+        )));
     }
     Ok(())
 }
@@ -900,7 +901,7 @@ async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Captu
     let mut chunk = [0_u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(read) => {
                 if bytes.len() < limit {
                     let room = limit - bytes.len();
@@ -913,12 +914,12 @@ async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Captu
                     truncated = true;
                 }
             }
-            Err(_) => break,
         }
     }
     Capture { bytes, truncated }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn wait_inner(
     mut inner: RunningInner,
     _control: RunControl,
@@ -941,20 +942,24 @@ async fn wait_inner(
         let _ = join_or_abort(handle, DRAIN_WAIT).await;
     }
     let stdout_capture = match stdout_handle {
-        Some(handle) => join_or_abort(handle, DRAIN_WAIT).await.unwrap_or_else(|| Capture {
-            bytes: Vec::new(),
-            truncated: true,
-        }),
+        Some(handle) => join_or_abort(handle, DRAIN_WAIT)
+            .await
+            .unwrap_or_else(|| Capture {
+                bytes: Vec::new(),
+                truncated: true,
+            }),
         None => Capture {
             bytes: Vec::new(),
             truncated: false,
         },
     };
     let stderr_capture = match stderr_handle {
-        Some(handle) => join_or_abort(handle, DRAIN_WAIT).await.unwrap_or_else(|| Capture {
-            bytes: Vec::new(),
-            truncated: true,
-        }),
+        Some(handle) => join_or_abort(handle, DRAIN_WAIT)
+            .await
+            .unwrap_or_else(|| Capture {
+                bytes: Vec::new(),
+                truncated: true,
+            }),
         None => Capture {
             bytes: Vec::new(),
             truncated: false,
@@ -1125,7 +1130,6 @@ async fn wait_inner(
     }
 }
 
-
 struct RecordParts<'a> {
     status: RunStatus,
     exit_code: Option<i32>,
@@ -1150,9 +1154,7 @@ fn make_record(context: &RunContext, parts: RecordParts<'_>) -> RunRecord {
         usage: parts.parsed.and_then(|p| p.usage.clone()),
         total_cost_usd: parts.parsed.and_then(|p| p.total_cost_usd),
         num_turns: parts.parsed.and_then(|p| p.num_turns),
-        tools_used: parts
-            .parsed
-            .map_or_else(Vec::new, |p| p.tools_used.clone()),
+        tools_used: parts.parsed.map_or_else(Vec::new, |p| p.tools_used.clone()),
         event_count: parts.parsed.map_or(0, |p| p.event_count),
         answer_bytes: parts.answer_bytes,
         output_files: parts.output_files,
@@ -1256,17 +1258,17 @@ struct ChildGuard {
 }
 
 impl ChildGuard {
-    fn new(pid: Option<u32>) -> Self {
+    fn new(process_id: Option<u32>) -> Self {
         #[cfg(unix)]
         {
-            let pgid = pid
-                .and_then(|pid| i32::try_from(pid).ok())
+            let pgid = process_id
+                .and_then(|raw| i32::try_from(raw).ok())
                 .and_then(rustix::process::Pid::from_raw);
             Self { pgid }
         }
         #[cfg(not(unix))]
         {
-            let _ = pid;
+            let _ = process_id;
             Self {}
         }
     }
@@ -1332,10 +1334,7 @@ fn write_input_files(context: &BoxContext, files: &[TaskFile]) -> Result<(), Run
                     })?;
                 }
                 Err(error) => {
-                    return Err(RunnerError::Io(format!(
-                        "{}: {error}",
-                        current.display()
-                    )));
+                    return Err(RunnerError::Io(format!("{}: {error}", current.display())));
                 }
             }
         }

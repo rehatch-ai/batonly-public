@@ -51,10 +51,10 @@ pub(crate) fn parse_stream_json(stdout: &str, truncated: bool) -> Result<ParsedO
                     take_string(message, "model", &mut parsed.model);
                     if let Some(content) = message.get("content").and_then(Value::as_array) {
                         for block in content {
-                            if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                                if let Some(name) = block.get("name").and_then(Value::as_str) {
-                                    parsed.tools_used.push(name.to_owned());
-                                }
+                            if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                                && let Some(name) = block.get("name").and_then(Value::as_str)
+                            {
+                                parsed.tools_used.push(name.to_owned());
                             }
                         }
                     }
@@ -89,7 +89,7 @@ pub(crate) fn parse_stream_json(stdout: &str, truncated: bool) -> Result<ParsedO
                     parsed.answer.clear();
                     last_error = Some(message);
                 } else if let Some(answer) = result {
-                    parsed.answer = answer.to_owned();
+                    answer.clone_into(&mut parsed.answer);
                     last_error = None;
                 } else {
                     return Err("claude result event has no result string".to_owned());
@@ -108,9 +108,9 @@ pub(crate) fn parse_stream_json(stdout: &str, truncated: bool) -> Result<ParsedO
 }
 
 fn take_string(value: &Value, key: &str, slot: &mut Option<String>) {
-    if let Some(found) = value.get(key).and_then(Value::as_str) {
-        if !found.is_empty() {
-            *slot = Some(found.to_owned());
-        }
+    if let Some(found) = value.get(key).and_then(Value::as_str)
+        && !found.is_empty()
+    {
+        *slot = Some(found.to_owned());
     }
 }
