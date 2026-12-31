@@ -1,11 +1,11 @@
-//! Find the owner's installed Claude Code and read its version.
+//! Find the owner's installed Claude Code and Codex, and read their versions.
 //!
 //! The detection is deliberately only about the program on disk and its
 //! version. It does not inspect or decide the owner's sign-in, credentials,
 //! settings or upstream endpoint, so a later sign-in mode uses this same
 //! detection unchanged.
 //!
-//! Installs found:
+//! Claude Code installs found:
 //! - the official installer's launcher at `~/.local/bin/claude` (usually a
 //!   symlink into `~/.local/share/claude/versions/`);
 //! - npm global installs, in `~/.local/bin`, `~/.npm-global/bin`, the
@@ -15,18 +15,36 @@
 //! - Homebrew casks, which link `claude` into `/opt/homebrew/bin` or
 //!   `/usr/local/bin`.
 //!
+//! Codex installs found:
+//! - the official shell installer's program under `~/.codex`:
+//!   `~/.codex/bin/codex` (older layout) and the current release link
+//!   `~/.codex/packages/standalone/current/bin/codex` (or its `codex`
+//!   alias), and its default launcher `~/.local/bin/codex`;
+//! - npm global installs, in `~/.local/bin`, `~/.npm-global/bin`, the
+//!   Homebrew prefixes' `bin` folders (`/opt/homebrew/bin`, `/usr/local/bin`)
+//!   and anywhere `codex` is on `PATH`;
+//! - Homebrew formulas, which link `codex` into `/opt/homebrew/bin` or
+//!   `/usr/local/bin`.
+//!
+//! Only the program paths above are looked at under `~/.codex` (the shell
+//! installer's program folders); its settings, history and sign-in files are
+//! never opened. A candidate whose real path is under a `.codex` folder
+//! outside `bin` or `packages/standalone` is refused before it is run.
+//!
 //! The program on `PATH` is looked at first, then the usual places, each
-//! distinct install once (by real path), up to [`MAX_INSTALLS`]. Each
-//! version is read with `claude --version` in a cleared environment with a
+//! distinct install once (by real path), up to [`MAX_INSTALLS`] per agent.
+//! Each version is read with `--version` in a cleared environment with a
 //! private throwaway home, config folder, cache folders and working folder
 //! under `scratch`, removed afterwards: nothing of the owner's home,
-//! settings or install is written.
+//! settings or install is written or read. For Codex, `CODEX_HOME` is the
+//! throwaway folder, never the owner's `~/.codex`.
 //!
-//! Any version at or above [`MIN_VERSION`] is supported; an older or
-//! unreadable one is not.
+//! Any Claude Code version at or above [`MIN_VERSION`] and any Codex version
+//! at or above [`MIN_CODEX_VERSION`] is supported; an older or unreadable one
+//! is not.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -38,7 +56,15 @@ pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 358);
 /// [`MIN_VERSION`] as text, for messages and tests.
 pub const MIN_VERSION_TEXT: &str = "2.1.358";
 
-/// The most installs listed and run together.
+/// The lowest Codex version Batonly serves (0.180.0 was the version tried;
+/// the ACP bridge itself accepts 0.166.0, but Batonly supports only the
+/// tried release or newer, as it does for Claude Code).
+pub const MIN_CODEX_VERSION: (u32, u32, u32) = (0, 180, 0);
+
+/// [`MIN_CODEX_VERSION`] as text, for messages and tests.
+pub const MIN_CODEX_VERSION_TEXT: &str = "0.180.0";
+
+/// The most installs listed and run together, per agent.
 pub const MAX_INSTALLS: usize = 5;
 
 /// How long all the version runs of one search may take together.
@@ -64,16 +90,57 @@ pub enum Verdict {
     NotChecked,
 }
 
-/// One Claude Code install found.
+/// Which agent an install belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Agent {
+    /// Claude Code.
+    ClaudeCode,
+    /// Codex.
+    Codex,
+}
+
+impl Agent {
+    /// The stable kebab-case ID used by the app and the finder interface.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The program name looked for.
+    #[must_use]
+    pub const fn program_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The minimum supported version of this agent.
+    #[must_use]
+    pub const fn min_version(self) -> (u32, u32, u32) {
+        match self {
+            Self::ClaudeCode => MIN_VERSION,
+            Self::Codex => MIN_CODEX_VERSION,
+        }
+    }
+}
+
+/// One agent install found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Found {
+    /// Which agent this install is.
+    pub kind: Agent,
     /// Its folder, for the person's own screen (the app keeps the program
     /// itself). Never logged.
     pub folder: String,
     /// The program itself (the path found, before following links).
     #[serde(skip)]
     pub program: PathBuf,
-    /// The version read from `claude --version`, when readable.
+    /// The version read from `<program> --version`, when readable.
     pub version: Option<String>,
     /// Whether Batonly serves this install.
     pub verdict: Verdict,
@@ -97,14 +164,113 @@ pub fn usual_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-/// One candidate program in `dir`, absolute, if there is one. On Windows
-/// the executable extensions are tried as everywhere else; macOS and Linux
-/// use `claude`.
-fn candidate_in(dir: &Path) -> Option<PathBuf> {
-    crate::runtime::program_files(&dir.join("claude"))
+/// The usual folders a person's Codex can be in, besides `PATH`:
+/// the shell installer's program folders under `~/.codex` (`bin` in the
+/// older layout, `packages/standalone/current` in the current one), its
+/// default launcher folder `~/.local/bin`, npm's `~/.npm-global/bin`, and
+/// Homebrew's two usual prefixes (`/opt/homebrew/bin`, `/usr/local/bin`).
+///
+/// Only the shell installer's program folders under `~/.codex` are listed;
+/// no settings, history or sign-in folder is ever looked in.
+#[must_use]
+pub fn usual_codex_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(home) = home.filter(|h| h.is_absolute()) {
+        out.push(home.join(".codex").join("bin"));
+        let standalone = home.join(".codex").join("packages").join("standalone");
+        out.push(standalone.join("current").join("bin"));
+        out.push(standalone.join("current"));
+        out.push(home.join(".local").join("bin"));
+        out.push(home.join(".npm-global").join("bin"));
+    }
+    out.push(PathBuf::from("/opt/homebrew/bin"));
+    out.push(PathBuf::from("/usr/local/bin"));
+    out
+}
+
+/// Whether `path` (or the real file it links to) is a safe Codex program
+/// path: anywhere outside a `.codex` folder, or inside `~/.codex/bin` or
+/// `~/.codex/packages/standalone`. The rest of `~/.codex` holds settings,
+/// history and sign-in files and is never treated as a program.
+#[must_use]
+pub fn codex_program_path_allowed(path: &Path) -> bool {
+    fn check(path: &Path) -> bool {
+        let mut components = path.components();
+        while let Some(component) = components.next() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            if name != ".codex" {
+                continue;
+            }
+            let next = match components.next() {
+                Some(Component::Normal(name)) => name.to_str(),
+                _ => None,
+            };
+            return match next {
+                Some("bin") => true,
+                Some("packages") => matches!(
+                    components.next(),
+                    Some(Component::Normal(name)) if name == "standalone"
+                ),
+                _ => false,
+            };
+        }
+        true
+    }
+    if !check(path) {
+        return false;
+    }
+    std::fs::canonicalize(path).map_or(true, |real| check(&real))
+}
+
+/// The `codex_program_dir` value for a shell-installed Codex program at
+/// `program`, for the box profile: the one program folder under `~/.codex`
+/// that profile must allow explicitly (`~/.codex/bin` or
+/// `~/.codex/packages/standalone`), following `program`'s links when the
+/// launcher sits elsewhere (such as `~/.local/bin/codex`). `None` when the
+/// program is not under `~/.codex` at all.
+#[must_use]
+pub fn codex_program_dir(program: &Path) -> Option<PathBuf> {
+    fn folder(path: &Path) -> Option<PathBuf> {
+        let mut root = PathBuf::new();
+        let mut components = path.components();
+        while let Some(component) = components.next() {
+            root.push(component.as_os_str());
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            if name != ".codex" {
+                continue;
+            }
+            return match components.next() {
+                Some(Component::Normal(next)) if next == "bin" => Some(root.join(next)),
+                Some(Component::Normal(next)) if next == "packages" => match components.next() {
+                    Some(Component::Normal(standalone)) if standalone == "standalone" => {
+                        Some(root.join(next).join(standalone))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+        }
+        None
+    }
+    folder(program).or_else(|| {
+        std::fs::canonicalize(program)
+            .ok()
+            .and_then(|real| folder(&real))
+    })
+}
+
+/// One candidate program named `name` in `dir`, absolute, if there is one.
+/// On Windows the executable extensions are tried as everywhere else.
+fn candidate_named_in(dir: &Path, name: &str, allowed: fn(&Path) -> bool) -> Option<PathBuf> {
+    crate::runtime::program_files(&dir.join(name))
         .into_iter()
         .find(|p| p.is_file())
         .and_then(|p| std::path::absolute(p).ok())
+        .filter(|p| allowed(p))
 }
 
 fn push_unique(out: &mut Vec<PathBuf>, seen: &mut Vec<PathBuf>, program: PathBuf, max: usize) {
@@ -124,11 +290,29 @@ fn push_unique(out: &mut Vec<PathBuf>, seen: &mut Vec<PathBuf>, program: PathBuf
 /// `max`. Nothing is run. A link and its target count once.
 #[must_use]
 pub fn locate(path_env: Option<&OsStr>, dirs: &[PathBuf], max: usize) -> Vec<PathBuf> {
+    locate_named("claude", path_env, dirs, max, |_| true)
+}
+
+/// Every distinct `codex` install to look at, like [`locate`]: candidates
+/// whose real path lies in a denied part of `~/.codex` (anything outside
+/// its `bin` or `packages/standalone` program folders) are left out.
+#[must_use]
+pub fn locate_codex(path_env: Option<&OsStr>, dirs: &[PathBuf], max: usize) -> Vec<PathBuf> {
+    locate_named("codex", path_env, dirs, max, codex_program_path_allowed)
+}
+
+fn locate_named(
+    name: &str,
+    path_env: Option<&OsStr>,
+    dirs: &[PathBuf],
+    max: usize,
+    allowed: fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
     if let Some(path) = path_env {
         for dir in std::env::split_paths(path).filter(|d| d.is_absolute()) {
-            if let Some(program) = candidate_in(&dir) {
+            if let Some(program) = candidate_named_in(&dir, name, allowed) {
                 push_unique(&mut out, &mut seen, program, max);
             }
             if out.len() >= max {
@@ -137,7 +321,7 @@ pub fn locate(path_env: Option<&OsStr>, dirs: &[PathBuf], max: usize) -> Vec<Pat
         }
     }
     for dir in dirs.iter().filter(|d| d.is_absolute()) {
-        if let Some(program) = candidate_in(dir) {
+        if let Some(program) = candidate_named_in(dir, name, allowed) {
             push_unique(&mut out, &mut seen, program, max);
         }
         if out.len() >= max {
@@ -163,7 +347,106 @@ pub fn find(
     budget: Duration,
     wait: Duration,
 ) -> Vec<Found> {
-    let places = locate(path_env, dirs, MAX_INSTALLS);
+    find_agent(Agent::ClaudeCode, path_env, dirs, scratch, budget, wait)
+}
+
+/// Find and judge up to [`MAX_INSTALLS`] Codex installs: `codex` on
+/// `path_env`, then `dirs` (see [`usual_codex_dirs`]). The same cleared
+/// environment, throwaway folders and timeouts as [`find`] apply; the
+/// owner's real `~/.codex` settings, history and sign-in are never read.
+#[must_use]
+pub fn find_codex(
+    path_env: Option<&OsStr>,
+    dirs: &[PathBuf],
+    scratch: &Path,
+    budget: Duration,
+    wait: Duration,
+) -> Vec<Found> {
+    find_agent(Agent::Codex, path_env, dirs, scratch, budget, wait)
+}
+
+/// Find one agent's installs, in order.
+#[must_use]
+pub fn find_agent(
+    agent: Agent,
+    path_env: Option<&OsStr>,
+    dirs: &[PathBuf],
+    scratch: &Path,
+    budget: Duration,
+    wait: Duration,
+) -> Vec<Found> {
+    let places = locate_named(
+        agent.program_name(),
+        path_env,
+        dirs,
+        MAX_INSTALLS,
+        match agent {
+            Agent::ClaudeCode => |_| true,
+            Agent::Codex => codex_program_path_allowed,
+        },
+    );
+    judge_places(agent, places, scratch, budget, wait)
+}
+
+/// Find both Claude Code and Codex in the given folders (Claude first, then
+/// Codex), sharing one `budget`. This is the finder interface setup uses so
+/// both agents are seen.
+#[must_use]
+pub fn find_both(
+    path_env: Option<&OsStr>,
+    claude_dirs: &[PathBuf],
+    codex_dirs: &[PathBuf],
+    scratch: &Path,
+    budget: Duration,
+    wait: Duration,
+) -> Vec<Found> {
+    let started = Instant::now();
+    let mut out = find_agent(
+        Agent::ClaudeCode,
+        path_env,
+        claude_dirs,
+        scratch,
+        budget,
+        wait,
+    );
+    let left = budget.saturating_sub(started.elapsed());
+    out.extend(find_agent(
+        Agent::Codex,
+        path_env,
+        codex_dirs,
+        scratch,
+        left,
+        wait,
+    ));
+    out
+}
+
+/// Find both Claude Code and Codex in their usual places for `home`.
+#[must_use]
+pub fn find_installed(
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    scratch: &Path,
+    budget: Duration,
+    wait: Duration,
+) -> Vec<Found> {
+    find_both(
+        path_env,
+        &usual_dirs(home),
+        &usual_codex_dirs(home),
+        scratch,
+        budget,
+        wait,
+    )
+}
+
+fn judge_places(
+    agent: Agent,
+    places: Vec<PathBuf>,
+    scratch: &Path,
+    budget: Duration,
+    wait: Duration,
+) -> Vec<Found> {
     let started = Instant::now();
     let wait = wait.min(VERSION_WAIT);
     let mut out = Vec::with_capacity(places.len());
@@ -172,9 +455,9 @@ pub fn find(
         let (version, verdict) = if left < Duration::from_secs(1) {
             (None, Verdict::NotChecked)
         } else {
-            match read_version(&program, scratch, wait.min(left)) {
+            match read_version_for(agent, &program, scratch, wait.min(left)) {
                 Ok(version) => {
-                    let verdict = standing(Some(&version));
+                    let verdict = standing_for(agent, Some(&version));
                     (Some(version), verdict)
                 }
                 Err(_) => (None, Verdict::Unknown),
@@ -189,6 +472,7 @@ pub fn find(
             })
             .unwrap_or_default();
         out.push(Found {
+            kind: agent,
             folder,
             program,
             version,
@@ -210,8 +494,37 @@ pub fn find(
 /// times out, or prints no readable version. The message names no path of
 /// the owner's.
 pub fn read_version(program: &Path, scratch: &Path, wait: Duration) -> Result<String, String> {
+    read_version_for(Agent::ClaudeCode, program, scratch, wait)
+}
+
+/// Read `program --version` for Codex without reading or writing anything of
+/// the owner's: a cleared environment, a throwaway `HOME` and `CODEX_HOME`
+/// (never the owner's `~/.codex`), XDG folders, temporary folder and working
+/// folder under `scratch`. The output's version token (for example
+/// `0.180.0`) is returned.
+///
+/// # Errors
+///
+/// The throwaway folder cannot be made, the program cannot run, fails or
+/// times out, or prints no readable version. The message names no path of
+/// the owner's.
+pub fn read_codex_version(
+    program: &Path,
+    scratch: &Path,
+    wait: Duration,
+) -> Result<String, String> {
+    read_version_for(Agent::Codex, program, scratch, wait)
+}
+
+fn read_version_for(
+    agent: Agent,
+    program: &Path,
+    scratch: &Path,
+    wait: Duration,
+) -> Result<String, String> {
+    let name = agent.program_name();
     let dir = scratch.join(format!(
-        "claude-version-{}",
+        "{name}-version-{}",
         crate::ids::new_id().replace(|c: char| !c.is_ascii_alphanumeric(), "")
     ));
     batonly_relay_client::device_dir::private_dir(&dir)
@@ -234,7 +547,6 @@ pub fn read_version(program: &Path, scratch: &Path, wait: Duration) -> Result<St
         c.arg("--version")
             .env_clear()
             .env("HOME", dir.join("home"))
-            .env("CLAUDE_CONFIG_DIR", dir.join("config"))
             .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
             .env("XDG_DATA_HOME", dir.join("xdg-data"))
             .env("XDG_CACHE_HOME", dir.join("xdg-cache"))
@@ -246,14 +558,26 @@ pub fn read_version(program: &Path, scratch: &Path, wait: Duration) -> Result<St
             .env("TZ", "UTC")
             .env("TERM", "dumb")
             .env("NO_COLOR", "1")
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_AUTOUPDATER", "1")
-            .env("CLAUDE_CODE_DISABLE_AUTOUPDATER", "1")
-            .env("CLAUDE_CODE_DISABLE_TELEMETRY", "1")
             .current_dir(dir.join("work"));
+        match agent {
+            Agent::ClaudeCode => {
+                c.env("CLAUDE_CONFIG_DIR", dir.join("config"))
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+                    .env("CLAUDE_CODE_DISABLE_AUTOUPDATER", "1")
+                    .env("CLAUDE_CODE_DISABLE_TELEMETRY", "1");
+            }
+            Agent::Codex => {
+                c.env("CODEX_HOME", dir.join("config"))
+                    .env("CODEX_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+                    .env("CODEX_DISABLE_TELEMETRY", "1")
+                    .env("CODEX_DISABLE_UPDATE_CHECK", "1");
+            }
+        }
         set_path(&mut c, program);
-        let out = crate::runtime::hermes::version::run_within(c, "claude --version", wait)?;
-        parse_output(&out).ok_or_else(|| "claude --version gave no version".to_owned())
+        let out =
+            crate::runtime::hermes::version::run_within(c, &format!("{name} --version"), wait)?;
+        parse_output(&out).ok_or_else(|| format!("{name} --version gave no version"))
     };
     let out = run();
     let _ = std::fs::remove_dir_all(&dir);
@@ -343,13 +667,28 @@ pub fn version_number(version: &str) -> Option<(u32, u32, u32)> {
 /// is unknown.
 #[must_use]
 pub fn standing(version: Option<&str>) -> Verdict {
+    standing_for(Agent::ClaudeCode, version)
+}
+
+/// Whether `version` is at or above [`MIN_CODEX_VERSION`]. A pre-release of
+/// the minimum (`0.180.0-alpha.1`) is older than the minimum; an unreadable
+/// one is unknown.
+#[must_use]
+pub fn standing_codex(version: Option<&str>) -> Verdict {
+    standing_for(Agent::Codex, version)
+}
+
+/// Whether `version` is at or above `agent`'s minimum.
+#[must_use]
+pub fn standing_for(agent: Agent, version: Option<&str>) -> Verdict {
+    let minimum = agent.min_version();
     let Some(version) = version else {
         return Verdict::Unknown;
     };
     let Some(number) = version_number(version) else {
         return Verdict::Unknown;
     };
-    if number < MIN_VERSION {
+    if number < minimum {
         return Verdict::TooOld;
     }
     let normalized = version
@@ -359,7 +698,7 @@ pub fn standing(version: Option<&str>) -> Verdict {
     let prerelease = normalized
         .find(['-', '+'])
         .is_some_and(|i| normalized.as_bytes()[i] == b'-');
-    if number == MIN_VERSION && prerelease {
+    if number == minimum && prerelease {
         Verdict::TooOld
     } else {
         Verdict::Supported
@@ -641,6 +980,508 @@ mod tests {
             "something in the owner's home changed"
         );
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_usual_places_cover_codex_shell_installer_npm_and_homebrew() {
+        let home = if cfg!(windows) {
+            Path::new(r"C:\Users\alex")
+        } else {
+            Path::new("/Users/alex")
+        };
+        let standalone = home.join(".codex").join("packages").join("standalone");
+        assert_eq!(
+            usual_codex_dirs(Some(home)),
+            vec![
+                home.join(".codex").join("bin"),
+                standalone.join("current").join("bin"),
+                standalone.join("current"),
+                home.join(".local").join("bin"),
+                home.join(".npm-global").join("bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+        assert_eq!(
+            usual_codex_dirs(None),
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+        assert_eq!(
+            usual_codex_dirs(Some(Path::new("relative/home"))),
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_codex_minimum_is_0_180_0() {
+        assert_eq!(
+            version_number(MIN_CODEX_VERSION_TEXT),
+            Some(MIN_CODEX_VERSION)
+        );
+        assert_eq!(standing_codex(None), Verdict::Unknown);
+        for old in [
+            "0.0.1",
+            "0.166.0",
+            "0.179.9",
+            "0.180.0-alpha.1",
+            "0.180.0-beta.1",
+            "v0.179.9",
+        ] {
+            assert_eq!(standing_codex(Some(old)), Verdict::TooOld, "{old}");
+        }
+        for ok in [
+            "0.180.0",
+            "0.180.1",
+            "0.181.0",
+            "1.0.0",
+            "v0.180.0",
+            "0.180.0+build.1",
+            "0.180.1-beta.1",
+        ] {
+            assert_eq!(standing_codex(Some(ok)), Verdict::Supported, "{ok}");
+        }
+        for bad in ["", "0.180", "0.180.x", "0.180.0.1", "Codex", "0.180.٣"] {
+            assert_eq!(standing_codex(Some(bad)), Verdict::Unknown, "{bad}");
+        }
+        assert_eq!(Agent::ClaudeCode.id(), "claude-code");
+        assert_eq!(Agent::Codex.id(), "codex");
+    }
+
+    #[test]
+    fn codex_version_output_is_parsed_safely() {
+        assert_eq!(
+            parse_output("codex-cli 0.180.0\n"),
+            Some("0.180.0".to_owned())
+        );
+        assert_eq!(parse_output("codex 0.181.1\n"), Some("0.181.1".to_owned()));
+        assert_eq!(parse_output("Codex\n"), None);
+        assert_eq!(parse_output("0.180.0\u{1b}[31m\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_shell_installer_program_is_found_and_config_is_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let release = home.join(".codex/packages/standalone/releases/0.180.0");
+        let real = release.join("bin/codex");
+        exe(&real, "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+        std::fs::create_dir_all(home.join(".codex/packages/standalone")).unwrap();
+        std::os::unix::fs::symlink(
+            "releases/0.180.0",
+            home.join(".codex/packages/standalone/current"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("bin/codex", release.join("codex")).unwrap();
+        // The shell installer's default launcher sits in ~/.local/bin.
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(
+            home.join(".codex/packages/standalone/current/bin/codex"),
+            home.join(".local/bin/codex"),
+        )
+        .unwrap();
+        // Planted owner secrets beside the program: unreadable and never read.
+        let auth = home.join(".codex/auth.json");
+        let config = home.join(".codex/config.toml");
+        let history = home.join(".codex/sessions/2026/old.jsonl");
+        std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+        std::fs::write(&auth, "secret-token").unwrap();
+        std::fs::write(&config, "model = \"x\"").unwrap();
+        std::fs::write(&history, "history").unwrap();
+        for p in [&auth, &config, &history] {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let before = tree(&home);
+        let dirs: Vec<_> = usual_codex_dirs(Some(&home))
+            .into_iter()
+            .filter(|d| d.starts_with(root.path()))
+            .collect();
+        let found = find_codex(
+            None,
+            &dirs,
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_secs(10),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Agent::Codex);
+        assert_eq!(
+            found[0].program,
+            home.join(".codex/packages/standalone/current/bin/codex")
+        );
+        assert_eq!(found[0].version.as_deref(), Some("0.180.0"));
+        assert_eq!(found[0].verdict, Verdict::Supported);
+        assert_eq!(
+            codex_program_dir(&found[0].program),
+            Some(home.join(".codex/packages/standalone"))
+        );
+        assert_eq!(tree(&home), before, "the owner's .codex changed");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        // The same program through the launcher link has the same profile folder.
+        assert_eq!(
+            codex_program_dir(&home.join(".local/bin/codex")),
+            Some(home.join(".codex/packages/standalone"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_old_shell_layout_legacy_path_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let real = home.join(".codex/packages/standalone/releases/0.180.0/bin/codex");
+        exe(&real, "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+        std::fs::create_dir_all(home.join(".codex/bin")).unwrap();
+        std::os::unix::fs::symlink(&real, home.join(".codex/bin/codex")).unwrap();
+        let dirs: Vec<_> = usual_codex_dirs(Some(&home))
+            .into_iter()
+            .filter(|d| d.starts_with(root.path()))
+            .collect();
+        let found = find_codex(
+            None,
+            &dirs,
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_secs(10),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].program, home.join(".codex/bin/codex"));
+        assert_eq!(found[0].version.as_deref(), Some("0.180.0"));
+        assert_eq!(found[0].verdict, Verdict::Supported);
+        assert_eq!(
+            codex_program_dir(&found[0].program),
+            Some(home.join(".codex/bin"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_finds_npm_homebrew_and_reports_old_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        // npm global layout: bin/codex -> @openai/codex/bin/codex.js (env node).
+        let prefix = home.join(".npm-global");
+        let pkg = prefix.join("lib/node_modules/@openai/codex");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"@openai/codex","version":"0.180.1"}"#,
+        )
+        .unwrap();
+        exe(&pkg.join("bin/codex.js"), "#!/usr/bin/env node\n");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::os::unix::fs::symlink(
+            "../lib/node_modules/@openai/codex/bin/codex.js",
+            prefix.join("bin/codex"),
+        )
+        .unwrap();
+        exe(
+            &prefix.join("bin/node"),
+            "#!/bin/sh\nif [ \"$2\" = --version ]; then echo 'codex-cli 0.180.1'; else exit 2; fi\n",
+        );
+        // Homebrew cellar layout.
+        let brew = root.path().join("opt/homebrew/bin");
+        let cellar = root
+            .path()
+            .join("opt/homebrew/Cellar/codex/0.181.0/bin/codex");
+        exe(&cellar, "#!/bin/sh\necho 'codex-cli 0.181.0'\n");
+        std::fs::create_dir_all(&brew).unwrap();
+        std::os::unix::fs::symlink(&cellar, brew.join("codex")).unwrap();
+        // A too-old install.
+        let old = root.path().join("old/bin/codex");
+        exe(&old, "#!/bin/sh\necho 'codex-cli 0.179.9'\n");
+        let dirs = vec![
+            home.join(".npm-global/bin"),
+            brew.clone(),
+            old.parent().unwrap().to_path_buf(),
+        ];
+        let found = find_codex(
+            None,
+            &dirs,
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_secs(10),
+        );
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].program, home.join(".npm-global/bin/codex"));
+        assert_eq!(found[0].version.as_deref(), Some("0.180.1"));
+        assert_eq!(found[0].verdict, Verdict::Supported);
+        assert_eq!(found[1].program, brew.join("codex"));
+        assert_eq!(found[1].version.as_deref(), Some("0.181.0"));
+        assert_eq!(found[1].verdict, Verdict::Supported);
+        assert_eq!(found[2].program, old);
+        assert_eq!(found[2].version.as_deref(), Some("0.179.9"));
+        assert_eq!(found[2].verdict, Verdict::TooOld);
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn codex_version_read_uses_a_private_home_and_a_cleared_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = root.path().join("owner");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let program = owner.join(".codex/bin/codex");
+        let seen = root.path().join("seen-env");
+        let owner_home = owner.display().to_string();
+        let owner_codex = owner.join(".codex").display().to_string();
+        exe(
+            &program,
+            &format!(
+                "#!/bin/sh\n[ \"$HOME\" != '{owner_home}' ] || exit 20\n[ -n \"$CODEX_HOME\" ] && [ \"$CODEX_HOME\" != '{owner_codex}' ] || exit 21\n[ \"$CODEX_DISABLE_NONESSENTIAL_TRAFFIC\" = 1 ] || exit 22\n[ \"$CODEX_DISABLE_TELEMETRY\" = 1 ] || exit 23\n[ \"$CODEX_DISABLE_UPDATE_CHECK\" = 1 ] || exit 24\n[ \"$DISABLE_AUTOUPDATER\" = 1 ] || exit 25\n[ -z \"$CLAUDE_CONFIG_DIR\" ] || exit 26\nenv | sort > '{seen}'\ntouch \"$HOME/wrote-home\" || exit 27\ntouch \"$CODEX_HOME/wrote-config\" || exit 28\necho 'codex-cli 0.180.0'\n",
+                seen = seen.display(),
+            ),
+        );
+        std::fs::create_dir_all(owner.join(".codex")).unwrap();
+        std::fs::write(owner.join(".codex/config.toml"), "keep").unwrap();
+        std::fs::write(owner.join(".codex/auth.json"), "keep").unwrap();
+        let before = tree(&owner);
+        let found = find_codex(
+            None,
+            &[owner.join(".codex/bin")],
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_secs(10),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].version.as_deref(), Some("0.180.0"));
+        assert_eq!(found[0].verdict, Verdict::Supported);
+        assert_eq!(tree(&owner), before, "the owner's .codex changed");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        let env = std::fs::read_to_string(&seen).unwrap();
+        let names: Vec<&str> = env
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(k, _)| k))
+            .collect();
+        for key in [
+            "HOME",
+            "CODEX_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "LANG",
+            "TZ",
+            "TERM",
+            "NO_COLOR",
+            "DISABLE_AUTOUPDATER",
+            "CODEX_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CODEX_DISABLE_TELEMETRY",
+            "CODEX_DISABLE_UPDATE_CHECK",
+            "PATH",
+        ] {
+            assert!(names.contains(&key), "missing {key} in {names:?}");
+        }
+        // Only the cleared, named environment (plus what /bin/sh itself adds).
+        for name in &names {
+            assert!(
+                matches!(
+                    *name,
+                    "HOME"
+                        | "CODEX_HOME"
+                        | "XDG_CONFIG_HOME"
+                        | "XDG_DATA_HOME"
+                        | "XDG_CACHE_HOME"
+                        | "XDG_STATE_HOME"
+                        | "TMPDIR"
+                        | "TMP"
+                        | "TEMP"
+                        | "LANG"
+                        | "TZ"
+                        | "TERM"
+                        | "NO_COLOR"
+                        | "DISABLE_AUTOUPDATER"
+                        | "CODEX_DISABLE_NONESSENTIAL_TRAFFIC"
+                        | "CODEX_DISABLE_TELEMETRY"
+                        | "CODEX_DISABLE_UPDATE_CHECK"
+                        | "PATH"
+                        | "PWD"
+                        | "SHLVL"
+                        | "_"
+                        | "OLDPWD"
+                ),
+                "unexpected inherited environment variable {name}"
+            );
+        }
+        let codex_home = env
+            .lines()
+            .find_map(|line| line.strip_prefix("CODEX_HOME="))
+            .expect("CODEX_HOME");
+        assert!(
+            codex_home.starts_with(&scratch.display().to_string()),
+            "{env}"
+        );
+        assert_ne!(codex_home, owner.join(".codex").display().to_string());
+        let home_value = env
+            .lines()
+            .find_map(|line| line.strip_prefix("HOME="))
+            .expect("HOME");
+        assert!(
+            home_value.starts_with(&scratch.display().to_string()),
+            "{env}"
+        );
+        assert_ne!(home_value, owner.display().to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_hostile_paths_and_symlinks_are_not_treated_as_programs() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let marker = root.path().join("ran");
+        let secret_script = format!(
+            "#!/bin/sh\ntouch '{}'\necho 'codex-cli 0.180.0'\n",
+            marker.display()
+        );
+        // A link in the program folder pointing at the owner's sign-in/config.
+        std::fs::create_dir_all(home.join(".codex/bin")).unwrap();
+        exe(&home.join(".codex/auth.json"), &secret_script);
+        std::os::unix::fs::symlink(home.join(".codex/auth.json"), home.join(".codex/bin/codex"))
+            .unwrap();
+        // A launcher link outside ~/.codex pointing into its private files.
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        exe(&home.join(".codex/config.toml"), &secret_script);
+        std::os::unix::fs::symlink(
+            home.join(".codex/config.toml"),
+            home.join(".local/bin/codex"),
+        )
+        .unwrap();
+        // Directory, dangling link and loop are not files.
+        std::fs::create_dir_all(home.join(".npm-global/bin/codex")).unwrap();
+        std::os::unix::fs::symlink(
+            home.join("missing-codex"),
+            home.join(".codex/packages-target"),
+        )
+        .unwrap();
+        let loop_dir = home.join(".codex/loop");
+        std::fs::create_dir_all(&loop_dir).unwrap();
+        std::os::unix::fs::symlink(loop_dir.join("b"), loop_dir.join("codex")).unwrap();
+        std::os::unix::fs::symlink(loop_dir.join("codex"), loop_dir.join("b")).unwrap();
+        let dirs: Vec<_> = usual_codex_dirs(Some(&home))
+            .into_iter()
+            .filter(|d| d.starts_with(root.path()))
+            .collect();
+        assert_eq!(
+            locate_codex(None, &dirs, MAX_INSTALLS),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            find_codex(
+                None,
+                &dirs,
+                &scratch,
+                SEARCH_BUDGET,
+                Duration::from_secs(10)
+            ),
+            Vec::<Found>::new()
+        );
+        assert!(!marker.exists(), "a config/sign-in file was run");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        assert!(!codex_program_path_allowed(&home.join(".codex/auth.json")));
+        assert!(!codex_program_path_allowed(&home.join(".codex/sessions/a")));
+        assert!(!codex_program_path_allowed(&home.join(".codex/bin/codex")));
+        let ok = home.join(".codex/bin/codex-ok");
+        exe(&ok, "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+        assert!(codex_program_path_allowed(&ok));
+        assert!(codex_program_path_allowed(
+            &home.join(".codex/packages/standalone/current/bin/codex")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_hanging_program_times_out_and_a_zero_budget_is_not_checked() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let bin = home.join(".codex/bin");
+        // Hanging `codex --version` is killed at the wait and unknown.
+        exe(&bin.join("codex"), "#!/bin/sh\nexec sleep 30\n");
+        let started = Instant::now();
+        let found = find_codex(
+            None,
+            std::slice::from_ref(&bin),
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_millis(300),
+        );
+        assert_eq!(
+            (found[0].version.as_deref(), found[0].verdict),
+            (None, Verdict::Unknown)
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+        // No budget: listed, not run.
+        let marker = root.path().join("ran");
+        exe(
+            &bin.join("codex"),
+            &format!(
+                "#!/bin/sh\ntouch '{}'\necho 'codex-cli 0.180.0'\n",
+                marker.display()
+            ),
+        );
+        let found = find_codex(
+            None,
+            std::slice::from_ref(&bin),
+            &scratch,
+            Duration::ZERO,
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            (found[0].version.as_deref(), found[0].verdict),
+            (None, Verdict::NotChecked)
+        );
+        assert!(!marker.exists());
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_both_lists_claude_and_codex_installs() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let claude = home.join(".local/bin/claude");
+        exe(&claude, "#!/bin/sh\necho '2.1.358 (Claude Code)'\n");
+        let codex = home.join(".codex/bin/codex");
+        exe(&codex, "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+        let claude_dir = claude.parent().unwrap().to_path_buf();
+        let codex_dir = codex.parent().unwrap().to_path_buf();
+        let found = find_both(
+            None,
+            std::slice::from_ref(&claude_dir),
+            std::slice::from_ref(&codex_dir),
+            &scratch,
+            SEARCH_BUDGET,
+            Duration::from_secs(10),
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].kind, Agent::ClaudeCode);
+        assert_eq!(found[0].version.as_deref(), Some("2.1.358"));
+        assert_eq!(found[1].kind, Agent::Codex);
+        assert_eq!(found[1].version.as_deref(), Some("0.180.0"));
+        assert!(found.iter().all(|f| f.verdict == Verdict::Supported));
     }
 
     #[cfg(unix)]

@@ -193,15 +193,25 @@ impl MacBoxLauncher {
             resolve_launcher_dir(&request.signin_folder, "sharing sign-in folder")?;
         request.skills_folder =
             resolve_launcher_leaf(&request.skills_folder, "switched-on skills folder")?;
-        request.agent_program = resolve_agent_program(&request.real_home, &request.agent_program)?;
         if let Some(dir) = request.codex_program_dir.take() {
             request.codex_program_dir = Some(resolve_launcher_leaf(&dir, "codex program folder")?);
         }
+        request.agent_program = resolve_agent_program(
+            &request.real_home,
+            request.agent,
+            &request.agent_program,
+            request.codex_program_dir.as_deref(),
+        )?;
         let session_root = resolve_launcher_dir(&self.session_root, "session folder")?;
 
         // Validate the complete request before creating any folder.
         render_profile(&request)?;
-        validate_agent_program(&request.real_home, &request.agent_program)?;
+        validate_agent_program(
+            &request.real_home,
+            request.agent,
+            &request.agent_program,
+            request.codex_program_dir.as_deref(),
+        )?;
         Self::validate_session_root(&request, &session_root)?;
 
         let settings =
@@ -470,12 +480,22 @@ fn resolve_launcher_leaf(path: &Path, label: &str) -> Result<PathBuf, BoxError> 
     Ok(parent.join(name))
 }
 
-fn resolve_agent_program(real_home: &Path, program: &Path) -> Result<PathBuf, BoxError> {
-    validate_agent_program(real_home, program)?;
+fn resolve_agent_program(
+    real_home: &Path,
+    agent: ProfileAgent,
+    program: &Path,
+    codex_program_dir: Option<&Path>,
+) -> Result<PathBuf, BoxError> {
+    validate_agent_program(real_home, agent, program, codex_program_dir)?;
     resolve_launcher_leaf(program, "agent program")
 }
 
-fn validate_agent_program(real_home: &Path, program: &Path) -> Result<(), BoxError> {
+fn validate_agent_program(
+    real_home: &Path,
+    agent: ProfileAgent,
+    program: &Path,
+    codex_program_dir: Option<&Path>,
+) -> Result<(), BoxError> {
     validate_box_path("agent program", program)?;
     let metadata = fs::metadata(program).map_err(|_| {
         BoxError::Invalid(format!("agent program not found: {}", program.display()))
@@ -493,7 +513,16 @@ fn validate_agent_program(real_home: &Path, program: &Path) -> Result<(), BoxErr
         )));
     }
     let canonical = fs::canonicalize(program)?;
-    reject_inside_sensitive(real_home, &canonical, "agent program")?;
+    // Codex installed by its shell installer is allowed only inside the one
+    // explicit program folder under ~/.codex; every other sensitive folder
+    // still refuses it.
+    let covered_by_codex_program_dir = agent == ProfileAgent::Codex
+        && codex_program_dir
+            .and_then(|dir| fs::canonicalize(dir).ok())
+            .is_some_and(|dir| canonical.starts_with(&dir));
+    if !covered_by_codex_program_dir {
+        reject_inside_sensitive(real_home, &canonical, "agent program")?;
+    }
     Ok(())
 }
 
