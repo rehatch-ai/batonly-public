@@ -1,8 +1,8 @@
 // The words on a card in the friend's hand (C34). One place, so Dee's words are changed here and nowhere else.
 // Every line below is quoted from the phase plan (C23, C33, C34, C36, C41) or is Dee's (C38: the friend's file, 15 Dec),
 // except the progress, cancel and cancelled lines, which are plain working words until Dee gives final ones;
-// the older limits and refusals are kept while the page's effective limit is the relay's 16 KiB text documents (the
-// core accepts 64 MiB of any type, but the relay still caps a page's upload at 16 KiB until the relay-setting slice).
+// the older limits and refusals are kept while the page's effective limit is its 16 KiB text-document guard (the
+// core and relay now accept 64 MiB of any type by default, but page/connector wiring for larger files is a later slice).
 //
 // OPEN_WORDS lists what the plan does not give yet. Until Dee gives them, the page shows nothing for them
 // (no text), and the PR says so. Do not fill them in from here.

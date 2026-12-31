@@ -592,8 +592,32 @@ impl ClaudeRunner {
         let token_expired_before_run = token_expires_at_ms.is_some_and(|expiry| expiry <= now_ms);
 
         let tmp_dir = context.settings_home.join("tmp");
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| RunnerError::Io(format!("create {}: {e}", tmp_dir.display())))?;
+        match fs::symlink_metadata(&tmp_dir) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(RunnerError::Io(format!(
+                    "settings temp folder {} is not a real directory",
+                    tmp_dir.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&tmp_dir)
+                    .map_err(|e| RunnerError::Io(format!("create {}: {e}", tmp_dir.display())))?;
+            }
+            Err(error) => {
+                return Err(RunnerError::Io(format!(
+                    "reading {}: {error}",
+                    tmp_dir.display()
+                )));
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                RunnerError::Io(format!("set permissions on {}: {e}", tmp_dir.display()))
+            })?;
+        }
 
         let mut gate_lease = self
             .gate

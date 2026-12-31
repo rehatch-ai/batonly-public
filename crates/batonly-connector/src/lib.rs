@@ -59,6 +59,7 @@ pub mod blob;
 pub mod box_live;
 pub mod box_probe;
 pub mod box_skills;
+pub mod box_task_control;
 pub mod cards;
 pub mod clock;
 pub mod config_backup;

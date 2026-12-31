@@ -1553,3 +1553,91 @@ async fn shared_task_runner_runs_with_paths_and_stops() {
     assert_eq!(gate2.opens(), 1);
     assert_eq!(gate2.closes(), 1);
 }
+
+#[tokio::test]
+async fn dropped_task_future_releases_the_gate_lease() {
+    let fixture = Fixture::new();
+    let log = sh_quote(fixture.log.to_str().expect("log"));
+    fixture.write_raw_cli(&format!(
+        "#!/bin/sh\nLOG={log}\nprintf ready > \"$LOG/ready.txt\"\nexec sleep 30\n"
+    ));
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(18443));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let skills = Arc::new(skills(&fixture));
+    let runner = Arc::new(make_runner(
+        &fixture,
+        launcher,
+        gate.clone(),
+        sign_in,
+        skills,
+    ));
+    let task = fixture.task("drop me", Vec::new());
+    let handle = tokio::spawn(async move { runner.run_task(task, RunControl::new()).await });
+    let mut ready = false;
+    for _ in 0..200 {
+        if fixture.log.join("ready.txt").exists() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ready, "fake CLI did not start");
+    assert_eq!(gate.opens(), 1);
+    handle.abort();
+    let _ = handle.await;
+    let mut closed = false;
+    for _ in 0..200 {
+        if gate.closes() == 1 {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        closed,
+        "dropping the task future must release the gate lease"
+    );
+}
+
+#[tokio::test]
+async fn source_symlink_in_switched_on_skills_is_refused() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf ran > \"$LOG/ran.txt\"\nprintf 'answer' > \"$OUT\"\n");
+    let secret = fixture.outside.join("secret.txt");
+    fs::write(&secret, b"do not copy").expect("secret");
+    std::os::unix::fs::symlink(
+        &secret,
+        fixture.skills_folder.join("read-file").join("leak.txt"),
+    )
+    .expect("symlink");
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let error = run(&runner, fixture.task("copy", Vec::new()))
+        .await
+        .expect_err("source symlink");
+    assert!(matches!(error, RunnerError::Skills(_)), "{error:?}");
+    assert_eq!(gate.opens(), 0);
+    assert!(!fixture.log.join("ran.txt").exists());
+    assert!(
+        !fixture
+            .settings
+            .join("codex/skills/read-file/leak.txt")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn symlinked_parent_cannot_hide_a_friend_folder_inside_the_settings_home() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf ran > \"$LOG/ran.txt\"\nprintf 'answer' > \"$OUT\"\n");
+    std::os::unix::fs::symlink(&fixture.settings, fixture.root.join("settings-alias"))
+        .expect("symlink");
+    let mut nested = fixture.task("nested via link", Vec::new());
+    nested.friend_folder = fixture.root.join("settings-alias").join("friend-a");
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let error = run(&runner, nested).await.expect_err("symlinked ancestor");
+    assert!(matches!(error, RunnerError::InvalidLayout(_)), "{error:?}");
+    assert_eq!(gate.opens(), 0);
+    assert!(!fixture.settings.join("friend-a").exists());
+}
+

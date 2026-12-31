@@ -1,5 +1,5 @@
 // The page's effective file limits: 16 KiB text documents by default and even when the loaded core advertises its
-// 64 MiB any-type cap, because the relay still refuses a page's upload over 16 KiB until the relay-setting slice.
+// 64 MiB any-type cap, because the page keeps its 16 KiB guard until the page/connector wiring slice (the relay default is now 64 MiB).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -7,7 +7,7 @@ import {
   fileByteSize, fileRulesFromCore, fileSizeLabel, makeFileRules,
 } from '../file-rules.mjs';
 
-test('the default and fallback match the effective relay limit: 16 KiB text documents only', () => {
+test('the default and fallback match the page guard: 16 KiB text documents only', () => {
   assert.equal(RELAY_PAGE_FILE_MAX_BYTES, 16 * 1024);
   assert.deepEqual(FRIEND_FILE_RULES, { maxBytes: 16 * 1024, anyType: false, maxNameBytes: 255 });
   assert.deepEqual(EFFECTIVE_PAGE_FILE_RULES, { maxBytes: 16 * 1024, anyType: false, maxNameBytes: 255 });
@@ -40,15 +40,15 @@ test('size is checked first, then the name, including C1 and bidi controls', () 
   assert.equal(fileByteSize({}), 0);
 });
 
-test('the page caps the core 64 MiB cap to the relay 16 KiB effective limit and never advertises any type yet', () => {
-  // The loaded core now reports 64 MiB (friend_file_max_bytes) and no any-type flag; the relay still caps at 16 KiB.
+test('the page caps the core 64 MiB cap to its 16 KiB guard and never advertises any type yet', () => {
+  // The loaded core now reports 64 MiB (friend_file_max_bytes) and no any-type flag; the page keeps its 16 KiB guard.
   const pr150Core = { call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) };
   assert.deepEqual(fileRulesFromCore(pr150Core), FRIEND_FILE_RULES);
   assert.equal(fileRulesFromCore(pr150Core).maxBytes, 16 * 1024);
   assert.equal(fileRulesFromCore(pr150Core).anyType, false);
   assert.equal(checkFile({ name: 'notes.txt', size: 16 * 1024 + 1 }, fileRulesFromCore(pr150Core)), 'file.too_large');
   assert.equal(checkFile({ name: 'notes.txt', size: 16 * 1024 }, fileRulesFromCore(pr150Core)), null);
-  // A future any-type field from the core is not advertised on the page yet (relay setting still 16 KiB).
+  // A future any-type field from the core is not advertised on the page yet (the page guard is still 16 KiB).
   assert.deepEqual(
     fileRulesFromCore({ call: () => ({ friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true }) }),
     FRIEND_FILE_RULES,
