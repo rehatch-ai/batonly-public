@@ -550,12 +550,16 @@ impl LiveDaemonRunner {
     }
 }
 
+#[cfg(unix)]
 fn project_private_dir(dir: &Path) -> Result<(), TaskError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
+fn project_private_dir(_dir: &Path) -> Result<(), TaskError> {
     Ok(())
 }
 
