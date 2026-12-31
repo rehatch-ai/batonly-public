@@ -262,8 +262,11 @@ pub struct BrowserConfig {
     pub file_max_ttl_secs: u64,
 }
 
-/// N22's size for a friend's file: 16 KiB of text, "about 5 pages".
-pub const BROWSER_FILE_MAX_BYTES: u64 = batonly_core::file::FRIEND_FILE_MAX_BYTES;
+/// The hosted relay's current page-upload cap: 16 KiB of text, "about 5
+/// pages" (N22). The Phase 3 friend-file cap is
+/// `batonly_core::file::FRIEND_FILE_MAX_BYTES` (64 MiB of any type); a
+/// relay setting change switches to it separately.
+pub const BROWSER_FILE_MAX_BYTES: u64 = 16 * 1024;
 /// N22's longest hold for a friend's file at the relay: 7 days.
 pub const BROWSER_FILE_MAX_TTL_SECS: u64 = 7 * 24 * 3600;
 

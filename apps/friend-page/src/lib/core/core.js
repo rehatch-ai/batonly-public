@@ -142,10 +142,10 @@ class Core {
 
   /**
    * Check and seal a friend's file (a File, or {name, bytes}) for the
-   * owner's computer. Returns {handle, ciphertext (Uint8Array), size,
-   * media_type}: upload the ciphertext, then name the handle in sealWith.
-   * Throws CoreError file.too_large, file.name, file.kind or file.not_text
-   * before anything is sealed.
+   * owner's computer. Any type is opaque bytes; zero bytes is allowed.
+   * Returns {handle, ciphertext (Uint8Array), size, media_type}: upload the
+   * ciphertext, then name the handle in sealWith. Throws CoreError
+   * file.too_large or file.name before anything is sealed.
    */
   async sealFile(file) {
     const max = this.call("info").friend_file_max_bytes;
@@ -157,7 +157,7 @@ class Core {
     }
     const size = isBlob ? file.size : file.bytes.byteLength;
     // Before the file is read: a large file is never loaded.
-    if (size > max) throw new CoreError("file.too_large", "the file is over 16 KiB");
+    if (size > max) throw new CoreError("file.too_large", "the file is over the size limit");
     const raw = isBlob ? await file.arrayBuffer() : file.bytes;
     const bytes = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : new Uint8Array(raw);
     const data = toB64u(bytes);

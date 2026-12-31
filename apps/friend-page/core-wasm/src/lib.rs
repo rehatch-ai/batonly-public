@@ -35,10 +35,11 @@
 //!   `grant_accept`, `card_verify`: the owner's signed grant and Agent Card
 //!   (C67, `invite.rs`).
 //!
-//! **Files (C68, N22).** A file's content key is made and kept here, like
-//! the encryption key; no call gives it to the page's script. `file_seal` checks the file
-//! (`batonly_core::file::check_friend_file`: 16 KiB, a text document by its
-//! name, UTF-8) before anything is sealed, seals it as a blob
+//! **Files.** A file's content key is made and kept here, like the
+//! encryption key; no call gives it to the page's script. `file_seal` checks
+//! the file with `batonly_core::file::check_friend_file` (any type as opaque
+//! bytes, at most `batonly_core::file::FRIEND_FILE_MAX_BYTES` = 64 MiB, safe
+//! display name) before anything is sealed, seals it as a blob
 //! (`batonly_core::blob`, as the app does), and returns the ciphertext for
 //! the page to upload with a handle. The page then puts
 //! `{"batonly_file": handle, "blob_id", "expires_at"}` where the file's
@@ -47,7 +48,7 @@
 //! The other way, `open` takes the key out of every file part in what it
 //! returns and gives a handle in its place (`batonly_file`); `file_open`
 //! takes the downloaded ciphertext and checks every chunk, the size and the
-//! SHA-256 before it gives anything back.
+//! SHA-256 before it gives anything back. Files are never parsed or run.
 //!
 //! Errors never carry key material or plaintext.
 
@@ -64,7 +65,11 @@ use batonly_core::envelope::{
     self, OpenContext, Payload, ReceiverState, Rejected, SealError, SeqStatus, UnsignedEnvelope,
     UnsignedSealParams,
 };
-use batonly_core::file::{self, FRIEND_FILE_MAX_BYTES};
+use batonly_core::file::{
+    self, FRIEND_FILE_MAX_BYTES, FRIEND_FILES_MAX_PER_TASK, FRIEND_STORAGE_PER_FRIEND_BYTES,
+    FRIEND_STORAGE_PER_FRIEND_FILES, FRIEND_STORAGE_TOTAL_BYTES, FRIEND_STORAGE_TOTAL_FILES,
+    FRIEND_TASK_FILES_MAX_BYTES,
+};
 use batonly_core::jcs;
 use batonly_core::pairing::invite::handshake::kind::FRIEND_FROM_OWNER;
 use batonly_core::pairing::kind::JOINER_FROM_INVITER;
@@ -239,6 +244,12 @@ fn dispatch(st: &mut State, v: &Value) -> R<Value> {
             "core": batonly_core::VERSION,
             "test_ops": cfg!(feature = "test-vectors"),
             "friend_file_max_bytes": FRIEND_FILE_MAX_BYTES,
+            "friend_files_max_per_task": FRIEND_FILES_MAX_PER_TASK,
+            "friend_task_files_max_bytes": FRIEND_TASK_FILES_MAX_BYTES,
+            "friend_storage_per_friend_bytes": FRIEND_STORAGE_PER_FRIEND_BYTES,
+            "friend_storage_per_friend_files": FRIEND_STORAGE_PER_FRIEND_FILES,
+            "friend_storage_total_bytes": FRIEND_STORAGE_TOTAL_BYTES,
+            "friend_storage_total_files": FRIEND_STORAGE_TOTAL_FILES,
             "page_open_max_bytes": PAGE_OPEN_MAX_BYTES,
         })),
         "seal" => seal(st, v),
@@ -763,9 +774,9 @@ fn b64u_len(max: u64) -> u64 {
 }
 
 /// `{name, data}` (the file's bytes, base64url) -> `{handle, ciphertext,
-/// size, media_type}`. The file is checked first (size, name, kind by
-/// name, UTF-8: `file.too_large`, `file.name`, `file.kind`,
-/// `file.not_text`), then sealed with a fresh content key that stays here.
+/// size, media_type}`. The file is checked first (size, then name: any
+/// type, opaque bytes; `file.too_large`, `file.name`), then sealed with a
+/// fresh content key that stays here.
 /// The page uploads `ciphertext` (`blob.put` of its length, readable by the
 /// owner's computer) and names the handle in `seal`.
 fn file_seal(st: &mut State, v: &Value) -> R<Value> {
@@ -776,8 +787,9 @@ fn file_seal(st: &mut State, v: &Value) -> R<Value> {
         return Err(Refusal::new(r.code(), r.detail()));
     }
     let data = zeroize::Zeroizing::new(bytes(v, "data")?);
-    let media_type =
+    let checked =
         file::check_friend_file(name, &data).map_err(|r| Refusal::new(r.code(), r.detail()))?;
+    let media_type = checked.media_type;
     let (ct, secret) = blob::seal(&data).map_err(blob_refusal)?;
     let handle = new_handle()?;
     let out = json!({

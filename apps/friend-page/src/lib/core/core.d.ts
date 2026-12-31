@@ -85,9 +85,18 @@ export interface OpenedFile {
 }
 
 export interface Core {
-  call(
-    op: "info",
-  ): { core: string; test_ops: boolean; friend_file_max_bytes: number; page_open_max_bytes: number };
+  call(op: "info"): {
+    core: string;
+    test_ops: boolean;
+    friend_file_max_bytes: number;
+    friend_files_max_per_task: number;
+    friend_task_files_max_bytes: number;
+    friend_storage_per_friend_bytes: number;
+    friend_storage_per_friend_files: number;
+    friend_storage_total_bytes: number;
+    friend_storage_total_files: number;
+    page_open_max_bytes: number;
+  };
   call(op: "seal", args: SealArgs): { id: string; signing_input: string };
   call(op: "seal_finish", args: { id: string; sig: string }): { envelope: string };
   call(
