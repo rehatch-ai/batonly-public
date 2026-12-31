@@ -280,15 +280,19 @@ impl A {
 
     async fn until(&mut self, what: &str, mut cond: impl FnMut(&Requester) -> bool) {
         let deadline = tokio::time::Instant::now() + T;
+        let mut last_error: Option<String> = None;
         loop {
             if cond(&self.req) {
                 return;
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for {what}"
-            );
-            self.req
+            if tokio::time::Instant::now() >= deadline {
+                let detail = last_error
+                    .map(|e| format!(" (last sync error: {e})"))
+                    .unwrap_or_default();
+                panic!("timed out waiting for {what}{detail}");
+            }
+            match self
+                .req
                 .sync(
                     &mut self.client,
                     Duration::from_millis(200),
@@ -296,7 +300,27 @@ impl A {
                     |_| {},
                 )
                 .await
-                .unwrap();
+            {
+                Ok(()) => {}
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    // A closed connection (relay idle or a restart) is not
+                    // the condition being waited for: reconnect and keep
+                    // waiting, so a stall fails naming what it waited for.
+                    if let Some(url) = self.req.any_relay() {
+                        match self.req.connect(&url).await {
+                            Ok(client) => self.client = client,
+                            Err(e) => {
+                                last_error = Some(e.to_string());
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        }
+                    } else {
+                        last_error = Some("no relay is known for this peer".to_owned());
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
         }
     }
 
@@ -1525,6 +1549,49 @@ async fn a_restart_enables_the_profile_of_an_open_copy_task() {
         bb.router.profile_calls() == [format!("enable {id}"), format!("disable {id}")]
     })
     .await;
+    bb.daemon.shutdown().await;
+}
+
+/// The grant is sealed before its cards even when another outbox flush
+/// holds the lock: the peer drops a card that comes before its grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_issue_waits_for_its_flush_so_the_grant_is_sealed_before_its_cards() {
+    common::watchdog();
+    let relay = Relay::start().await;
+    let (b_dir, a_dir) = (scratch("order-b"), scratch("order-a"));
+    let (_, a_id) = pair(&relay, &b_dir, &a_dir).await;
+    let bb = start_b_with(&b_dir, fake(), FakeInstanceRuntime::new()).await;
+    let h = bb.h();
+    let hold = h.orchestrator().hold_flush_lock_for_test().await;
+    let h2 = h.clone();
+    let a2 = a_id.clone();
+    let mut issue = tokio::spawn(async move { h2.issue_tied(&a2, &auto_spec()).await.map(|_| ()) });
+    until_b("the grant is queued behind the held flush", || {
+        h.grant_for(&a_id).unwrap().is_some()
+            && !h
+                .orchestrator()
+                .store()
+                .pending_outbound()
+                .unwrap()
+                .is_empty()
+    })
+    .await;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut issue).await;
+    assert!(
+        early.is_err(),
+        "the grant issue finished while its grant.issue was still blocked behind the flush"
+    );
+    let kinds = h.wire().sent_kinds(&a_id).unwrap();
+    assert!(
+        !kinds.iter().any(|k| k == "card.update"),
+        "a card was sealed before its grant: {kinds:?}"
+    );
+    drop(hold);
+    issue.await.unwrap().unwrap();
+    let kinds = h.wire().sent_kinds(&a_id).unwrap();
+    let grant = kinds.iter().position(|k| k == "grant.issue").unwrap();
+    let card = kinds.iter().position(|k| k == "card.update").unwrap();
+    assert!(grant < card, "grant before its cards: {kinds:?}");
     bb.daemon.shutdown().await;
 }
 

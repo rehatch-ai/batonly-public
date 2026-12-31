@@ -4228,6 +4228,52 @@ pub(crate) mod tests {
         assert_eq!(held(&a), (7, None));
     }
 
+    /// A card sealed before its grant is not lost: A asks B for its cards
+    /// again, and keeps the answer once the grant is there.
+    #[test]
+    fn a_card_sealed_before_its_grant_asks_for_cards_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = B::new();
+        let mut a = a_paired_with(dir.path(), &b);
+        let bid = b.id();
+        let mut grant: Value = serde_json::from_str(include_str!(
+            "../../../../docs/protocol/examples/grant.valid.json"
+        ))
+        .unwrap();
+        grant["provider"] = json!(bid.as_str());
+        grant["requester"] = json!(a.device_id().as_str());
+        grant["expires_at"] = json!("2099-01-01T00:00:00Z");
+        grant["signatures"] = json!([]);
+        let sig = batonly_core::jws::sign(
+            &grant,
+            b.key.signing_key(),
+            batonly_core::jws::DocumentType::Grant,
+        )
+        .unwrap();
+        grant["signatures"] = json!([sig]);
+        let card = card_from(&b, &grant, 1, &json!({}));
+        let env = b.envelope(&a, "card.update", json!({ "cards": [card.clone()] }));
+        let got = a.receive(&env).unwrap();
+        assert!(matches!(got, Received::Accepted { .. }), "{got:?}");
+        assert!(a.cards(&bid).unwrap().is_empty(), "no grant yet");
+        assert_eq!(
+            b.queued(&a, "card.list").len(),
+            1,
+            "a card before its grant asks again"
+        );
+        let env = b.envelope(&a, "grant.issue", json!({ "grant": grant }));
+        assert!(matches!(
+            a.receive(&env).unwrap(),
+            Received::Accepted { .. }
+        ));
+        let env = b.envelope(&a, "card.update", json!({ "cards": [card] }));
+        assert!(matches!(
+            a.receive(&env).unwrap(),
+            Received::Accepted { .. }
+        ));
+        assert_eq!(a.cards(&bid).unwrap().len(), 1);
+    }
+
     fn became_shared(a: &Requester) -> Vec<crate::model::AgentNotice> {
         super::super::agent_notices(&a.store)
             .unwrap()
