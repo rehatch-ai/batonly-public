@@ -889,7 +889,7 @@ fn check_agent_system(bin: &Path, kind: Kind, scratch: &Path, max_time: Duration
 }
 
 /// [`check_claude`] with the walk's bounds given (tests).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn check_claude_limited(
     bin: &Path,
     host: &dyn Host,
@@ -900,7 +900,7 @@ pub(crate) fn check_claude_limited(
 }
 
 /// [`check_codex`] with the walk's bounds given (tests).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn check_codex_limited(
     bin: &Path,
     host: &dyn Host,
