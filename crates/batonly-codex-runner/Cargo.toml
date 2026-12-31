@@ -9,13 +9,10 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[features]
-# Test fakes only. A normal build never gets a fake box launcher, fake gate,
-# fake sign-in or fake CLI.
-test-util = []
-
 [dependencies]
+async-trait.workspace = true
 base64.workspace = true
+batonly-sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -26,7 +23,6 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 
 [dev-dependencies]
 tempfile.workspace = true
-batonly-codex-runner = { path = ".", features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "io-util", "time", "fs", "sync"] }
 
 [lints]

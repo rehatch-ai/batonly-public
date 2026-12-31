@@ -29,9 +29,10 @@ use crate::fsutil::{
     atomic_write_0600, ensure_private_dir, harden_credential_file, reject_symlink,
     remove_if_exists, set_file_mode_private,
 };
-use crate::x0::{
-    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GateError, NetworkGate,
-    SignIn, SignInContext, SignInError, SignInState, Skills, SkillsError,
+use batonly_sandbox::boxed::{
+    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort, NetworkGate,
+    NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, NoRealBoxSkills, SignIn, SignInContext,
+    SignInState, Skills,
 };
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
@@ -192,14 +193,14 @@ pub enum RunnerError {
     #[error(transparent)]
     Box(#[from] BoxError),
     /// The network gate refused or failed.
-    #[error(transparent)]
-    Gate(#[from] GateError),
+    #[error("network gate failed: {0}")]
+    Gate(String),
     /// The sign-in state or start failed.
-    #[error(transparent)]
-    SignIn(#[from] SignInError),
+    #[error("sign-in failed: {0}")]
+    SignIn(String),
     /// The skills interface failed.
-    #[error(transparent)]
-    Skills(#[from] SkillsError),
+    #[error("skills failed: {0}")]
+    Skills(String),
     /// No sign-in exists in the sharing folder; the owner must sign in first.
     #[error("sign-in is required in the sharing folder before a task can run")]
     SignInRequired,
@@ -337,10 +338,10 @@ impl CodexRunner {
     #[must_use]
     pub fn refusing() -> Self {
         Self::new(
-            Arc::new(crate::x0::MissingBoxLauncher),
-            Arc::new(RefusingGate),
-            Arc::new(RefusingSignIn),
-            Arc::new(RefusingSkills),
+            Arc::new(NoRealBoxLauncher),
+            Arc::new(NoRealBoxGate),
+            Arc::new(NoRealBoxSignIn),
+            Arc::new(NoRealBoxSkills),
             PathBuf::from("codex"),
         )
     }
@@ -366,26 +367,22 @@ impl CodexRunner {
         self
     }
 
-    fn acquire_gate(&self) -> Result<u16, GateError> {
+    fn acquire_gate(&self) -> Result<u16, BoxError> {
         let mut state = self
             .gate_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.users == 0 {
-            let port = self.gate.open(&self.agent.allowed_hosts)?;
-            if port == 0 {
-                let _ = self.gate.close();
-                return Err(GateError::Open("network gate returned port 0".to_owned()));
-            }
+            let port = self.gate.open(&self.agent.allowed_hosts)?.get();
             state.port = Some(port);
         }
         state.users += 1;
         state
             .port
-            .ok_or_else(|| GateError::Open("network gate has no port".to_owned()))
+            .ok_or_else(|| BoxError::Gate("network gate has no port".to_owned()))
     }
 
-    fn release_gate(&self) -> Result<(), GateError> {
+    fn release_gate(&self) -> Result<(), BoxError> {
         let mut state = self
             .gate_state
             .lock()
@@ -425,7 +422,12 @@ impl CodexRunner {
             settings_home: layout.settings_home.clone(),
             sign_in_folder: layout.sign_in_folder.clone(),
         };
-        if self.sign_in.state(&context)? != SignInState::SignedIn {
+        if self
+            .sign_in
+            .state(&context)
+            .map_err(|e| RunnerError::SignIn(e.to_string()))?
+            != SignInState::SignedIn
+        {
             return Err(RunnerError::SignInRequired);
         }
         validate_input_files(&task.files, &self.limits)?;
@@ -452,7 +454,9 @@ impl CodexRunner {
         remove_if_exists(&last_message)
             .map_err(|e| RunnerError::io("removing old last-message file", e))?;
 
-        let gate_port = self.acquire_gate()?;
+        let gate_port = self
+            .acquire_gate()
+            .map_err(|e| RunnerError::Gate(e.to_string()))?;
         let run_result = self
             .run_inside(
                 &task,
@@ -470,7 +474,7 @@ impl CodexRunner {
 
         match run_result {
             Ok(mut result) => {
-                close_result?;
+                close_result.map_err(|e| RunnerError::Gate(e.to_string()))?;
                 credential_result?;
                 temp_result.map_err(|e| RunnerError::io("removing last-message file", e))?;
                 result.record.files_in = task.files.len();
@@ -519,7 +523,9 @@ impl CodexRunner {
             friend_folder: layout.friend_folder.clone(),
             settings_home: layout.settings_home.clone(),
             sign_in_folder: layout.sign_in_folder.clone(),
-            limits: self.limits.clone(),
+            gate_port: GatePort::new(gate_port).map_err(|e| RunnerError::Gate(e.to_string()))?,
+            limits: self.limits,
+            skills_folder: Some(layout.settings_home.join("codex").join("skills")),
         };
         let prepared = self.launcher.prepare(request, command)?;
 
@@ -559,16 +565,9 @@ impl CodexRunner {
         };
         let stdout_state = Arc::new(Mutex::new(Capture::default()));
         let stderr_state = Arc::new(Mutex::new(Capture::default()));
-        let mut out_task = tokio::spawn(drain(
-            stdout,
-            self.limits.max_output_bytes,
-            Arc::clone(&stdout_state),
-        ));
-        let mut err_task = tokio::spawn(drain(
-            stderr,
-            self.limits.max_output_bytes,
-            Arc::clone(&stderr_state),
-        ));
+        let output_cap = usize::try_from(self.limits.max_output_bytes).unwrap_or(usize::MAX);
+        let mut out_task = tokio::spawn(drain(stdout, output_cap, Arc::clone(&stdout_state)));
+        let mut err_task = tokio::spawn(drain(stderr, output_cap, Arc::clone(&stderr_state)));
 
         let stop_rx = control.subscribe();
         let deadline = tokio::time::sleep(self.limits.wall_clock);
@@ -661,41 +660,71 @@ impl CodexRunner {
     }
 }
 
-/// A runner with no box refuses at `check_ready`, before the other parts are
-/// reached.
-struct RefusingGate;
-
-impl NetworkGate for RefusingGate {
-    fn open(&self, _allowed_hosts: &[String]) -> Result<u16, GateError> {
-        Err(GateError::Open("no real network gate is wired".to_owned()))
+#[async_trait::async_trait]
+impl batonly_sandbox::boxed::TaskRunner for CodexRunner {
+    async fn run(
+        &self,
+        _text: &str,
+        _files: &[batonly_sandbox::boxed::TaskFile],
+    ) -> Result<batonly_sandbox::boxed::TaskResult, BoxError> {
+        Err(BoxError::Invalid(
+            "per-task paths are required to run an agent".into(),
+        ))
     }
 
-    fn close(&self) -> Result<(), GateError> {
-        Ok(())
-    }
-}
-
-struct RefusingSignIn;
-
-impl SignIn for RefusingSignIn {
-    fn state(&self, _context: &SignInContext) -> Result<SignInState, SignInError> {
-        Ok(SignInState::SignedOut)
-    }
-
-    fn start(&self, _context: &SignInContext) -> Result<(), SignInError> {
-        Err(SignInError::Failed("no real sign-in is wired".to_owned()))
-    }
-}
-
-struct RefusingSkills;
-
-impl Skills for RefusingSkills {
-    fn list(&self) -> Result<Vec<crate::x0::SkillInfo>, SkillsError> {
-        Ok(Vec::new())
-    }
-
-    fn switched_on_folder(&self) -> Result<Option<PathBuf>, SkillsError> {
-        Ok(None)
+    async fn run_task(
+        &self,
+        request: batonly_sandbox::boxed::TaskRunRequest,
+        control: batonly_sandbox::boxed::TaskControl,
+    ) -> Result<batonly_sandbox::boxed::TaskResult, BoxError> {
+        let id = request.id.clone();
+        let task = FriendTask {
+            task_id: id.clone(),
+            friend_id: request
+                .context
+                .friend_folder
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            friend_folder: request.context.friend_folder,
+            settings_home: request.context.settings_home,
+            sign_in_folder: request.context.sign_in_folder,
+            text: request.text,
+            files: request
+                .files
+                .into_iter()
+                .map(|file| TaskFile {
+                    name: file.path,
+                    bytes: file.bytes,
+                })
+                .collect(),
+        };
+        let run_control = RunControl::new();
+        let stop_control = run_control.clone();
+        let shared_control = control.clone();
+        let bridge = tokio::spawn(async move {
+            shared_control.wait_stop().await;
+            stop_control.stop();
+        });
+        let result = self.run_task(task, run_control).await;
+        bridge.abort();
+        let result = result.map_err(|error| BoxError::Task(error.to_string()))?;
+        let record_id = if id.is_empty() {
+            result.record.task_id.clone()
+        } else {
+            id
+        };
+        Ok(batonly_sandbox::boxed::TaskResult {
+            answer: result.answer,
+            files: result
+                .files
+                .into_iter()
+                .map(|file| batonly_sandbox::boxed::TaskFile::new(file.name, file.bytes))
+                .collect(),
+            record: batonly_sandbox::boxed::TaskRecord {
+                id: record_id,
+                summary: format!("{:?}", result.record.outcome),
+            },
+        })
     }
 }
 
@@ -851,56 +880,44 @@ fn stage_inputs(
 }
 
 fn stage_skills(skills: &dyn Skills, settings_home: &Path) -> Result<usize, RunnerError> {
-    let source = skills.switched_on_folder()?;
+    let source = skills
+        .switched_on_folder()
+        .map_err(|e| RunnerError::Skills(e.to_string()))?;
     let codex_skills = settings_home.join("codex").join("skills");
     let agent_skills = settings_home.join("home").join(".agents").join("skills");
     for directory in [&codex_skills, &agent_skills] {
         if let Some(parent) = directory.parent() {
             ensure_private_dir(parent).map_err(|e| {
-                RunnerError::Skills(SkillsError::Failed(format!(
-                    "creating skills parent {}: {e}",
-                    parent.display()
-                )))
+                RunnerError::Skills(format!("creating skills parent {}: {e}", parent.display()))
             })?;
         }
-        clear_dir(directory).map_err(|e| {
-            RunnerError::Skills(SkillsError::Failed(format!(
-                "clearing {}: {e}",
-                directory.display()
-            )))
-        })?;
+        clear_dir(directory)
+            .map_err(|e| RunnerError::Skills(format!("clearing {}: {e}", directory.display())))?;
     }
     let Some(source) = source else {
         return Ok(0);
     };
     let source_meta = fs::metadata(&source).map_err(|e| {
-        RunnerError::Skills(SkillsError::Failed(format!(
+        RunnerError::Skills(format!(
             "reading switched-on skills folder {}: {e}",
             source.display()
-        )))
+        ))
     })?;
     if !source_meta.is_dir() {
-        return Err(RunnerError::Skills(SkillsError::Failed(format!(
+        return Err(RunnerError::Skills(format!(
             "switched-on skills path is not a directory: {}",
             source.display()
-        ))));
+        )));
     }
     let mut count = 0usize;
-    copy_dir_contents(&source, &codex_skills, 0).map_err(|e| {
-        RunnerError::Skills(SkillsError::Failed(format!(
-            "copying skills into settings home: {e}"
-        )))
-    })?;
+    copy_dir_contents(&source, &codex_skills, 0)
+        .map_err(|e| RunnerError::Skills(format!("copying skills into settings home: {e}")))?;
     copy_dir_contents(&source, &agent_skills, 0).map_err(|e| {
-        RunnerError::Skills(SkillsError::Failed(format!(
-            "copying agent skills into settings home: {e}"
-        )))
+        RunnerError::Skills(format!("copying agent skills into settings home: {e}"))
     })?;
-    for entry in fs::read_dir(&source).map_err(|e| {
-        RunnerError::Skills(SkillsError::Failed(format!(
-            "listing switched-on skills: {e}"
-        )))
-    })? {
+    for entry in fs::read_dir(&source)
+        .map_err(|e| RunnerError::Skills(format!("listing switched-on skills: {e}")))?
+    {
         if entry.is_ok() {
             count += 1;
         }

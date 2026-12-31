@@ -21,9 +21,10 @@ use crate::credentials::{
     ShareOutcome, credentials_path, now_unix_ms, read_token_expiry, share_credentials,
 };
 use crate::parse::{ParsedOutput, parse_stream_json};
-use crate::x0::{
-    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GateError, NetworkGate,
-    PreparedBox, SignIn, SignInContext, SignInError, SignInState, Skills, SkillsError,
+use batonly_sandbox::boxed::{
+    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort, NetworkGate,
+    NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, PreparedBox, SignIn, SignInContext,
+    SignInState, Skills,
 };
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
@@ -365,31 +366,31 @@ impl SharedGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn acquire(self: &Arc<Self>, allowed_hosts: &[String]) -> Result<GateLease, GateError> {
+    fn acquire(self: &Arc<Self>, allowed_hosts: &[String]) -> Result<GateLease, BoxError> {
         let mut hosts = allowed_hosts.to_vec();
         hosts.sort();
         hosts.dedup();
         let mut state = self.lock();
         if state.active > 0 {
             if state.hosts != hosts {
-                return Err(GateError::Open(
+                return Err(BoxError::Gate(
                     "network gate is already open for a different host set".to_owned(),
                 ));
             }
             state.active = state
                 .active
                 .checked_add(1)
-                .ok_or_else(|| GateError::Open("too many concurrent gate users".to_owned()))?;
+                .ok_or_else(|| BoxError::Gate("too many concurrent gate users".to_owned()))?;
             let port = state
                 .port
-                .ok_or_else(|| GateError::Open("gate is open without a port".to_owned()))?;
+                .ok_or_else(|| BoxError::Gate("gate is open without a port".to_owned()))?;
             return Ok(GateLease {
                 shared: Arc::clone(self),
                 port,
                 released: false,
             });
         }
-        let port = self.gate.open(&hosts)?;
+        let port = self.gate.open(&hosts)?.get();
         state.active = 1;
         state.port = Some(port);
         state.hosts = hosts;
@@ -400,7 +401,7 @@ impl SharedGate {
         })
     }
 
-    fn release(&self) -> Result<(), GateError> {
+    fn release(&self) -> Result<(), BoxError> {
         let mut state = self.lock();
         if state.active == 0 {
             return Ok(());
@@ -427,7 +428,7 @@ impl GateLease {
         self.port
     }
 
-    fn release(&mut self) -> Result<(), GateError> {
+    fn release(&mut self) -> Result<(), BoxError> {
         if self.released {
             return Ok(());
         }
@@ -489,6 +490,18 @@ impl ClaudeRunner {
         }
     }
 
+    /// A runner with no real box (fail closed): every task refuses at the
+    /// readiness check before any gate, sign-in, file or process is touched.
+    #[must_use]
+    pub fn refusing() -> Self {
+        Self::new(
+            Arc::new(NoRealBoxLauncher),
+            Arc::new(NoRealBoxGate),
+            Arc::new(NoRealBoxSignIn),
+            BoxLimits::default(),
+        )
+    }
+
     /// Wire the X0 skills interface for copying switched-on skills into the
     /// friend's settings home.
     #[must_use]
@@ -510,7 +523,8 @@ impl ClaudeRunner {
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
             })
-            .map_err(|e: SignInError| RunnerError::SignIn(e.to_string()))
+            .map(|_| ())
+            .map_err(|e: BoxError| RunnerError::SignIn(e.to_string()))
     }
 
     /// Run one task to completion.
@@ -534,20 +548,22 @@ impl ClaudeRunner {
         self.launcher
             .check_ready(&request.agent)
             .map_err(|e| match e {
+                BoxError::NoRealBox => RunnerError::BoxUnavailable(e.to_string()),
                 BoxError::Unavailable(reason) => RunnerError::BoxUnavailable(reason),
                 BoxError::Failed(reason) => RunnerError::BoxFailed(reason),
+                other => RunnerError::BoxFailed(other.to_string()),
             })?;
         validate_cli(&request.agent.program)?;
 
         let effective_timeout = request.timeout.unwrap_or(self.limits.wall_clock);
         let limits = BoxLimits {
             wall_clock: effective_timeout,
-            ..self.limits.clone()
+            ..self.limits
         };
         let context = &request.context;
         prepare_folders(context)?;
         write_input_files(context, &request.files)?;
-        self.prepare_skills(&context.settings_home)?;
+        let skills_folder = self.prepare_skills(&context.settings_home)?;
 
         let shared = share_credentials(&context.settings_home, &context.sign_in_folder)
             .map_err(|e| RunnerError::Credentials(e.to_string()))?;
@@ -560,7 +576,7 @@ impl ClaudeRunner {
             .sign_in
             .state(&sign_in_context)
             .map_err(|e| RunnerError::SignIn(e.to_string()))?;
-        if state == SignInState::SignedOut {
+        if state != SignInState::SignedIn {
             return Err(RunnerError::SignInRequired);
         }
         let credentials = credentials_path(&context.settings_home);
@@ -586,13 +602,22 @@ impl ClaudeRunner {
         let port = gate_lease.port();
 
         let command = build_command(request, &request.agent, &tmp_dir, port);
+        let gate_port = match GatePort::new(port) {
+            Ok(port) => port,
+            Err(error) => {
+                let _ = gate_lease.release();
+                return Err(RunnerError::Gate(error.to_string()));
+            }
+        };
         let prepared = match self.launcher.prepare(
             BoxRequest {
                 agent: request.agent.clone(),
                 friend_folder: context.friend_folder.clone(),
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
-                limits: limits.clone(),
+                gate_port,
+                limits,
+                skills_folder: Some(skills_folder),
             },
             command,
         ) {
@@ -600,8 +625,9 @@ impl ClaudeRunner {
             Err(error) => {
                 let _ = gate_lease.release();
                 return Err(match error {
+                    BoxError::NoRealBox => RunnerError::BoxUnavailable(error.to_string()),
                     BoxError::Unavailable(reason) => RunnerError::BoxUnavailable(reason),
-                    BoxError::Failed(reason) => RunnerError::BoxFailed(reason),
+                    other => RunnerError::BoxFailed(other.to_string()),
                 });
             }
         };
@@ -621,14 +647,15 @@ impl ClaudeRunner {
             }
         };
         let guard = ChildGuard::new(child.id());
+        let output_cap = usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX);
         let stdout = child
             .stdout
             .take()
-            .map(|pipe| tokio::spawn(read_capped(pipe, limits.max_output_bytes)));
+            .map(|pipe| tokio::spawn(read_capped(pipe, output_cap)));
         let stderr = child
             .stderr
             .take()
-            .map(|pipe| tokio::spawn(read_capped(pipe, limits.max_output_bytes)));
+            .map(|pipe| tokio::spawn(read_capped(pipe, output_cap)));
         let writer = child.stdin.take().map(|mut stdin| {
             let text = request.text.clone().into_bytes();
             tokio::spawn(async move {
@@ -668,25 +695,14 @@ impl ClaudeRunner {
         })
     }
 
-    fn prepare_skills(&self, settings_home: &Path) -> Result<(), RunnerError> {
+    fn prepare_skills(&self, settings_home: &Path) -> Result<PathBuf, RunnerError> {
+        let target = settings_home.join("skills");
         let Some(skills) = &self.skills else {
-            return Ok(());
+            return Ok(target);
         };
         let folder = skills
             .switched_on_folder()
-            .map_err(|e: SkillsError| RunnerError::Skills(e.to_string()))?;
-        let Some(folder) = folder else {
-            return Ok(());
-        };
-        let meta = fs::symlink_metadata(&folder)
-            .map_err(|e| RunnerError::Skills(format!("{}: {e}", folder.display())))?;
-        if !meta.is_dir() {
-            return Err(RunnerError::Skills(format!(
-                "switched-on skills path {} is not a directory",
-                folder.display()
-            )));
-        }
-        let target = settings_home.join("skills");
+            .map_err(|e: BoxError| RunnerError::Skills(e.to_string()))?;
         if let Ok(existing) = fs::symlink_metadata(&target) {
             if existing.is_dir() {
                 fs::remove_dir_all(&target)
@@ -696,11 +712,91 @@ impl ClaudeRunner {
                     .map_err(|e| RunnerError::Skills(format!("{}: {e}", target.display())))?;
             }
         }
-        fs::create_dir_all(&target)
-            .map_err(|e| RunnerError::Skills(format!("{}: {e}", target.display())))?;
-        copy_dir_contents(&folder, &target)
-            .map_err(|e| RunnerError::Skills(format!("copy skills: {e}")))?;
-        Ok(())
+        if let Some(folder) = folder {
+            let meta = fs::symlink_metadata(&folder)
+                .map_err(|e| RunnerError::Skills(format!("{}: {e}", folder.display())))?;
+            if !meta.is_dir() {
+                return Err(RunnerError::Skills(format!(
+                    "switched-on skills path {} is not a directory",
+                    folder.display()
+                )));
+            }
+            fs::create_dir_all(&target)
+                .map_err(|e| RunnerError::Skills(format!("{}: {e}", target.display())))?;
+            copy_dir_contents(&folder, &target)
+                .map_err(|e| RunnerError::Skills(format!("copy skills: {e}")))?;
+        }
+        Ok(target)
+    }
+}
+
+#[async_trait::async_trait]
+impl batonly_sandbox::boxed::TaskRunner for ClaudeRunner {
+    async fn run(
+        &self,
+        _text: &str,
+        _files: &[batonly_sandbox::boxed::TaskFile],
+    ) -> Result<batonly_sandbox::boxed::TaskResult, BoxError> {
+        Err(BoxError::Invalid(
+            "per-task paths are required to run an agent".into(),
+        ))
+    }
+
+    async fn run_task(
+        &self,
+        request: batonly_sandbox::boxed::TaskRunRequest,
+        control: batonly_sandbox::boxed::TaskControl,
+    ) -> Result<batonly_sandbox::boxed::TaskResult, BoxError> {
+        let id = request.id.clone();
+        let task = TaskRequest {
+            agent: request.agent,
+            context: BoxContext {
+                friend_folder: request.context.friend_folder,
+                settings_home: request.context.settings_home,
+                sign_in_folder: request.context.sign_in_folder,
+            },
+            text: request.text,
+            files: request
+                .files
+                .into_iter()
+                .map(|file| TaskFile {
+                    name: file.path,
+                    bytes: file.bytes,
+                })
+                .collect(),
+            timeout: request.timeout,
+        };
+        let running = self
+            .start_task(&task)
+            .map_err(|error| BoxError::Task(error.to_string()))?;
+        let run_control = running.control();
+        let shared_control = control.clone();
+        let bridge = tokio::spawn(async move {
+            match shared_control.wait_stop().await {
+                batonly_sandbox::boxed::TaskStop::Cancel => run_control.cancel(),
+                batonly_sandbox::boxed::TaskStop::Stop => run_control.stop(),
+            }
+        });
+        let result = running.wait().await;
+        bridge.abort();
+        let result = result.map_err(|error| BoxError::Task(error.to_string()))?;
+        let record_id = if id.is_empty() {
+            result.record.session_id.clone().unwrap_or_default()
+        } else {
+            id
+        };
+        Ok(batonly_sandbox::boxed::TaskResult {
+            answer: result.answer,
+            files: result
+                .files
+                .into_iter()
+                .map(|file| batonly_sandbox::boxed::TaskFile::new(file.name, file.bytes))
+                .collect(),
+            record: batonly_sandbox::boxed::TaskRecord {
+                id: record_id,
+                summary: format!("{:?}", result.record.status),
+            },
+        })
     }
 }
 
@@ -1274,7 +1370,8 @@ async fn wait_for_child(
     timeout: &Duration,
     mut stop_rx: watch::Receiver<Option<StopReason>>,
 ) -> WaitOutcome {
-    if let Some(reason) = *stop_rx.borrow() {
+    let initial_stop = *stop_rx.borrow();
+    if let Some(reason) = initial_stop {
         stop_and_reap(child, guard, reason).await;
         return WaitOutcome::Stopped(reason);
     }
@@ -1284,7 +1381,8 @@ async fn wait_for_child(
         result = child.wait() => WaitOutcome::Exited(result),
         () = &mut deadline => WaitOutcome::TimedOut,
         _ = stop_rx.changed() => {
-            WaitOutcome::Stopped((*stop_rx.borrow()).unwrap_or(StopReason::Cancel))
+            let reason = *stop_rx.borrow();
+            WaitOutcome::Stopped(reason.unwrap_or(StopReason::Cancel))
         }
     };
     match outcome {

@@ -4,15 +4,19 @@
 //! These five interfaces are the seam every later slice builds on, each with
 //! a test fake in [`fake`]:
 //!
-//! - [`BoxLauncher`]: put an agent in a box given the friend's folder, the
-//!   agent's settings home and the box's limits.
-//! - [`NetworkGate`]: open the host gate for an allowed host list and get
-//!   the port the box must use.
-//! - [`SignIn`]: read the sign-in state and start a sign-in.
-//! - [`TaskRunner`]: run a task's text and files in the box and get back the
-//!   answer, files and a record.
+//! - [`BoxLauncher`]: check readiness, render and preflight a box, and wrap
+//!   an agent command (program, argv, complete environment and working
+//!   folder) for the friend's folder, settings home and sharing sign-in
+//!   folder under the box's limits. [`BoxLauncher::launch`] remains the
+//!   low-level preflight-only entry for callers that just need a box id.
+//! - [`NetworkGate`]: open the host gate for an allowed host list, get the
+//!   port the box must use, and close the gate.
+//! - [`SignIn`]: read the sign-in state and start a sign-in against the
+//!   friend folder, settings home and sharing sign-in folder.
+//! - [`TaskRunner`]: run a task's text and files in the box with per-task
+//!   paths and stop control, and get back the answer, files and a record.
 //! - [`Skills`]: list skills and name the folder whose skills are switched
-//!   on.
+//!   on (`None` when no skills are switched on).
 //!
 //! No agent runs on an owner's computer outside a box. On macOS the real
 //! `sandbox-exec` launcher backend is compiled in; on other platforms there
@@ -20,13 +24,35 @@
 //! `require_real_box` refuses, so a release build without a real box refuses
 //! to run. The fakes only exist in test builds.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::watch;
 
 /// Whether a real box backend is compiled into this build.
 pub const HAS_REAL_BOX: bool = cfg!(target_os = "macos");
+
+/// Provider hosts Claude Code may reach through the gate.
+///
+/// The exact hosts from the box allowlist; no wildcards. Add a host only
+/// after recording why, and only if it is provider-owned.
+pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
+    "api.anthropic.com",
+    "console.anthropic.com",
+    "platform.claude.com",
+    "claude.ai",
+    "statsig.anthropic.com",
+];
+
+/// Provider hosts Codex may reach through the gate.
+///
+/// The exact hosts from the box allowlist; no wildcards. Add a host only
+/// after recording why, and only if it is provider-owned.
+pub const CODEX_ALLOWED_HOSTS: &[&str] = &["api.openai.com", "auth.openai.com", "chatgpt.com"];
 
 /// The default box limits: enough for an ordinary task, with a wall clock
 /// and output cap so a stuck run cannot hold the owner's computer forever.
@@ -34,7 +60,13 @@ pub const DEFAULT_LIMITS: BoxLimits = BoxLimits {
     vcpus: 2,
     memory_mib: 2048,
     wall_clock: Duration::from_mins(5),
-    max_output_bytes: 16 * 1024 * 1024,
+    max_output_bytes: 4 * 1024 * 1024,
+    max_input_files: 32,
+    max_input_file_bytes: 16 * 1024 * 1024,
+    max_total_input_bytes: 64 * 1024 * 1024,
+    max_output_files: 64,
+    max_output_file_bytes: 16 * 1024 * 1024,
+    max_total_output_bytes: 64 * 1024 * 1024,
 };
 
 /// Why a box operation failed.
@@ -49,12 +81,18 @@ pub enum BoxError {
     /// The box or one of its pieces could not be used here.
     #[error("box unavailable: {0}")]
     Unavailable(String),
+    /// The box launcher failed after the readiness check.
+    #[error("box launcher failed: {0}")]
+    Failed(String),
     /// A slice does not support this operation yet.
     #[error("not supported: {0}")]
     Unsupported(&'static str),
     /// The network gate refused a host.
     #[error("host is not allowed through the gate: {0}")]
     HostNotAllowed(String),
+    /// The network gate failed.
+    #[error("network gate failed: {0}")]
+    Gate(String),
     /// The sign-in step failed.
     #[error("sign-in failed: {0}")]
     SignIn(String),
@@ -69,7 +107,7 @@ pub enum BoxError {
     Io(#[from] std::io::Error),
 }
 
-/// Limits placed on one box.
+/// Limits placed on one box and its task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoxLimits {
     /// Virtual CPUs, 1 to 8.
@@ -78,8 +116,20 @@ pub struct BoxLimits {
     pub memory_mib: u32,
     /// How long a task may run before it is stopped.
     pub wall_clock: Duration,
-    /// The most output bytes a task may return.
+    /// The most output bytes kept for one task's stdout or stderr stream.
     pub max_output_bytes: u64,
+    /// Maximum number of input files attached to one task.
+    pub max_input_files: usize,
+    /// Maximum size of one input file.
+    pub max_input_file_bytes: usize,
+    /// Maximum total size of all input files for one task.
+    pub max_total_input_bytes: usize,
+    /// Maximum number of result files returned from the friend folder.
+    pub max_output_files: usize,
+    /// Maximum size of one result file.
+    pub max_output_file_bytes: usize,
+    /// Maximum total size of the result files.
+    pub max_total_output_bytes: usize,
 }
 
 impl BoxLimits {
@@ -142,6 +192,98 @@ impl BoxId {
     }
 }
 
+/// The installed agent being run inside one box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSpec {
+    /// Display name recorded in the run record (`claude`, `codex`).
+    pub name: String,
+    /// Absolute path to the installed agent CLI.
+    pub program: PathBuf,
+    /// Hosts the network gate may tunnel to for this agent.
+    pub allowed_hosts: Vec<String>,
+}
+
+impl AgentSpec {
+    /// Claude Code with the provider hosts Claude needs for API calls, login
+    /// and token refresh.
+    #[must_use]
+    pub fn claude(program: impl Into<PathBuf>) -> Self {
+        Self {
+            name: "claude".to_owned(),
+            program: program.into(),
+            allowed_hosts: CLAUDE_ALLOWED_HOSTS
+                .iter()
+                .map(|host| (*host).to_owned())
+                .collect(),
+        }
+    }
+
+    /// Codex with the provider hosts needed for API calls, sign-in and
+    /// token refresh.
+    #[must_use]
+    pub fn codex(program: impl Into<PathBuf>) -> Self {
+        Self {
+            name: "codex".to_owned(),
+            program: program.into(),
+            allowed_hosts: CODEX_ALLOWED_HOSTS
+                .iter()
+                .map(|host| (*host).to_owned())
+                .collect(),
+        }
+    }
+
+    /// Override the provider host list (for a pinned host set).
+    #[must_use]
+    pub fn with_allowed_hosts(mut self, hosts: &[&str]) -> Self {
+        self.allowed_hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
+        self
+    }
+}
+
+/// A command ready to be started: complete environment (the runner clears
+/// the host environment before applying this), arguments and working folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// Executable to start.
+    pub program: PathBuf,
+    /// Arguments in order.
+    pub args: Vec<OsString>,
+    /// The entire environment for the child.
+    pub env: BTreeMap<OsString, OsString>,
+    /// Working directory for the child.
+    pub cwd: PathBuf,
+}
+
+/// Everything the box launcher needs to build the closed-off space for one
+/// task. The three writable folders must be separate and must not contain
+/// each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxRequest {
+    /// Installed agent being run.
+    pub agent: AgentSpec,
+    /// This friend's task folder; the agent's working directory.
+    pub friend_folder: PathBuf,
+    /// This friend's settings home; the agent's HOME/config points here.
+    pub settings_home: PathBuf,
+    /// The sharing sign-in folder; only its credential file is linked into
+    /// the settings home, never copied into the friend folder.
+    pub sign_in_folder: PathBuf,
+    /// The loopback network gate port the profile may connect to.
+    pub gate_port: GatePort,
+    /// Effective limits for this task.
+    pub limits: BoxLimits,
+    /// Optional read-only switched-on skills folder to allow in the profile.
+    pub skills_folder: Option<PathBuf>,
+}
+
+/// A command after the box launcher wrapped it (for example with
+/// `sandbox-exec -f <profile>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedBox {
+    /// The command the runner starts.
+    pub command: CommandSpec,
+}
+
 /// Launches an agent inside a box.
 #[async_trait]
 pub trait BoxLauncher: Send + Sync {
@@ -163,6 +305,31 @@ pub trait BoxLauncher: Send + Sync {
         settings_home: &Path,
         limits: BoxLimits,
     ) -> Result<BoxId, BoxError>;
+
+    /// Check that a real box can be applied for `agent` before the runner
+    /// touches files or opens the gate. Release builds with no real box must
+    /// return an error here; the runner then refuses to start the agent.
+    ///
+    /// # Errors
+    ///
+    /// [`BoxError::NoRealBox`] when no real box backend is available, or
+    /// [`BoxError::Invalid`] for an unsupported agent.
+    fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
+        let _ = agent;
+        Err(BoxError::NoRealBox)
+    }
+
+    /// Wrap `command` in the box for `request`. Must not return a command
+    /// that runs outside the box.
+    ///
+    /// # Errors
+    ///
+    /// [`BoxError::NoRealBox`] when no real box backend is available,
+    /// [`BoxError::Invalid`] for bad inputs or limits, or a backend error.
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        let _ = (request, command);
+        Err(BoxError::NoRealBox)
+    }
 }
 
 /// The launcher of a build with no real box backend.
@@ -182,6 +349,16 @@ impl BoxLauncher for NoRealBoxLauncher {
         limits: BoxLimits,
     ) -> Result<BoxId, BoxError> {
         let _ = (agent, friend_folder, settings_home, limits);
+        Err(BoxError::NoRealBox)
+    }
+
+    fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
+        let _ = agent;
+        Err(BoxError::NoRealBox)
+    }
+
+    fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        let _ = (request, command);
         Err(BoxError::NoRealBox)
     }
 }
@@ -228,7 +405,6 @@ impl GatePort {
 ///
 /// An implementation must make the returned port the box's only network
 /// path and permit only `allowed_hosts`; an empty list allows no host.
-#[async_trait]
 pub trait NetworkGate: Send + Sync {
     /// Opens the gate for `allowed_hosts` and returns the port the box must
     /// use. An empty list means no host is allowed.
@@ -237,7 +413,29 @@ pub trait NetworkGate: Send + Sync {
     ///
     /// [`BoxError::HostNotAllowed`] when a host is refused,
     /// [`BoxError::Invalid`] for malformed hosts, or a gate error.
-    async fn open(&self, allowed_hosts: &[String]) -> Result<GatePort, BoxError>;
+    fn open(&self, allowed_hosts: &[String]) -> Result<GatePort, BoxError>;
+
+    /// Stops the gate, closes active connections and releases its listener.
+    ///
+    /// # Errors
+    ///
+    /// The gate worker did not stop cleanly or a gate error.
+    fn close(&self) -> Result<(), BoxError>;
+}
+
+/// A gate that refuses every open when no real bar is wired.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRealBoxGate;
+
+impl NetworkGate for NoRealBoxGate {
+    fn open(&self, allowed_hosts: &[String]) -> Result<GatePort, BoxError> {
+        let _ = allowed_hosts;
+        Err(BoxError::NoRealBox)
+    }
+
+    fn close(&self) -> Result<(), BoxError> {
+        Ok(())
+    }
 }
 
 /// What a sign-in is doing now.
@@ -254,22 +452,49 @@ pub enum SignInState {
     NeedsAttention,
 }
 
+/// Paths a sign-in state read or start operates on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInContext {
+    /// Friend task folder.
+    pub friend_folder: PathBuf,
+    /// Per-friend settings home.
+    pub settings_home: PathBuf,
+    /// Sharing sign-in folder.
+    pub sign_in_folder: PathBuf,
+}
+
 /// Reports and starts an agent's sign-in.
-#[async_trait]
 pub trait SignIn: Send + Sync {
-    /// The current sign-in state.
+    /// The current sign-in state for `context`.
     ///
     /// # Errors
     ///
     /// A backend or I/O error while reading the state.
-    async fn state(&self) -> Result<SignInState, BoxError>;
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError>;
 
     /// Starts a sign-in if none is in progress, returning the new state.
     ///
     /// # Errors
     ///
     /// A sign-in or backend error.
-    async fn start(&self) -> Result<SignInState, BoxError>;
+    fn start(&self, context: &SignInContext) -> Result<SignInState, BoxError>;
+}
+
+/// A sign-in source that refuses every state read and start when no real box
+/// is wired.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRealBoxSignIn;
+
+impl SignIn for NoRealBoxSignIn {
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        let _ = context;
+        Err(BoxError::NoRealBox)
+    }
+
+    fn start(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        let _ = context;
+        Err(BoxError::NoRealBox)
+    }
 }
 
 /// One file passed into or out of a task.
@@ -315,6 +540,99 @@ pub struct TaskRecord {
     pub summary: String,
 }
 
+/// How a running task is being stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskStop {
+    /// Kill the task's process group at once.
+    Cancel,
+    /// Ask the task to stop, then kill after a short grace period.
+    Stop,
+}
+
+/// A task request carrying the per-task paths and box agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRunRequest {
+    /// The run's identifier, recorded in the result.
+    pub id: String,
+    /// Installed agent to run.
+    pub agent: AgentSpec,
+    /// Per-task friend folder, settings home and sign-in folder.
+    pub context: SignInContext,
+    /// Task text, sent to the agent on stdin.
+    pub text: String,
+    /// Input files copied into the friend folder before start.
+    pub files: Vec<TaskFile>,
+    /// Optional override of the box's wall-clock limit.
+    pub timeout: Option<Duration>,
+}
+
+/// Stop handle for one task run. Clones share the same stop request.
+#[derive(Clone, Debug)]
+pub struct TaskControl {
+    tx: Arc<watch::Sender<Option<TaskStop>>>,
+    // Keep one receiver alive so the sender always updates even before the
+    // runner subscribes to a stop request.
+    _rx: watch::Receiver<Option<TaskStop>>,
+}
+
+impl Default for TaskControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TaskControl {
+    /// A fresh, not-stopped control.
+    #[must_use]
+    pub fn new() -> Self {
+        let (tx, rx) = watch::channel(None);
+        Self {
+            tx: Arc::new(tx),
+            _rx: rx,
+        }
+    }
+
+    /// Kill the task's process group now.
+    pub fn cancel(&self) {
+        self.request(TaskStop::Cancel);
+    }
+
+    /// Request a graceful stop, then kill after a short grace period.
+    pub fn stop(&self) {
+        self.request(TaskStop::Stop);
+    }
+
+    fn request(&self, reason: TaskStop) {
+        let _ = self.tx.send_if_modified(|current| {
+            if current.is_none() {
+                *current = Some(reason);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// The requested stop mode, if one was requested.
+    #[must_use]
+    pub fn requested(&self) -> Option<TaskStop> {
+        *self.tx.borrow()
+    }
+
+    /// Wait until a stop or cancel is requested.
+    pub async fn wait_stop(&self) -> TaskStop {
+        let mut rx = self.tx.subscribe();
+        loop {
+            if let Some(reason) = *rx.borrow() {
+                return reason;
+            }
+            if rx.changed().await.is_err() {
+                return TaskStop::Cancel;
+            }
+        }
+    }
+}
+
 /// Runs a task inside a box.
 #[async_trait]
 pub trait TaskRunner: Send + Sync {
@@ -325,6 +643,24 @@ pub trait TaskRunner: Send + Sync {
     ///
     /// [`BoxError::Task`] when the agent or box fails, or a backend error.
     async fn run(&self, text: &str, files: &[TaskFile]) -> Result<TaskResult, BoxError>;
+
+    /// Runs one task with per-task paths, agent and stop control.
+    ///
+    /// The default refuses: a runner must explicitly support the per-task
+    /// paths and stop control before callers may use this entry.
+    ///
+    /// # Errors
+    ///
+    /// [`BoxError::Unsupported`] for runners that only implement [`Self::run`],
+    /// or any task/back-end error.
+    async fn run_task(
+        &self,
+        request: TaskRunRequest,
+        control: TaskControl,
+    ) -> Result<TaskResult, BoxError> {
+        let _ = (request, control);
+        Err(BoxError::Unsupported("task runs with per-task paths"))
+    }
 }
 
 /// One skill the agent can use.
@@ -339,21 +675,21 @@ pub struct Skill {
 }
 
 /// Lists skills and names the folder whose skills are switched on.
-#[async_trait]
 pub trait Skills: Send + Sync {
     /// Every skill available to the box.
     ///
     /// # Errors
     ///
     /// [`BoxError::Skills`] when the list cannot be read.
-    async fn list(&self) -> Result<Vec<Skill>, BoxError>;
+    fn list(&self) -> Result<Vec<Skill>, BoxError>;
 
-    /// The folder from which switched-on skills are loaded.
+    /// The folder from which switched-on skills are loaded, or `None` when
+    /// no skills are switched on.
     ///
     /// # Errors
     ///
     /// [`BoxError::Skills`] when the folder cannot be found.
-    async fn switched_on_folder(&self) -> Result<PathBuf, BoxError>;
+    fn switched_on_folder(&self) -> Result<Option<PathBuf>, BoxError>;
 
     /// Changes the switched-on skills folder.
     ///
@@ -361,9 +697,23 @@ pub trait Skills: Send + Sync {
     ///
     /// [`BoxError::Unsupported`] for implementations that fix the folder,
     /// or [`BoxError::Skills`] when it cannot be changed.
-    async fn set_switched_on_folder(&self, folder: &Path) -> Result<(), BoxError> {
+    fn set_switched_on_folder(&self, folder: &Path) -> Result<(), BoxError> {
         let _ = folder;
         Err(BoxError::Unsupported("changing the switched-on folder"))
+    }
+}
+
+/// A skills source that refuses every read when no real box is wired.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRealBoxSkills;
+
+impl Skills for NoRealBoxSkills {
+    fn list(&self) -> Result<Vec<Skill>, BoxError> {
+        Err(BoxError::NoRealBox)
+    }
+
+    fn switched_on_folder(&self) -> Result<Option<PathBuf>, BoxError> {
+        Err(BoxError::NoRealBox)
     }
 }
 

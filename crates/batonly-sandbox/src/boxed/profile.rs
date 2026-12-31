@@ -201,19 +201,21 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         (_, None) => None,
     };
 
-    reject_inside_sensitive(&request.real_home, &request.agent_program, "agent program")?;
     let codex_root = request.real_home.join(".codex");
     let program_in_codex = request.agent_program.starts_with(&codex_root);
     if program_in_codex {
-        let covered = codex_program_dir
-            .as_ref()
-            .is_some_and(|dir| request.agent_program.starts_with(dir));
-        if request.agent != ProfileAgent::Codex || !covered {
+        let covered = request.agent == ProfileAgent::Codex
+            && codex_program_dir
+                .as_ref()
+                .is_some_and(|dir| request.agent_program.starts_with(dir));
+        if !covered {
             return Err(BoxError::Invalid(format!(
                 "agent program {} is inside the denied real Codex settings; pass its program folder as codex_program_dir",
                 request.agent_program.display()
             )));
         }
+    } else {
+        reject_inside_sensitive(&request.real_home, &request.agent_program, "agent program")?;
     }
 
     let gate_port = request.gate_port.get();
@@ -899,6 +901,24 @@ mod tests {
     }
 
     #[test]
+    fn codex_program_inside_named_folder_is_allowed_and_otherwise_refused() {
+        let mut req = request(ProfileAgent::Codex);
+        req.agent_program = "/Users/ada/.codex/bin/codex".into();
+        assert!(render_profile(&req).is_err());
+        req.codex_program_dir = Some("/Users/ada/.codex/bin".into());
+        let profile = render_profile(&req).unwrap();
+        assert!(profile.contains("(literal \"/Users/ada/.codex/bin/codex\")"));
+        assert!(profile.contains("Codex shell-installer program folder only"));
+        assert!(profile.contains("(subpath \"/Users/ada/.codex/bin\")"));
+        assert!(profile.contains("(subpath \"/Users/ada/.codex\")"));
+
+        // A program under another subfolder is still refused even when a
+        // different program folder is named.
+        req.codex_program_dir = Some("/Users/ada/.codex/packages".into());
+        assert!(render_profile(&req).is_err());
+    }
+
+    #[test]
     fn codex_program_folder_validation_refuses_broad_and_sensitive_paths() {
         for bad in [
             "/Users/ada/.codex",
@@ -954,16 +974,6 @@ mod tests {
         assert!(write_deny.contains("(subpath \"/Users/ada/box/settings-a/skills\")"));
         let read_allow = block(&profile, "(allow file-read*", "(allow file-read-metadata");
         assert!(read_allow.contains("(subpath \"/Users/ada/box/settings-a/skills\")"));
-    }
-
-    #[test]
-    fn claude_gate_allowlist_includes_platform_claude_com() {
-        assert!(batonly_network_gate::CLAUDE_ALLOWED_HOSTS.contains(&"platform.claude.com"));
-        assert!(
-            batonly_network_gate::allowed_hosts_for_agent(batonly_network_gate::Agent::ClaudeCode)
-                .iter()
-                .any(|host| host.0 == "platform.claude.com")
-        );
     }
 
     #[tokio::test]

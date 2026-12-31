@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use batonly_codex_runner::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
 use batonly_codex_runner::{
     AgentSpec, BoxError, BoxLauncher, BoxLimits, CodexRunner, ExpiryStrategy, FriendTask,
-    GateError, MissingBoxLauncher, RunControl, RunOutcome, RunnerError, SkillInfo, TaskFile,
-    TokenExpiryError, codex_credential_path, expire_codex_token_at,
+    NoRealBoxLauncher, RunControl, RunOutcome, RunnerError, Skill, TaskControl, TaskFile,
+    TaskRunRequest, TokenExpiryError, codex_credential_path, expire_codex_token_at,
 };
+use batonly_sandbox::boxed::TaskRunner;
+use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
 use tempfile::TempDir;
 
 struct Fixture {
@@ -169,11 +170,13 @@ fn decode_jwt_payload(token: &str) -> serde_json::Value {
 fn skills(fixture: &Fixture) -> FakeSkills {
     FakeSkills::new(
         vec![
-            SkillInfo {
+            Skill {
+                id: "read-file".to_owned(),
                 name: "read-file".to_owned(),
                 switched_on: true,
             },
-            SkillInfo {
+            Skill {
+                id: "disabled-skill".to_owned(),
                 name: "disabled-skill".to_owned(),
                 switched_on: false,
             },
@@ -551,7 +554,7 @@ async fn no_box_refuses_before_gate_sign_in_skills_or_cli() {
 
     let missing = make_runner(
         &fixture,
-        Arc::new(MissingBoxLauncher),
+        Arc::new(NoRealBoxLauncher),
         gate.clone(),
         sign_in.clone(),
         skills.clone(),
@@ -559,14 +562,14 @@ async fn no_box_refuses_before_gate_sign_in_skills_or_cli() {
     let error = run(&missing, fixture.task("hello", Vec::new()))
         .await
         .expect_err("must refuse");
-    assert!(matches!(error, RunnerError::Box(BoxError::Unavailable(_))));
+    assert!(matches!(error, RunnerError::Box(BoxError::NoRealBox)));
     assert_eq!(gate.opens(), 0);
 
     let refusing = CodexRunner::refusing();
     let error = run(&refusing, fixture.task("hello", Vec::new()))
         .await
         .expect_err("must refuse");
-    assert!(matches!(error, RunnerError::Box(BoxError::Unavailable(_))));
+    assert!(matches!(error, RunnerError::Box(BoxError::NoRealBox)));
     assert!(!fixture.log.join("ran.txt").exists());
 }
 
@@ -1008,7 +1011,7 @@ async fn gate_failures_are_reported_and_close_is_called() {
     let error = run(&runner, fixture.task("open gate", Vec::new()))
         .await
         .expect_err("open fails");
-    assert!(matches!(error, RunnerError::Gate(GateError::Open(_))));
+    assert!(matches!(error, RunnerError::Gate(reason) if reason.contains("no listener")));
     assert!(!fixture.log.join("ran.txt").exists());
     assert_eq!(open_gate.opens(), 0);
     assert_eq!(open_gate.closes(), 0);
@@ -1018,7 +1021,7 @@ async fn gate_failures_are_reported_and_close_is_called() {
     let error = run(&runner, fixture.task("close gate", Vec::new()))
         .await
         .expect_err("close fails");
-    assert!(matches!(error, RunnerError::Gate(GateError::Close(_))));
+    assert!(matches!(error, RunnerError::Gate(reason) if reason.contains("close failed")));
     assert_eq!(close_gate.closes(), 1);
     assert_eq!(
         fs::read_dir(fixture.settings.join("tmp"))
@@ -1426,4 +1429,100 @@ fn token_expiry_helper_edits_jwt_exp_and_last_refresh_without_leaking_tokens() {
         expire_codex_token_at(&missing, 1_000_000, ExpiryStrategy::Auto),
         Err(TokenExpiryError::Missing(_))
     ));
+}
+
+#[tokio::test]
+async fn shared_task_runner_runs_with_paths_and_stops() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf 'shared answer\n' > \"$OUT\"\nprintf 'result' > result.txt\n");
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    let request = TaskRunRequest {
+        id: "codex-run-1".into(),
+        agent: AgentSpec::codex(fixture.cli.clone()),
+        context: batonly_codex_runner::SignInContext {
+            friend_folder: fixture.friend.clone(),
+            settings_home: fixture.settings.clone(),
+            sign_in_folder: fixture.signin.clone(),
+        },
+        text: "shared".into(),
+        files: vec![batonly_sandbox::boxed::TaskFile::new(
+            "note.txt",
+            b"attached".to_vec(),
+        )],
+        timeout: None,
+    };
+    let result = TaskRunner::run_task(&runner, request, TaskControl::new())
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "shared answer");
+    assert_eq!(result.record.id, "codex-run-1");
+    assert_eq!(result.record.summary, "Completed");
+    assert_eq!(
+        result
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["result.txt"]
+    );
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
+
+    let fixture2 = Fixture::new();
+    let pid_path = fixture2.root.join("shared.pid");
+    fixture2.write_raw_cli(&format!(
+        "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nwhile :; do sleep 1; done\n",
+        pid_path.display()
+    ));
+    let (runner2, _launcher2, gate2, _sign_in2, _skills2) = default_runner(&fixture2);
+    let runner2 = Arc::new(runner2);
+    let request2 = TaskRunRequest {
+        id: "codex-run-2".into(),
+        agent: AgentSpec::codex(fixture2.cli.clone()),
+        context: batonly_codex_runner::SignInContext {
+            friend_folder: fixture2.friend.clone(),
+            settings_home: fixture2.settings.clone(),
+            sign_in_folder: fixture2.signin.clone(),
+        },
+        text: "stop".into(),
+        files: Vec::new(),
+        timeout: Some(Duration::from_secs(30)),
+    };
+    let control = TaskControl::new();
+    let control2 = control.clone();
+    let handle =
+        tokio::spawn(async move { TaskRunner::run_task(&*runner2, request2, control2).await });
+    let mut seen = false;
+    for _ in 0..300 {
+        if pid_path.exists() {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(seen, "agent did not start");
+    control.stop();
+    let error = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    match error {
+        BoxError::Task(message) => assert!(message.contains("stopped"), "{message}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    let pid: u32 = fs::read_to_string(&pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for _ in 0..200 {
+        if !process_alive(pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!process_alive(pid));
+    assert_eq!(gate2.opens(), 1);
+    assert_eq!(gate2.closes(), 1);
 }

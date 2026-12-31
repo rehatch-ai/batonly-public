@@ -439,7 +439,8 @@ dependencies = [
 name = "batonly-claude-runner"
 version = "0.9.1"
 dependencies = [
- "batonly-claude-runner",
+ "async-trait",
+ "batonly-sandbox",
  "rustix",
  "serde",
  "serde_json",
@@ -515,8 +516,9 @@ dependencies = [
 name = "batonly-codex-runner"
 version = "0.9.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
- "batonly-codex-runner",
+ "batonly-sandbox",
  "rustix",
  "serde",
  "serde_json",
@@ -687,6 +689,7 @@ name = "batonly-network-gate"
 version = "0.9.1"
 dependencies = [
  "async-trait",
+ "batonly-sandbox",
  "serde",
  "serde_json",
  "tempfile",
@@ -802,7 +805,6 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "batonly-core",
- "batonly-network-gate",
  "batonly-winpipe",
  "getrandom 0.4.3",
  "if-addrs",
