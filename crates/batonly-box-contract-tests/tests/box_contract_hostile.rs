@@ -1162,6 +1162,8 @@ mod task_run {
         TaskRequest {
             friend_id: friend_id.to_owned(),
             task_id: task_id.to_owned(),
+            text: String::new(),
+            agent: None,
             attachments,
             timeout,
         }
