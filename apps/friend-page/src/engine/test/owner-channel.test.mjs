@@ -666,10 +666,10 @@ const DAY_MS = 86_400_000;
 
 test('a file is checked and sealed when it is chosen: its refusal code, or its handle', async () => {
   const { w, ch } = await joined(fileCard);
-  w.core.sealFile = async () => { throw Object.assign(new Error('x'), { code: 'file.kind' }); };
+  w.core.sealFile = async () => { throw Object.assign(new Error('x'), { code: 'file.name' }); };
   const before = w.pushes.length;
   await ch.send({ type: 'seal_file', id: 'f1', file: { name: 'photo.png', bytes: new Uint8Array(3) } });
-  assert.deepEqual(w.msgs.at(-1), { type: 'file_refused', replyTo: 'f1', code: 'file.kind' });
+  assert.deepEqual(w.msgs.at(-1), { type: 'file_refused', replyTo: 'f1', code: 'file.name' });
   w.core.sealFile = async () => ({ handle: 'h-out', ciphertext: new Uint8Array(56), size: 16, media_type: 'text/markdown' });
   await ch.send({ type: 'seal_file', id: 'f2', file: { name: 'notes.md', bytes: new Uint8Array(16) } });
   assert.deepEqual(w.msgs.at(-1), { type: 'file_sealed', replyTo: 'f2', file: 'h-out' });

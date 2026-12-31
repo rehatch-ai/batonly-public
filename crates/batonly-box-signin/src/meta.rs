@@ -106,3 +106,66 @@ pub(crate) fn cleanup_temp_files(control: &Path) -> Result<(), SignInError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn control() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control");
+        fs::create_dir_all(&control).unwrap();
+        (dir, control)
+    }
+
+    #[test]
+    fn corrupt_or_oversized_lease_and_state_records_are_refused() {
+        let (_dir, control) = control();
+        fs::write(control.join("refresh.lease"), b"{not json").unwrap();
+        assert!(matches!(read_lease(&control), Err(SignInError::Invalid(_))));
+        fs::write(control.join("state.json"), b"{not json").unwrap();
+        assert!(matches!(read_state(&control), Err(SignInError::Invalid(_))));
+
+        let oversized = vec![b'x'; usize::try_from(MAX_RECORD_BYTES).unwrap() + 1];
+        fs::write(control.join("refresh.lease"), &oversized).unwrap();
+        assert!(read_lease(&control).is_err());
+        fs::write(control.join("state.json"), &oversized).unwrap();
+        assert!(read_state(&control).is_err());
+    }
+
+    #[test]
+    fn lease_roundtrip_and_temporary_cleanup_are_owner_only() {
+        let (_dir, control) = control();
+        let lease = LeaseInfo {
+            holder: "holder-1".to_owned(),
+            purpose: "refresh".to_owned(),
+            acquired_at_ms: 1_700_000_000_000,
+            expires_at_ms: 1_700_000_050_000,
+        };
+        write_lease(&control, &lease).unwrap();
+        assert_eq!(read_lease(&control).unwrap(), Some(lease.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(control.join("refresh.lease"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        fs::write(control.join(".tmp-123-0"), b"leftover").unwrap();
+        fs::write(control.join("state.json"), b"{}").unwrap();
+        cleanup_temp_files(&control).unwrap();
+        assert!(!control.join(".tmp-123-0").exists());
+        assert!(control.join("state.json").exists());
+
+        remove_lease_if_holder(&control, "someone-else");
+        assert!(read_lease(&control).unwrap().is_some());
+        remove_lease_if_holder(&control, &lease.holder);
+        assert!(read_lease(&control).unwrap().is_none());
+    }
+}
