@@ -1121,11 +1121,23 @@ mod tests {
 
     #[derive(Debug, Clone)]
     enum FakeScript {
-        Output { path: String, bytes: Vec<u8> },
-        OutputMany { files: Vec<(String, Vec<u8>)> },
-        PartialOutputThenWait { path: String, bytes: Vec<u8> },
+        Output {
+            path: String,
+            bytes: Vec<u8>,
+        },
+        OutputMany {
+            files: Vec<(String, Vec<u8>)>,
+        },
+        PartialOutputThenWait {
+            path: String,
+            bytes: Vec<u8>,
+        },
         Fail(String),
-        SymlinkResult { link: String, target: PathBuf },
+        #[cfg(unix)]
+        SymlinkResult {
+            link: String,
+            target: PathBuf,
+        },
     }
 
     struct FakeRunner {
@@ -1215,12 +1227,10 @@ mod tests {
                     self.started.send_modify(|count| *count += 1);
                     return Err(TaskError::Runner(message));
                 }
+                #[cfg(unix)]
                 Some(FakeScript::SymlinkResult { link, target }) => {
                     std::fs::create_dir_all(&request.output_dir)?;
-                    #[cfg(unix)]
                     symlink(&target, request.output_dir.join(link))?;
-                    #[cfg(not(unix))]
-                    let _ = (link, target);
                     auto_exit = true;
                 }
                 None => {}
@@ -1778,10 +1788,10 @@ mod tests {
         };
         runner.wait_started().await;
         let friend = engine.friend_dir("alice").unwrap();
-        let task_root = friend.join("tasks/atomic");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let task_root = friend.join("tasks/atomic");
             let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&friend), 0o700);
             assert_eq!(mode(&friend.join("records")), 0o700);
