@@ -71,7 +71,9 @@
     signInError = null;
     continueError = null;
     try {
-      view = await read();
+      const next = await read();
+      if (!next || typeof next !== "object") throw new Error("invalid setup view");
+      view = next;
       readFailed = false;
     } catch {
       view = null;

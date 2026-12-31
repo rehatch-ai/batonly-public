@@ -1886,8 +1886,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     )));
     started_by_the_icon(&handle);
     app.manage(Arc::new(kept::Kept::open(&data_dir)));
-    // The owner's setup-once flow (Phase 3, X10); its adapters refuse until
-    // the finder, skills and sign-in slices merge.
+    // The owner's setup-once flow (Phase 3, X10) over the merged finder,
+    // skills and sharing-folder sign-in adapters.
     app.manage(box_setup::BoxSetupState::new(&data_dir));
     // Opt-in usage vitals (G22b): nothing is sent until the person says yes.
     let vitals_state = Arc::new(vitals::Vitals::open(&data_dir));

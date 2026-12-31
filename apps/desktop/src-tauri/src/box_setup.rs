@@ -5,48 +5,107 @@
 //! reads or stores a sign-in value, and after completion its state reads do
 //! no work and ask the finder, skills and sign-in nothing.
 //!
-//! **Adapters (replace on rebase).** The installed-agent finder uses the
-//! merged finder interface (`batonly_connector::runtime::acp::find`). The
-//! sharing sign-in folder (X3, `batonly-box-signin`) is merged and implements
-//! the X0 `SignIn`; the setup flow still needs its provider, friend folder
-//! and box upstream wired here, so the adapter below keeps the seam and
-//! refuses with `no_real_box`. The skills store (X8) is not merged into the
-//! phase branch yet; its adapter refuses with `skills_failed`. They never
-//! launch an agent outside a box and, in particular, a release build with no
-//! real box refuses sign-in with `no_real_box`. No X0-owned file is edited;
-//! replace the two adapter bodies when those pieces are wired and delete this
-//! note.
+//! The adapters wrap the merged slices: the installed-agent finder uses
+//! `batonly_connector::runtime::acp::find`, skills use the owner's skills
+//! store (`batonly_connector::box_skills`), and one-time sign-in uses the
+//! sharing-only sign-in folder (`batonly_box_signin::BoxSignIn`) through the
+//! boxed upstream and box launcher interface. A build or machine without a
+//! real box refuses sign-in with `no_real_box`; no agent runs outside a box.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use batonly_box_setup::{
     AgentFinder, AgentKind, FindError, FoundAgent, SetupError, SetupOnce, SetupSkills, SetupView,
     SignIn, SignInError, SignInState, SkillRow, SkillsError,
 };
+use batonly_box_signin::{
+    BoxSignIn, BoxSignInConfig, BoxedUpstream, FileSignInProvider, SharingSignInHome,
+    SignInError as BoxSignInError, SignInStatus, SystemClock,
+};
+use batonly_connector::box_skills::{
+    AgentHome, AgentKind as SkillsAgentKind, AgentSkills, BoxSkills, SkillRow as SkillsSkillRow,
+};
 use batonly_connector::runtime::acp::find;
+use batonly_sandbox::boxed::{BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher};
 use tauri::State;
 
 use crate::billing::IpcError;
 
-/// Finds the installed Claude Code through the merged finder interface.
+/// The folder under the app's data directory holding sharing-only sign-in
+/// folders.
+const SHARING_ROOT_DIR: &str = "sharing";
+
+/// The owner's one-time sign-in folder for each agent kind.
+const OWNER_FRIEND_ID: &str = "owner";
+
+/// Where the installed Claude Code program was found, shared between the
+/// finder and the sign-in adapter so neither runs the finder twice.
+#[derive(Debug, Default)]
+struct AgentPrograms {
+    found: Mutex<Vec<(AgentKind, PathBuf)>>,
+    last: Mutex<Option<AgentKind>>,
+}
+
+impl AgentPrograms {
+    fn record(&self, kind: AgentKind, program: PathBuf) {
+        let mut found = self
+            .found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        found.retain(|(existing, _)| *existing != kind);
+        found.push((kind, program));
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kind);
+    }
+
+    fn last(&self) -> Option<AgentKind> {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    fn program(&self, kind: AgentKind) -> Option<PathBuf> {
+        self.found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(existing, _)| *existing == kind)
+            .map(|(_, program)| program.clone())
+    }
+}
+
+fn real_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+}
+
+/// Finds the installed Claude Code through the merged finder interface and
+/// keeps the program path for the boxed sign-in adapter.
 #[derive(Debug)]
 pub struct DesktopAgentFinder {
     scratch: PathBuf,
     path_env: Option<OsString>,
     dirs: Vec<PathBuf>,
+    programs: Arc<AgentPrograms>,
 }
 
 impl DesktopAgentFinder {
-    fn new(data_dir: &Path) -> Self {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+    fn new(data_dir: &Path, programs: Arc<AgentPrograms>) -> Self {
+        let home = real_home();
         Self {
             scratch: data_dir.join("claude-version-check"),
             path_env: std::env::var_os("PATH"),
             dirs: find::usual_dirs(home.as_deref()),
+            programs,
         }
     }
 
@@ -56,6 +115,7 @@ impl DesktopAgentFinder {
             scratch,
             path_env,
             dirs,
+            programs: Arc::new(AgentPrograms::default()),
         }
     }
 }
@@ -77,58 +137,338 @@ impl AgentFinder for DesktopAgentFinder {
             .iter()
             .find(|install| install.verdict == find::Verdict::Supported)
             .or_else(|| found.first());
-        Ok(chosen.map(|install| FoundAgent {
-            kind: AgentKind::ClaudeCode,
-            version: install.version.clone(),
-            supported: install.verdict == find::Verdict::Supported,
+        Ok(chosen.map(|install| {
+            let kind = AgentKind::ClaudeCode;
+            self.programs.record(kind, install.program.clone());
+            FoundAgent {
+                kind,
+                version: install.version.clone(),
+                supported: install.verdict == find::Verdict::Supported,
+            }
         }))
     }
 }
 
-/// Lists and switches the owner's skills (slice-local X8 adapter; replace
-/// on rebase).
-#[derive(Debug, Default)]
-pub struct DesktopSkills;
+type EnvLookup = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
 
-impl SetupSkills for DesktopSkills {
-    fn list(&self, _agent: AgentKind) -> Result<Vec<SkillRow>, SkillsError> {
-        Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
-        ))
+/// Lists and switches the owner's skills through the merged skills store.
+pub struct DesktopSkills {
+    store: BoxSkills,
+    env: EnvLookup,
+    home: Option<PathBuf>,
+}
+
+impl DesktopSkills {
+    fn new(state_dir: &Path) -> Self {
+        Self {
+            store: BoxSkills::new(state_dir),
+            env: Arc::new(|key| std::env::var_os(key)),
+            home: real_home(),
+        }
     }
 
-    fn set_switched_on(
-        &self,
-        _agent: AgentKind,
-        _name: &str,
-        _on: bool,
-    ) -> Result<(), SkillsError> {
-        Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
-        ))
+    #[cfg(test)]
+    fn with_env(state_dir: &Path, home: Option<PathBuf>, env: EnvLookup) -> Self {
+        Self {
+            store: BoxSkills::new(state_dir),
+            env,
+            home,
+        }
     }
 
-    fn switched_on_folder(&self, _agent: AgentKind) -> Result<std::path::PathBuf, SkillsError> {
-        Err(SkillsError::Unavailable(
-            "the skills store is not merged yet".into(),
-        ))
+    fn agent_home(&self, kind: AgentKind) -> Result<AgentHome, SkillsError> {
+        let kind = match kind {
+            AgentKind::ClaudeCode => SkillsAgentKind::ClaudeCode,
+            AgentKind::Codex => SkillsAgentKind::Codex,
+        };
+        let lookup = |key: &str| (self.env)(key);
+        AgentHome::resolve(kind, &lookup, self.home.as_deref()).ok_or_else(|| {
+            SkillsError::Unavailable("the agent's settings home is unavailable".into())
+        })
+    }
+
+    fn skills_for(&self, kind: AgentKind) -> Result<AgentSkills, SkillsError> {
+        Ok(AgentSkills::new(self.store.clone(), self.agent_home(kind)?))
     }
 }
 
-/// The sharing folder's one-time sign-in (slice-local X3 adapter over the X0
-/// `SignIn` shape; replace on rebase). Refuses every read and start with
-/// `no_real_box`: there is no real box backend in this build yet, so no agent
-/// or sign-in box runs.
-#[derive(Debug, Default)]
-pub struct DesktopSignIn;
+impl SetupSkills for DesktopSkills {
+    fn list(&self, agent: AgentKind) -> Result<Vec<SkillRow>, SkillsError> {
+        let rows = self
+            .skills_for(agent)?
+            .rows()
+            .map_err(|error| SkillsError::Unavailable(error.to_string()))?;
+        Ok(rows.into_iter().map(skill_row).collect())
+    }
+
+    fn set_switched_on(&self, agent: AgentKind, name: &str, on: bool) -> Result<(), SkillsError> {
+        self.skills_for(agent)?
+            .set_enabled(name, on)
+            .map_err(|error| SkillsError::Refused(error.to_string()))?;
+        Ok(())
+    }
+
+    fn switched_on_folder(&self, agent: AgentKind) -> Result<PathBuf, SkillsError> {
+        let skills = self.skills_for(agent)?;
+        skills
+            .store()
+            .switched_on_folder(skills.agent())
+            .map_err(|error| SkillsError::Unavailable(error.to_string()))
+    }
+}
+
+fn skill_row(row: SkillsSkillRow) -> SkillRow {
+    SkillRow {
+        name: row.name,
+        label: row.label,
+        description: row.description,
+        enabled: row.enabled,
+        available: row.available,
+        why: row.why,
+    }
+}
+
+#[cfg(test)]
+enum TestLauncher {
+    Default,
+    NoRealBox,
+    Fixed(Arc<dyn BoxLauncher>),
+}
+
+/// The sharing folder's one-time sign-in over the merged `BoxSignIn`.
+///
+/// The sign-in files stay in the sharing folder and the box; this adapter
+/// only reads and reports the state, starts one sign-in, and never hands a
+/// sign-in value back.
+pub struct DesktopSignIn {
+    data_dir: PathBuf,
+    real_home: Option<PathBuf>,
+    programs: Arc<AgentPrograms>,
+    #[cfg(test)]
+    launcher: TestLauncher,
+}
+
+impl DesktopSignIn {
+    fn new(data_dir: &Path, real_home: Option<PathBuf>, programs: Arc<AgentPrograms>) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            real_home,
+            programs,
+            #[cfg(test)]
+            launcher: TestLauncher::Default,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_launcher(
+        data_dir: &Path,
+        real_home: Option<PathBuf>,
+        programs: Arc<AgentPrograms>,
+        launcher: Arc<dyn BoxLauncher>,
+    ) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            real_home,
+            programs,
+            launcher: TestLauncher::Fixed(launcher),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_no_real_box(
+        data_dir: &Path,
+        real_home: Option<PathBuf>,
+        programs: Arc<AgentPrograms>,
+    ) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            real_home,
+            programs,
+            launcher: TestLauncher::NoRealBox,
+        }
+    }
+
+    fn kind(&self) -> AgentKind {
+        self.programs.last().unwrap_or(AgentKind::ClaudeCode)
+    }
+
+    fn provider_for(&self, kind: AgentKind) -> Result<FileSignInProvider, BoxSignInError> {
+        let real_home = self
+            .real_home
+            .as_deref()
+            .ok_or_else(|| BoxSignInError::Invalid("the user home folder is unavailable".into()))?;
+        provider_for(kind, real_home)
+    }
+
+    fn open_manager(
+        &self,
+        kind: AgentKind,
+        launcher: Arc<dyn BoxLauncher>,
+    ) -> Result<BoxSignIn, BoxSignInError> {
+        let provider = self.provider_for(kind)?;
+        let home = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let upstream = Arc::new(BoxedUpstream::new(launcher, BoxLimits::default()));
+        BoxSignIn::open(
+            &home,
+            Arc::new(provider),
+            OWNER_FRIEND_ID,
+            upstream,
+            Arc::new(SystemClock),
+            BoxSignInConfig::default(),
+        )
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unnecessary_wraps)]
+    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        let _ = kind;
+        match &self.launcher {
+            TestLauncher::Fixed(launcher) => Ok(Arc::clone(launcher)),
+            TestLauncher::Default | TestLauncher::NoRealBox => Ok(Arc::new(NoRealBoxLauncher)),
+        }
+    }
+
+    #[cfg(all(not(test), not(target_os = "macos")))]
+    #[allow(clippy::unnecessary_wraps)]
+    fn launcher(&self, _kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        let _ = self;
+        Ok(Arc::new(NoRealBoxLauncher))
+    }
+
+    #[cfg(all(not(test), target_os = "macos"))]
+    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        self.mac_launcher(kind)
+    }
+
+    #[cfg(all(not(test), target_os = "macos"))]
+    fn mac_launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        use batonly_network_gate::NetworkGate as _;
+        use batonly_sandbox::boxed::GatePort;
+        use batonly_sandbox::{MacBoxLauncher, ProfileAgent, ProfileRequest};
+
+        let real_home = self
+            .real_home
+            .as_deref()
+            .ok_or_else(|| BoxSignInError::Invalid("the user home folder is unavailable".into()))?;
+        let program = self.programs.program(kind).ok_or_else(|| {
+            BoxSignInError::Invalid("the installed agent program was not found".into())
+        })?;
+        let provider = provider_for(kind, real_home)?;
+        let sharing = SharingSignInHome::new(self.data_dir.join(SHARING_ROOT_DIR))?;
+        let folder = sharing.folder(&provider, OWNER_FRIEND_ID)?;
+        let gate = Arc::new(batonly_network_gate::LocalGate::new());
+        let gate_agent = match kind {
+            AgentKind::ClaudeCode => batonly_network_gate::Agent::ClaudeCode,
+            AgentKind::Codex => batonly_network_gate::Agent::Codex,
+        };
+        let port = gate
+            .open(&batonly_network_gate::allowed_hosts_for_agent(gate_agent))
+            .map_err(|error| BoxSignInError::Upstream(format!("sign-in gate failed: {error}")))?;
+        let gate_port =
+            GatePort::new(port.0).map_err(|error| BoxSignInError::Upstream(error.to_string()))?;
+        let container = folder.container();
+        let template = ProfileRequest {
+            agent: match kind {
+                AgentKind::ClaudeCode => ProfileAgent::ClaudeCode,
+                AgentKind::Codex => ProfileAgent::Codex,
+            },
+            gate_port,
+            friend_folder: folder.work().to_path_buf(),
+            settings_home: folder.home().to_path_buf(),
+            signin_folder: container.join("signin"),
+            real_home: real_home.to_path_buf(),
+            agent_program: program,
+            skills_folder: container.join("skills"),
+            codex_program_dir: None,
+            sign_in_flow: true,
+        };
+        let inner = MacBoxLauncher::new(template).with_session_root(container.join("sessions"));
+        Ok(Arc::new(GatedMacLauncher { inner, _gate: gate }))
+    }
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+struct GatedMacLauncher {
+    inner: batonly_sandbox::MacBoxLauncher,
+    _gate: Arc<batonly_network_gate::LocalGate>,
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+#[async_trait::async_trait]
+impl BoxLauncher for GatedMacLauncher {
+    async fn launch(
+        &self,
+        agent: &str,
+        friend_folder: &Path,
+        settings_home: &Path,
+        limits: BoxLimits,
+    ) -> Result<batonly_sandbox::boxed::BoxId, BoxError> {
+        self.inner
+            .launch(agent, friend_folder, settings_home, limits)
+            .await
+    }
+}
+
+fn provider_for(kind: AgentKind, real_home: &Path) -> Result<FileSignInProvider, BoxSignInError> {
+    let (marker, real_settings, sign_in_url) = match kind {
+        AgentKind::ClaudeCode => (".credentials.json", ".claude", "https://claude.ai/login"),
+        AgentKind::Codex => ("codex/auth.json", ".codex", "https://chatgpt.com/"),
+    };
+    FileSignInProvider::new(
+        kind.id(),
+        kind.id(),
+        vec![real_home.join(real_settings)],
+        marker,
+        sign_in_url,
+    )
+}
+
+fn map_box_sign_in_error(error: BoxSignInError) -> SignInError {
+    match error {
+        BoxSignInError::Box(BoxError::NoRealBox) => SignInError::NoRealBox,
+        BoxSignInError::Invalid(message) => SignInError::Unavailable(message),
+        other => SignInError::Failed(other.to_string()),
+    }
+}
+
+fn map_status(status: &SignInStatus) -> SignInState {
+    match status {
+        SignInStatus::SignedOut | SignInStatus::Expired { .. } => SignInState::SignedOut,
+        SignInStatus::WaitingForUser { .. } => SignInState::NeedsAttention,
+        SignInStatus::SignedIn { .. } => SignInState::SignedIn,
+    }
+}
 
 impl SignIn for DesktopSignIn {
     fn state(&self) -> Result<SignInState, SignInError> {
-        Err(SignInError::NoRealBox)
+        #[cfg(test)]
+        if matches!(
+            self.launcher,
+            TestLauncher::Default | TestLauncher::NoRealBox
+        ) {
+            return Err(SignInError::NoRealBox);
+        }
+        #[cfg(not(test))]
+        if !batonly_sandbox::boxed::HAS_REAL_BOX {
+            return Err(SignInError::NoRealBox);
+        }
+        let kind = self.kind();
+        let manager = self
+            .open_manager(kind, Arc::new(NoRealBoxLauncher))
+            .map_err(map_box_sign_in_error)?;
+        let report = manager.report().map_err(map_box_sign_in_error)?;
+        Ok(map_status(&report.status))
     }
 
     fn start(&self) -> Result<SignInState, SignInError> {
-        Err(SignInError::NoRealBox)
+        let kind = self.kind();
+        let launcher = self.launcher(kind).map_err(map_box_sign_in_error)?;
+        let manager = self
+            .open_manager(kind, launcher)
+            .map_err(map_box_sign_in_error)?;
+        let _start = manager.start_sign_in().map_err(map_box_sign_in_error)?;
+        let report = manager.report().map_err(map_box_sign_in_error)?;
+        Ok(map_status(&report.status))
     }
 }
 
@@ -138,16 +478,17 @@ pub struct BoxSetupState {
 }
 
 impl BoxSetupState {
-    /// Builds the flow over the finder and the slice-local adapters, storing
-    /// its completion record under `data_dir`.
+    /// Builds the flow over the finder and the merged skills/sign-in
+    /// adapters, storing its completion record under `data_dir`.
     #[must_use]
     pub fn new(data_dir: &Path) -> Self {
+        let programs = Arc::new(AgentPrograms::default());
         Self {
             setup: Arc::new(SetupOnce::new(
                 data_dir,
-                Arc::new(DesktopAgentFinder::new(data_dir)),
-                Arc::new(DesktopSkills),
-                Arc::new(DesktopSignIn),
+                Arc::new(DesktopAgentFinder::new(data_dir, Arc::clone(&programs))),
+                Arc::new(DesktopSkills::new(data_dir)),
+                Arc::new(DesktopSignIn::new(data_dir, real_home(), programs)),
             )),
         }
     }
@@ -220,27 +561,285 @@ pub async fn box_setup_continue(state: State<'_, BoxSetupState>) -> Result<Setup
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use batonly_box_setup::fake::{FakeFinder, found_claude};
+    use batonly_box_setup::{Blocker, SETUP_RECORD_FILE, SHARING_STEP_WORDS_VERSION, SetupOnce};
+    use batonly_sandbox::boxed::fake::FakeBoxLauncher;
+    use tempfile::tempdir;
+
     use super::*;
-    use batonly_box_setup::fake::{FakeFinder, FakeSkills, found_claude};
+
+    fn write_file(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    fn write_skill(home: &Path, name: &str, description: &str) {
+        write_file(
+            &home.join("skills").join(name).join("SKILL.md"),
+            &format!("---\nname: {name}\ndescription: {description}\n---\nUse this skill.\n"),
+        );
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
 
     #[test]
-    fn the_slice_adapters_refuse_until_the_real_slices_merge() {
+    fn skills_adapter_lists_off_by_default_and_copies_only_switched_on() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude");
+        write_skill(&claude, "notes", "Take notes");
+        write_skill(&claude, "calendar", "Plan the week");
+        let data = dir.path().join("data");
+        let skills = DesktopSkills::with_env(&data, Some(home.clone()), Arc::new(|_| None));
+
+        let rows = skills.list(AgentKind::ClaudeCode).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["calendar", "notes"]
+        );
+        assert!(rows.iter().all(|row| !row.enabled && row.available));
+        assert_eq!(rows[0].label, "calendar");
+        assert_eq!(rows[0].description, "Plan the week");
+        assert!(!data.join("skills-switches").exists());
+
+        skills
+            .set_switched_on(AgentKind::ClaudeCode, "notes", true)
+            .unwrap();
+        let folder = skills.switched_on_folder(AgentKind::ClaudeCode).unwrap();
+        assert_eq!(folder, data.join("switched-on").join("claude-code"));
+        assert_eq!(names_in(&folder), ["notes"]);
+
+        let rows = skills.list(AgentKind::ClaudeCode).unwrap();
+        assert!(rows.iter().find(|row| row.name == "notes").unwrap().enabled);
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.name == "calendar")
+                .unwrap()
+                .enabled
+        );
+
+        // A skill that cannot be switched on is refused.
         assert!(matches!(
-            DesktopSkills.list(AgentKind::ClaudeCode).unwrap_err(),
-            SkillsError::Unavailable(_)
+            skills.set_switched_on(AgentKind::ClaudeCode, "missing", true),
+            Err(SkillsError::Refused(_))
         ));
-        assert_eq!(DesktopSignIn.state().unwrap_err().code(), "no_real_box");
-        assert_eq!(DesktopSignIn.start().unwrap_err().code(), "no_real_box");
-        let boxed: IpcError = coded(&SetupError::NoRealBox);
-        assert_eq!(serde_json::to_value(boxed).unwrap()["code"], "no_real_box");
+
+        skills
+            .set_switched_on(AgentKind::ClaudeCode, "notes", false)
+            .unwrap();
+        let folder = skills.switched_on_folder(AgentKind::ClaudeCode).unwrap();
+        assert_eq!(names_in(&folder), Vec::<String>::new());
+    }
+
+    #[test]
+    fn sign_in_adapter_uses_the_sharing_folder_and_never_returns_a_value() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let real_settings = home.join(".claude");
+        write_file(
+            &real_settings.join(".credentials.json"),
+            r#"{"token":"real-owner-signin"}"#,
+        );
+        let data = dir.path().join("data");
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let sign_in = DesktopSignIn::with_launcher(
+            &data,
+            Some(home.clone()),
+            Arc::clone(&programs),
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        );
+
+        assert_eq!(sign_in.state().unwrap(), SignInState::SignedOut);
+        let state = sign_in.start().unwrap();
+        assert_eq!(state, SignInState::NeedsAttention);
+
+        let calls = launcher.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].agent, "claude-code");
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("claude-code")
+            .join(OWNER_FRIEND_ID);
+        assert_eq!(calls[0].friend_folder, folder.join("work"));
+        assert_eq!(calls[0].settings_home, folder.join("home"));
+
+        // The provider sees the marker's existence without reading it.
+        let token = "FAKE-TOKEN-setup-adapter-4f9c";
+        write_file(
+            &folder.join("home").join(".credentials.json"),
+            &format!(r#"{{"token":"{token}"}}"#),
+        );
+        assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
+
+        // The real settings are untouched and the token is not in Batonly's
+        // setup state or the sharing control folder.
+        assert_eq!(
+            fs::read_to_string(real_settings.join(".credentials.json")).unwrap(),
+            r#"{"token":"real-owner-signin"}"#
+        );
+        let control = folder.join("control");
+        for entry in fs::read_dir(&control).unwrap() {
+            let bytes = fs::read(entry.unwrap().path()).unwrap_or_default();
+            assert!(!String::from_utf8_lossy(&bytes).contains(token));
+        }
+    }
+
+    #[test]
+    fn sign_in_adapter_supports_the_codex_marker() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data = dir.path().join("data");
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::Codex, dir.path().join("bin/codex"));
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let sign_in = DesktopSignIn::with_launcher(
+            &data,
+            Some(home),
+            programs,
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        );
+
+        assert_eq!(sign_in.start().unwrap(), SignInState::NeedsAttention);
+        let calls = launcher.calls();
+        assert_eq!(calls[0].agent, "codex");
+        assert_eq!(
+            calls[0].settings_home,
+            calls[0].friend_folder.parent().unwrap().join("home")
+        );
+        write_file(
+            &calls[0].settings_home.join("codex").join("auth.json"),
+            r#"{"tokens":{"access_token":"canary"}}"#,
+        );
+        assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
+    }
+
+    #[test]
+    fn a_build_with_no_real_box_refuses_sign_in() {
+        let dir = tempdir().unwrap();
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        let sign_in = DesktopSignIn::with_launcher(
+            dir.path(),
+            Some(dir.path().join("home")),
+            programs,
+            Arc::new(NoRealBoxLauncher),
+        );
+        assert_eq!(sign_in.start().unwrap_err().code(), "no_real_box");
+    }
+
+    #[test]
+    fn setup_flow_wires_the_real_skill_and_sign_in_adapters() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        write_skill(&home.join(".claude"), "notes", "Take notes");
+        write_skill(&home.join(".claude"), "calendar", "Plan the week");
+        let data = dir.path().join("data");
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        let launcher = Arc::new(FakeBoxLauncher::new());
+        let skills = Arc::new(DesktopSkills::with_env(
+            &data,
+            Some(home.clone()),
+            Arc::new(|_| None),
+        ));
+        let sign_in = Arc::new(DesktopSignIn::with_launcher(
+            &data,
+            Some(home),
+            Arc::clone(&programs),
+            Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+        ));
+        let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
+        let setup = SetupOnce::new(
+            &data,
+            Arc::clone(&finder) as Arc<dyn AgentFinder>,
+            Arc::clone(&skills) as Arc<dyn SetupSkills>,
+            Arc::clone(&sign_in) as Arc<dyn SignIn>,
+        );
+
+        let view = setup.view();
+        assert!(!view.complete);
+        assert_eq!(
+            view.blockers,
+            vec![Blocker::NotAccepted, Blocker::SignInRequired]
+        );
+        assert_eq!(view.skills.len(), 2);
+        assert!(view.skills.iter().all(|row| !row.enabled));
+
+        setup.set_skill("notes", true).expect("switch on");
+        setup
+            .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+            .expect("accept");
+        let view = setup.start_sign_in().expect("start sign-in");
+        assert_eq!(view.sign_in.state, Some(SignInState::NeedsAttention));
+        assert!(!view.can_continue);
+
+        write_file(
+            &data
+                .join(SHARING_ROOT_DIR)
+                .join("claude-code")
+                .join(OWNER_FRIEND_ID)
+                .join("home")
+                .join(".credentials.json"),
+            r#"{"token":"setup-flow-canary"}"#,
+        );
+        let view = setup.view();
+        assert!(view.can_continue, "{view:?}");
+        assert_eq!(view.blockers, Vec::<Blocker>::new());
+
+        let done = setup.continue_setup().expect("continue");
+        assert!(done.complete);
+        let folder = data.join("switched-on").join("claude-code");
+        assert_eq!(names_in(&folder), ["notes"]);
+        let record = data.join(SETUP_RECORD_FILE);
+        assert!(record.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]
     fn a_release_adapter_with_no_real_box_never_signs_in() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let programs = Arc::new(AgentPrograms::default());
+        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        let skills = Arc::new(DesktopSkills::with_env(
+            dir.path(),
+            Some(home.clone()),
+            Arc::new(|_| None),
+        ));
+        let sign_in = Arc::new(DesktopSignIn::with_no_real_box(
+            dir.path(),
+            Some(home),
+            programs,
+        ));
         let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
-        let skills = Arc::new(FakeSkills::off(&[], dir.path().join("switched-on")));
-        let setup = SetupOnce::new(dir.path(), finder, skills, Arc::new(DesktopSignIn));
+        let setup = SetupOnce::new(
+            dir.path(),
+            finder,
+            skills,
+            Arc::clone(&sign_in) as Arc<dyn SignIn>,
+        );
         setup.set_accepted(true, 1).unwrap();
         let view = setup.view();
         assert!(!view.complete);
@@ -253,7 +852,7 @@ mod tests {
     #[test]
     fn the_finder_uses_the_merged_install_and_version_check() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let home = dir.path().join("home");
         let bin = home.join(".local").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
