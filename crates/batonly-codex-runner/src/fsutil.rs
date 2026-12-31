@@ -122,6 +122,50 @@ pub(crate) fn atomic_write_0600(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Err(last_error.unwrap_or_else(|| io::Error::other("could not allocate a temporary file")))
 }
 
+/// Check that a shared credential file is a regular file owned by this
+/// account and tighten group/other permission bits to owner-only.
+pub(crate) fn harden_credential_file(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(invalid(format!(
+            "refusing symbolic link credential: {}",
+            path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(invalid(format!(
+            "credential is not a regular file: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let me = rustix::process::geteuid().as_raw();
+        if meta.uid() != me {
+            return Err(invalid(format!(
+                "credential is not owned by this account: {}",
+                path.display()
+            )));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        let tightened = fs::symlink_metadata(path)?;
+        if tightened.permissions().mode() & 0o077 != 0 {
+            return Err(invalid(format!(
+                "could not tighten credential permissions: {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 /// Remove a file if it exists (a missing file is not an error).
 pub(crate) fn remove_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {

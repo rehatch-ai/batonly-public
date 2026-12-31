@@ -108,6 +108,11 @@ impl Fixture {
         fs::set_permissions(&self.cli, fs::Permissions::from_mode(0o755)).expect("cli mode");
     }
 
+    fn write_raw_cli(&self, script: &str) {
+        fs::write(&self.cli, script).expect("write raw fake cli");
+        fs::set_permissions(&self.cli, fs::Permissions::from_mode(0o755)).expect("cli mode");
+    }
+
     fn task(&self, text: &str, files: Vec<TaskFile>) -> FriendTask {
         FriendTask {
             task_id: "task-1".to_owned(),
@@ -346,6 +351,15 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
     assert_eq!(env.get("NO_PROXY").map(String::as_str), Some(""));
     assert_eq!(env.get("no_proxy").map(String::as_str), Some(""));
     assert_eq!(
+        env.get("CODEX_CA_CERTIFICATE").map(String::as_str),
+        Some("/private/etc/ssl/cert.pem")
+    );
+    assert_eq!(
+        env.get("SSL_CERT_FILE").map(String::as_str),
+        Some("/private/etc/ssl/cert.pem")
+    );
+    assert!(!env.contains_key("CLAUDE_CODE_TMPDIR"));
+    assert_eq!(
         env.get("CODEX_DISABLE_UPDATE_CHECK").map(String::as_str),
         Some("1")
     );
@@ -554,6 +568,36 @@ async fn no_box_refuses_before_gate_sign_in_skills_or_cli() {
         .expect_err("must refuse");
     assert!(matches!(error, RunnerError::Box(BoxError::Unavailable(_))));
     assert!(!fixture.log.join("ran.txt").exists());
+}
+
+#[tokio::test]
+async fn shell_installer_program_path_under_codex_is_passed_to_the_box() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf 'shell answer\n' > \"$OUT\"\n");
+    let program = fixture.root.join(".codex").join("bin").join("codex");
+    fs::create_dir_all(program.parent().expect("program parent")).expect("program dir");
+    fs::copy(&fixture.cli, &program).expect("copy fake cli");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("program mode");
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(18443));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let skills = Arc::new(skills(&fixture));
+    let runner = CodexRunner::new(
+        launcher.clone(),
+        gate.clone(),
+        sign_in,
+        skills,
+        program.clone(),
+    );
+    let result = run(&runner, fixture.task("hello", Vec::new()))
+        .await
+        .expect("shell installer path is used");
+    assert_eq!(result.answer, "shell answer");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1);
+    let requests = launcher.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].agent.program, program);
 }
 
 #[tokio::test]
@@ -789,12 +833,14 @@ async fn result_collection_skips_symlinks_and_respects_limits() {
 #[tokio::test]
 async fn timeout_kills_the_whole_process_group_and_cleans_up() {
     let fixture = Fixture::new();
-    fixture.write_cli(
-        "trap '' TERM\n\
+    let log = sh_quote(fixture.log.to_str().expect("log"));
+    fixture.write_raw_cli(&format!(
+        "#!/bin/sh\nLOG={log}\n\
+         trap '' TERM\n\
          ( trap '' TERM; sleep 30 ) &\n\
          echo $! > \"$LOG/child.pid\"\n\
-         while :; do sleep 1; done\n",
-    );
+         while :; do sleep 1; done\n"
+    ));
     let mut runner = default_runner(&fixture).0;
     runner = runner
         .with_limits(BoxLimits {
@@ -1088,6 +1134,137 @@ async fn refreshed_credential_is_written_back_and_relinked() {
     assert!(!record.contains("new-refresh"));
     assert!(!record.contains("new-access"));
     assert!(!fixture.friend.join("auth.json").exists());
+}
+
+#[tokio::test]
+async fn concurrent_tasks_share_one_gate_lease_and_close_after_the_last() {
+    let fixture = Fixture::new();
+    let log = sh_quote(fixture.log.to_str().expect("log"));
+    fixture.write_raw_cli(&format!(
+        "#!/bin/sh\nLOG={log}\n\
+         name=$(basename \"$PWD\")\n\
+         OUT=\"\"\nprev=\"\"\n\
+         for a in \"$@\"; do\n  if [ \"$prev\" = \"--output-last-message\" ]; then OUT=\"$a\"; fi\n  prev=\"$a\"\ndone\n\
+         printf started > \"$LOG/started-$name.txt\"\n\
+         i=0\n\
+         while [ ! -f \"$LOG/started-friend-a.txt\" ] || [ ! -f \"$LOG/started-friend-b.txt\" ]; do\n  i=$((i+1)); [ \"$i\" -gt 300 ] && break; sleep 0.02\ndone\n\
+         if [ \"$name\" = \"friend-a\" ]; then\n  printf 'answer-a' > \"$OUT\"\nelse\n  while [ ! -f \"$LOG/go-b.txt\" ]; do sleep 0.02; done\n  printf 'answer-b' > \"$OUT\"\nfi\n"
+    ));
+    for name in ["friend-a", "friend-b", "settings-a", "settings-b"] {
+        fs::create_dir_all(fixture.root.join(name)).expect("task dir");
+    }
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(18443));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let skills = Arc::new(skills(&fixture));
+    let runner = Arc::new(make_runner(
+        &fixture,
+        launcher,
+        gate.clone(),
+        sign_in,
+        skills,
+    ));
+    let task_a = FriendTask {
+        task_id: "task-a".to_owned(),
+        friend_id: "friend-a".to_owned(),
+        friend_folder: fixture.root.join("friend-a"),
+        settings_home: fixture.root.join("settings-a"),
+        sign_in_folder: fixture.signin.clone(),
+        text: "a".to_owned(),
+        files: Vec::new(),
+    };
+    let task_b = FriendTask {
+        task_id: "task-b".to_owned(),
+        friend_id: "friend-b".to_owned(),
+        friend_folder: fixture.root.join("friend-b"),
+        settings_home: fixture.root.join("settings-b"),
+        sign_in_folder: fixture.signin.clone(),
+        text: "b".to_owned(),
+        files: Vec::new(),
+    };
+    let runner_a = Arc::clone(&runner);
+    let runner_b = Arc::clone(&runner);
+    let handle_a = tokio::spawn(async move { runner_a.run_task(task_a, RunControl::new()).await });
+    let handle_b = tokio::spawn(async move { runner_b.run_task(task_b, RunControl::new()).await });
+    let result_a = tokio::time::timeout(Duration::from_secs(10), handle_a)
+        .await
+        .expect("task a timed out")
+        .expect("join a")
+        .expect("task a succeeds");
+    assert_eq!(result_a.answer, "answer-a");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(
+        gate.closes(),
+        0,
+        "the running second task keeps the gate open"
+    );
+    fs::write(fixture.log.join("go-b.txt"), b"go").expect("release task b");
+    let result_b = tokio::time::timeout(Duration::from_secs(10), handle_b)
+        .await
+        .expect("task b timed out")
+        .expect("join b")
+        .expect("task b succeeds");
+    assert_eq!(result_b.answer, "answer-b");
+    assert_eq!(gate.opens(), 1);
+    assert_eq!(gate.closes(), 1, "the last task closes the shared gate");
+
+    let task_c = FriendTask {
+        task_id: "task-c".to_owned(),
+        friend_id: "friend-a".to_owned(),
+        friend_folder: fixture.root.join("friend-a"),
+        settings_home: fixture.root.join("settings-a"),
+        sign_in_folder: fixture.signin.clone(),
+        text: "c".to_owned(),
+        files: Vec::new(),
+    };
+    let result_c = run(&runner, task_c).await.expect("third task succeeds");
+    assert_eq!(result_c.answer, "answer-a");
+    assert_eq!(gate.opens(), 2);
+    assert_eq!(gate.closes(), 2);
+}
+
+#[tokio::test]
+async fn sign_in_credential_permissions_are_tightened_to_owner_only() {
+    let fixture = Fixture::new();
+    fixture.write_cli("printf 'hardened answer\n' > \"$OUT\"\n");
+    fs::set_permissions(&fixture.auth, fs::Permissions::from_mode(0o644)).expect("loose auth");
+    let (runner, _launcher, _gate, _sign_in, _skills) = default_runner(&fixture);
+    let result = run(&runner, fixture.task("harden", Vec::new()))
+        .await
+        .expect("run succeeds");
+    assert_eq!(result.answer, "hardened answer");
+    assert_eq!(
+        fs::metadata(&fixture.auth)
+            .expect("auth meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert!(fixture.auth_file_is_linked());
+}
+
+#[test]
+fn token_expiry_helper_tightens_loose_credential_permissions() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let signin = temp.path().join("signin");
+    let auth = signin.join("codex").join("auth.json");
+    fs::create_dir_all(auth.parent().expect("parent")).expect("dirs");
+    fs::write(
+        &auth,
+        serde_json::json!({
+            "last_refresh": "2026-12-01T00:00:00Z",
+            "tokens": {"access_token": jwt(&serde_json::json!({"exp": 1_900_000_000_i64})), "refresh_token": "r"}
+        })
+        .to_string(),
+    )
+    .expect("write auth");
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o644)).expect("loose mode");
+    expire_codex_token_at(&signin, 1_000_000, ExpiryStrategy::Auto).expect("expire");
+    assert_eq!(
+        fs::metadata(&auth).expect("auth meta").permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]

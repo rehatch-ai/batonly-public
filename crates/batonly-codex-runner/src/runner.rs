@@ -26,7 +26,8 @@ use tokio::sync::watch;
 
 use crate::expiry::codex_credential_path;
 use crate::fsutil::{
-    atomic_write_0600, ensure_private_dir, reject_symlink, remove_if_exists, set_file_mode_private,
+    atomic_write_0600, ensure_private_dir, harden_credential_file, reject_symlink,
+    remove_if_exists, set_file_mode_private,
 };
 use crate::x0::{
     AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GateError, NetworkGate,
@@ -205,6 +206,14 @@ pub enum RunnerError {
     /// The sharing sign-in credential file is missing or a symbolic link.
     #[error("sign-in credential is missing or not a regular file: {0}")]
     SignInCredentialMissing(PathBuf),
+    /// The sharing sign-in credential ownership or permissions are unsafe.
+    #[error("sign-in credential permissions are unsafe at {path}: {reason}")]
+    SignInCredentialPermissions {
+        /// Credential path.
+        path: PathBuf,
+        /// Why it was refused or could not be tightened.
+        reason: String,
+    },
     /// The friend folder, settings home and sign-in folder are not separate
     /// isolated folders, or one is a symbolic link.
     #[error("invalid box layout: {0}")]
@@ -282,10 +291,17 @@ impl RunnerError {
     }
 }
 
+#[derive(Default)]
+struct GateLeaseState {
+    users: usize,
+    port: Option<u16>,
+}
+
 /// The headless Codex runner behind the X0 box interfaces.
 pub struct CodexRunner {
     launcher: Arc<dyn BoxLauncher>,
     gate: Arc<dyn NetworkGate>,
+    gate_state: Mutex<GateLeaseState>,
     sign_in: Arc<dyn SignIn>,
     skills: Arc<dyn Skills>,
     agent: AgentSpec,
@@ -307,6 +323,7 @@ impl CodexRunner {
         Self {
             launcher,
             gate,
+            gate_state: Mutex::new(GateLeaseState::default()),
             sign_in,
             skills,
             agent: AgentSpec::codex(program),
@@ -349,6 +366,42 @@ impl CodexRunner {
         self
     }
 
+    fn acquire_gate(&self) -> Result<u16, GateError> {
+        let mut state = self
+            .gate_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.users == 0 {
+            let port = self.gate.open(&self.agent.allowed_hosts)?;
+            if port == 0 {
+                let _ = self.gate.close();
+                return Err(GateError::Open("network gate returned port 0".to_owned()));
+            }
+            state.port = Some(port);
+        }
+        state.users += 1;
+        state
+            .port
+            .ok_or_else(|| GateError::Open("network gate has no port".to_owned()))
+    }
+
+    fn release_gate(&self) -> Result<(), GateError> {
+        let mut state = self
+            .gate_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.users == 0 {
+            return Ok(());
+        }
+        state.users -= 1;
+        if state.users == 0 {
+            state.port = None;
+            self.gate.close()
+        } else {
+            Ok(())
+        }
+    }
+
     /// Run one task. The box readiness check runs first; when it refuses, no
     /// gate is opened, no file is written and no process is started.
     ///
@@ -384,6 +437,12 @@ impl CodexRunner {
         if credential_meta.file_type().is_symlink() || !credential_meta.is_file() {
             return Err(RunnerError::SignInCredentialMissing(credential));
         }
+        harden_credential_file(&credential).map_err(|e| {
+            RunnerError::SignInCredentialPermissions {
+                path: credential.clone(),
+                reason: e.to_string(),
+            }
+        })?;
 
         let skill_count = stage_skills(self.skills.as_ref(), &layout.settings_home)?;
         prepare_credential_link(&credential, &layout.settings_home)?;
@@ -393,13 +452,9 @@ impl CodexRunner {
         remove_if_exists(&last_message)
             .map_err(|e| RunnerError::io("removing old last-message file", e))?;
 
-        let gate_port = self.gate.open(&self.agent.allowed_hosts)?;
-        let run_result = if gate_port == 0 {
-            Err(RunnerError::Gate(GateError::Open(
-                "network gate returned port 0".to_owned(),
-            )))
-        } else {
-            self.run_inside(
+        let gate_port = self.acquire_gate()?;
+        let run_result = self
+            .run_inside(
                 &task,
                 &layout,
                 &last_message,
@@ -407,10 +462,9 @@ impl CodexRunner {
                 skill_count,
                 control,
             )
-            .await
-        };
+            .await;
 
-        let close_result = self.gate.close();
+        let close_result = self.release_gate();
         let credential_result = sync_credential_after(&credential, &layout.settings_home);
         let temp_result = remove_if_exists(&last_message);
 
@@ -1033,6 +1087,8 @@ fn build_env(settings_home: &Path, gate_port: u16) -> BTreeMap<OsString, OsStrin
     set("TMP", &tmp.to_string_lossy());
     set("TEMP", &tmp.to_string_lossy());
     set("CODEX_HOME", &codex_home.to_string_lossy());
+    set("CODEX_CA_CERTIFICATE", "/private/etc/ssl/cert.pem");
+    set("SSL_CERT_FILE", "/private/etc/ssl/cert.pem");
     for key in [
         "HTTPS_PROXY",
         "https_proxy",

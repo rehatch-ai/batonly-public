@@ -114,14 +114,20 @@ pub fn expire_codex_token(
 ///
 /// The credential file is missing, unreadable, not the expected JSON object,
 /// or the explicit JWT strategy could not decode one.
+#[allow(clippy::too_many_lines)]
 pub fn expire_codex_token_at(
     sign_in_folder: &Path,
     now_unix: i64,
     strategy: ExpiryStrategy,
 ) -> Result<ExpiryReport, TokenExpiryError> {
     let path = codex_credential_path(sign_in_folder);
-    crate::fsutil::reject_symlink(&path)
-        .map_err(|e| TokenExpiryError::Io(format!("{}: {e}", path.display())))?;
+    match crate::fsutil::harden_credential_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(TokenExpiryError::Missing(path));
+        }
+        Err(e) => return Err(TokenExpiryError::Io(format!("{}: {e}", path.display()))),
+    }
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
