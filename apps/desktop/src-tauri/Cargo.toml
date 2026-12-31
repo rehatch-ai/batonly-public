@@ -22,12 +22,15 @@ tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
 # Reads an update package's signature (base64 of a minisign signature file) for its channel, `updates.rs`.
+async-trait.workspace = true
 base64.workspace = true
 batonly-box-setup.workspace = true
+batonly-box-signin.workspace = true
 batonly-client.workspace = true
 batonly-connector.workspace = true
 batonly-core.workspace = true
 batonly-relay-client.workspace = true
+batonly-sandbox.workspace = true
 # C52: the one answer both icon menus give (`switch.rs`), plain code; the
 # icon's own UI is a feature left out here.
 batonly-sharing-icon = { path = "../../../crates/batonly-sharing-icon", default-features = false }
@@ -99,6 +102,7 @@ windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "F
 # Notification Center. Its own crate, the only place its `unsafe` is allowed.
 [target.'cfg(target_os = "macos")'.dependencies]
 batonly-mac-notices = { path = "../../../crates/batonly-mac-notices" }
+batonly-network-gate = { path = "../../../crates/batonly-network-gate" }
 # Writes text to the macOS pasteboard (NSPasteboard) for the copy controls
 # (`clipboard.rs`), at the versions and with the features already in the
 # tree through Tauri.

@@ -35,6 +35,10 @@ batonly-core = { workspace = true, features = ["os-key-store", "sqlite"] }
 batonly-proxy.workspace = true
 batonly-relay-client.workspace = true
 batonly-sandbox.workspace = true
+# Phase 3 box probes (slice X13) run their command and agent-task checks
+# through the merged Claude Code and Codex runner interfaces.
+batonly-claude-runner = { path = "../batonly-claude-runner" }
+batonly-codex-runner = { path = "../batonly-codex-runner" }
 bytes.workspace = true
 clap.workspace = true
 ed25519-dalek.workspace = true
@@ -103,6 +107,8 @@ batonly-sharing-icon = { path = "../batonly-sharing-icon", default-features = fa
 # The relay server, in process, for end-to-end tests only. Never a normal
 # dependency: apps use batonly-relay-client (#327, scripts/check-relay-deps.sh).
 batonly-relay.workspace = true
+batonly-claude-runner = { path = "../batonly-claude-runner" }
+batonly-codex-runner = { path = "../batonly-codex-runner" }
 axum.workspace = true
 batonly-client = { workspace = true, features = ["mock-openrouter"] }
 batonly-connector = { path = ".", features = ["test-util"] }

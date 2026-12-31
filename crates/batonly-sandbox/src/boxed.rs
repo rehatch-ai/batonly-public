@@ -717,6 +717,8 @@ impl Skills for NoRealBoxSkills {
     }
 }
 
+pub mod probe;
+
 #[cfg(any(test, target_os = "macos"))]
 pub mod profile;
 

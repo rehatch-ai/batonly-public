@@ -39,7 +39,7 @@ function newDraft(card) {
 // `draft.file`: the chosen file, checked and sealed by the page's core ({handle, name}); `draft.fileSaid`: why a file
 // is not on the card, or did not go (a code below), shown under "+ Add a file" until the friend chooses again.
 
-// With the page's current text-only effective rules (16 KiB, while the relay still caps a page's upload at 16 KiB
+// With the page's current text-only effective rules (16 KiB, while the relay default is now 64 MiB
 // and the connector path is still a text document), the page tells a photo, PDF or Word file by its ending (a photo
 // also by its type) before sending it to the core. When the rules later advertise any type, nothing is refused by
 // ending or MIME here. `draft.fileProgress` holds preparing progress until the core answers.
@@ -80,6 +80,7 @@ export function fileLine(code, w) {
     case 'file.not_text': return w.fileNotText;
     case 'file.name': return w.fileName;
     case 'file.cancelled': return w.fileCancelled;
+    case 'relay.transfer_timeout': return w.fileTimedOut;
     case 'relay.quota_exceeded': return w.fileTooMany;
     case 'relay.not_allowed': return w.fileBrowserOut;
     default: return w.fileNotSent; // the connection, the store, or a file the core let go

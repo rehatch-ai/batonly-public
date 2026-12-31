@@ -298,6 +298,35 @@ struct GateLeaseState {
     port: Option<u16>,
 }
 
+/// A lease on the runner's shared gate. Dropping it releases the lease even
+/// when a task future is cancelled or unwinds, so the gate cannot be left
+/// open by a task that never reaches its explicit release.
+struct GateLease<'a> {
+    runner: &'a CodexRunner,
+    port: u16,
+    released: bool,
+}
+
+impl GateLease<'_> {
+    fn port(&self) -> u16 {
+        self.port
+    }
+
+    fn release(mut self) -> Result<(), BoxError> {
+        self.released = true;
+        self.runner.release_gate()
+    }
+}
+
+impl Drop for GateLease<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            let _ = self.runner.release_gate();
+        }
+    }
+}
+
 /// The headless Codex runner behind the X0 box interfaces.
 pub struct CodexRunner {
     launcher: Arc<dyn BoxLauncher>,
@@ -399,6 +428,15 @@ impl CodexRunner {
         }
     }
 
+    fn acquire_gate_lease(&self) -> Result<GateLease<'_>, BoxError> {
+        let port = self.acquire_gate()?;
+        Ok(GateLease {
+            runner: self,
+            port,
+            released: false,
+        })
+    }
+
     /// Run one task. The box readiness check runs first; when it refuses, no
     /// gate is opened, no file is written and no process is started.
     ///
@@ -454,9 +492,10 @@ impl CodexRunner {
         remove_if_exists(&last_message)
             .map_err(|e| RunnerError::io("removing old last-message file", e))?;
 
-        let gate_port = self
-            .acquire_gate()
+        let gate = self
+            .acquire_gate_lease()
             .map_err(|e| RunnerError::Gate(e.to_string()))?;
+        let gate_port = gate.port();
         let run_result = self
             .run_inside(
                 &task,
@@ -468,7 +507,7 @@ impl CodexRunner {
             )
             .await;
 
-        let close_result = self.release_gate();
+        let close_result = gate.release();
         let credential_result = sync_credential_after(&credential, &layout.settings_home);
         let temp_result = remove_if_exists(&last_message);
 
@@ -744,6 +783,10 @@ impl Layout {
             ("settings home", &settings_home),
             ("sign-in folder", &sign_in_folder),
         ];
+        let resolved: Vec<PathBuf> = folders
+            .iter()
+            .map(|(_, path)| resolve_for_compare(path))
+            .collect();
         for (index, (name, path)) in folders.iter().enumerate() {
             if path.exists() {
                 let meta = fs::symlink_metadata(path)
@@ -761,8 +804,16 @@ impl Layout {
                     )));
                 }
             }
-            for (other_name, other) in folders.iter().skip(index + 1) {
-                if path == other || path.starts_with(other) || other.starts_with(path) {
+            for (offset, (other_name, other)) in folders.iter().enumerate().skip(index + 1) {
+                let resolved_path = &resolved[index];
+                let resolved_other = &resolved[offset];
+                if path == other
+                    || path.starts_with(other)
+                    || other.starts_with(path)
+                    || resolved_path == resolved_other
+                    || resolved_path.starts_with(resolved_other)
+                    || resolved_other.starts_with(resolved_path)
+                {
                     return Err(RunnerError::InvalidLayout(format!(
                         "{name} and {other_name} must be separate and not contain each other"
                     )));
@@ -796,6 +847,30 @@ fn normalize_path(path: &Path) -> Result<PathBuf, RunnerError> {
         }
     }
     Ok(out)
+}
+
+/// Resolve every existing ancestor of an absolute path (following symbolic
+/// links) and append the missing tail, so containment checks compare real
+/// locations rather than only lexical paths.
+fn resolve_for_compare(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canonical) = fs::canonicalize(existing) {
+            let mut out = canonical;
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 fn validate_input_files(files: &[TaskFile], limits: &BoxLimits) -> Result<(), RunnerError> {
@@ -907,15 +982,15 @@ fn stage_skills(skills: &dyn Skills, settings_home: &Path) -> Result<usize, Runn
     let Some(source) = source else {
         return Ok(0);
     };
-    let source_meta = fs::metadata(&source).map_err(|e| {
+    let source_meta = fs::symlink_metadata(&source).map_err(|e| {
         RunnerError::Skills(format!(
             "reading switched-on skills folder {}: {e}",
             source.display()
         ))
     })?;
-    if !source_meta.is_dir() {
+    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
         return Err(RunnerError::Skills(format!(
-            "switched-on skills path is not a directory: {}",
+            "switched-on skills path is not a real directory: {}",
             source.display()
         )));
     }
@@ -959,7 +1034,13 @@ fn copy_dir_contents(source: &Path, destination: &Path, depth: usize) -> io::Res
         let name = entry.file_name();
         let from = entry.path();
         let to = destination.join(&name);
-        let meta = fs::metadata(&from)?;
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing a symbolic link in switched-on skills",
+            ));
+        }
         if meta.is_dir() {
             copy_dir_contents(&from, &to, depth + 1)?;
         } else if meta.is_file() {
@@ -975,6 +1056,11 @@ fn copy_dir_contents(source: &Path, destination: &Path, depth: usize) -> io::Res
             }
             #[cfg(not(unix))]
             set_file_mode_private(&to)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing a special file in switched-on skills",
+            ));
         }
     }
     Ok(())

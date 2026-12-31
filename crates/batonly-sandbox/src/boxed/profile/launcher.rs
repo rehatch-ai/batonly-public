@@ -251,10 +251,17 @@ impl MacBoxLauncher {
         #[cfg(test)]
         if self.test_fake {
             ensure_test_fake(cfg!(debug_assertions))?;
-            return require_sandbox_exec(&self.sandbox_exec);
+        }
+        self.require_sandbox_exec()
+    }
+
+    fn require_sandbox_exec(&self) -> Result<(), BoxError> {
+        #[cfg(test)]
+        if self.test_fake {
+            return require_sandbox_exec_leaf(&self.sandbox_exec);
         }
         require_real_box()?;
-        require_sandbox_exec(&self.sandbox_exec)
+        require_system_sandbox_exec(&self.sandbox_exec)
     }
 
     fn validate_session_root(&self, request: &ProfileRequest) -> Result<(), BoxError> {
@@ -271,6 +278,7 @@ impl MacBoxLauncher {
             ("settings home", &request.settings_home),
             ("sharing sign-in folder", &request.signin_folder),
             ("switched-on skills folder", &request.skills_folder),
+            ("agent program", &request.agent_program),
         ] {
             if paths_overlap(&self.session_root, path) {
                 return Err(BoxError::Invalid(format!(
@@ -278,6 +286,14 @@ impl MacBoxLauncher {
                     self.session_root.display()
                 )));
             }
+        }
+        if let Some(codex_program_dir) = &request.codex_program_dir
+            && paths_overlap(&self.session_root, codex_program_dir)
+        {
+            return Err(BoxError::Invalid(format!(
+                "session folder {} must not overlap the codex program folder",
+                self.session_root.display()
+            )));
         }
         Ok(())
     }
@@ -290,7 +306,7 @@ impl MacBoxLauncher {
         settings: &Path,
         tmp: &Path,
     ) -> Result<(), BoxError> {
-        require_sandbox_exec(&self.sandbox_exec)?;
+        self.require_sandbox_exec()?;
         let stdout_path = session_dir.join("preflight.stdout");
         let stderr_path = session_dir.join("preflight.stderr");
         let stdout = open_private_file(&stdout_path)?;
@@ -504,10 +520,31 @@ fn prepare_private_dir(path: &Path, real_home: &Path, label: &str) -> Result<Pat
     Ok(path.to_path_buf())
 }
 
-fn require_sandbox_exec(path: &Path) -> Result<(), BoxError> {
-    let metadata = fs::metadata(path).map_err(|_| BoxError::NoRealBox)?;
-    if !metadata.is_file() || !is_executable(&metadata) {
+fn require_sandbox_exec_leaf(path: &Path) -> Result<(), BoxError> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| BoxError::NoRealBox)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || !is_executable(&metadata) {
         return Err(BoxError::NoRealBox);
+    }
+    Ok(())
+}
+
+fn require_system_sandbox_exec(path: &Path) -> Result<(), BoxError> {
+    let expected = Path::new(SYSTEM_SANDBOX_EXEC);
+    if path != expected {
+        return Err(BoxError::NoRealBox);
+    }
+    require_sandbox_exec_leaf(path)?;
+    let canonical = fs::canonicalize(path).map_err(|_| BoxError::NoRealBox)?;
+    if canonical != expected {
+        return Err(BoxError::NoRealBox);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = fs::symlink_metadata(path).map_err(|_| BoxError::NoRealBox)?;
+        if metadata.uid() != 0 {
+            return Err(BoxError::NoRealBox);
+        }
     }
     Ok(())
 }
@@ -565,6 +602,7 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), BoxError> {
     let mut file = open_private_file(path)?;
     file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -729,6 +767,20 @@ mod tests {
                 OsString::from("--version"),
             ]
         );
+    }
+
+    #[test]
+    fn sandbox_exec_symlink_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("sandbox-exec");
+        write_executable(&real, "#!/bin/sh\nexit 0\n");
+        let link = dir.path().join("sandbox-exec-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(require_sandbox_exec_leaf(&real).is_ok());
+        assert!(matches!(
+            require_sandbox_exec_leaf(&link),
+            Err(BoxError::NoRealBox)
+        ));
     }
 
     #[test]
