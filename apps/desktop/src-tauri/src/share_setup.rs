@@ -928,14 +928,15 @@ async fn detect_with(
             |p| batonly_connector::box_paths::resolve_box_root(&p.dir),
         )
         .ok();
-    let info = box_root
-        .map(|root| batonly_connector::box_paths::read_setup_record(&root))
-        .unwrap_or(batonly_connector::box_paths::SetupRecordInfo {
+    let info = box_root.map_or(
+        batonly_connector::box_paths::SetupRecordInfo {
             complete: false,
             agent: None,
             version: None,
             program: None,
-        });
+        },
+        |root| batonly_connector::box_paths::read_setup_record(&root),
+    );
     v["boxed"] = match (info.complete, info.agent, info.program) {
         (true, Some(agent), Some(_)) => json!({
             "agent": agent.id(),
