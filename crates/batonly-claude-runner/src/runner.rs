@@ -958,9 +958,7 @@ fn build_command(
 }
 
 fn safe_path() -> OsString {
-    std::env::var_os("PATH")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"))
+    OsString::from("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
 fn spawn_boxed(prepared: &PreparedBox) -> io::Result<Child> {
