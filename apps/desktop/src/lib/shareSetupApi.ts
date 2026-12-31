@@ -4,6 +4,9 @@
 import { api, type HermesChecked, type HermesFrom, type ShareCheck, type ShareDetected } from "./api";
 import type { CheckLine, CheckStatus, DetectView, FoundRuntime } from "./shareSetup";
 
+/** The check's coded lines and whether the app can see the shared agent uses an API key. */
+export type CheckResult = { lines: CheckLine[]; apiKeySeen: boolean };
+
 /** What `share_detect` found, as the screen's list. OpenClaw counts only with its program; the version text is the backend's (G2). */
 export function detectView(d: ShareDetected): DetectView {
   const found: FoundRuntime[] = [];
@@ -47,6 +50,11 @@ export function checkLines(c: ShareCheck): CheckLine[] {
   return lines;
 }
 
+/** The check's lines and API-key fact, from `share_check`'s answer. */
+export function checkResult(c: ShareCheck): CheckResult {
+  return { lines: checkLines(c), apiKeySeen: c.apiKeySeen === true };
+}
+
 export const shareSetupApi = {
   detect: async (): Promise<DetectView> => detectView(await api.shareDetect()),
   /** Hermes' model key, once; from the `sharing` window, no question (C47 part C). */
@@ -56,7 +64,7 @@ export const shareSetupApi = {
       ? { serviceHoldsKey: r.serviceHoldsKey === true, restarted: false }
       : { serviceHoldsKey: r.serviceHoldsKey === true };
   },
-  check: async (): Promise<CheckLine[]> => checkLines(await api.shareCheck()),
+  check: async (): Promise<CheckResult> => checkResult(await api.shareCheck()),
   /** #1516: remove what the check offers, after the system question. */
   removeSettings: async (): Promise<void> => {
     await api.shareOpenclawRemoveDefaults();

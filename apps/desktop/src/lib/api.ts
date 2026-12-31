@@ -128,12 +128,14 @@ export type GrantPreview = {
  * `grant.issue`'s result as the connector gives it (ui-contract.md § 5.5): the signed grant (`Grant::to_value`), the
  * issue's coded findings, and what starter tasks can cost B.
  */
-/** What `share_own_devices` keeps (G21): who confirmed what, when, with which versions. */
+/** What `share_own_devices` keeps (G21): who accepted which wording, when, with which versions; no secret. */
 export type OwnDevicesRecord = {
   providers: string[];
   confirmed_at: number;
   agent_version: string | null;
   app_version: string;
+  /** The warning wording version the tick was for; absent in records written before 31 Dec 2026. */
+  warning_version?: string | null;
 };
 /** What `vitals_status` gives (G22b): whether the person was asked, whether it is on, and what was sent, exactly. */
 export type VitalsBody = {
@@ -301,6 +303,8 @@ export type SavedHermes = {
 export type ShareCheck = {
   ok: boolean;
   checks: { check: string; status: "pass" | "warn" | "fail" | "skip"; code?: string; params?: Record<string, string> }[];
+  /** Whether the app can see the shared agent's model uses an API key (then the subscription box is not shown). */
+  apiKeySeen?: boolean;
 };
 
 export type ConnectorServiceAction = {
@@ -861,8 +865,9 @@ export const api = {
     invoke<{ restored: true }>("share_openclaw_restore_settings", { args: { backup } }),
   shareOpenclawSaved: () => invoke<SavedOpenclawState>("share_openclaw_saved"),
   /**
-   * The own-devices confirmation (G21): with `providers` (codes from the check's `subscription_login_warning`) it
-   * records that the person ticked the box and gives the record back; without, it reads it (`null` when none).
+   * The subscription acceptance record (G21, updated 31 Dec 2026): with `providers` (codes from the check's
+   * `subscription_login_warning`, possibly empty when the sign-in cannot be seen) it records that the person ticked
+   * the box and gives the record back; without, it reads it (`null` when none).
    */
   shareOwnDevices: (providers?: string[], agentVersion?: string | null) =>
     invoke<OwnDevicesRecord | null>("share_own_devices", { providers: providers ?? null, agentVersion: agentVersion ?? null }),
@@ -904,7 +909,7 @@ export const api = {
    * asks its one system question, then sets up (only when not set up), checks and installs. `{on: true}`, or
    * `{on: false, check}` when the check did not pass, `{on: false, own}` or `{on: false, subscription}` when it stopped
    * for a subscription sign-in (G21); the question's codes (`not_confirmed`…) and the steps' codes. `own`: this press
-   * is the own-devices screen's Continue. `program` (C44 part 2b): the program "Share your agent"'s line names; Rust
+   * is the subscription warning's Continue. `program` (C44 part 2b): the program "Share your agent"'s line names; Rust
    * uses it only while nothing is set up, and only when it is still ready (else `share_nothing_ready` naming it).
    */
   sharingTurnOn: (own: boolean, program?: Program) =>

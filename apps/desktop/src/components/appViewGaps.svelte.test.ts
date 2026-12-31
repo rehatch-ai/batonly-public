@@ -121,7 +121,7 @@ describe("the web view lacks randomUUID, a secure context and the clipboard", ()
     flow.needsRewrite.mockResolvedValue(false);
     flow.clearLeftOver.mockResolvedValue(false);
     flow.startError.mockResolvedValue(null);
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue([] as never);
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue({ lines: [], apiKeySeen: true } as never);
     vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
     mounted.push(mount(ShareAgain, { target: document.body, props: { onClose: vi.fn() } }));
     flushSync();

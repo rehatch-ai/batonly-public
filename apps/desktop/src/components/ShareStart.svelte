@@ -324,7 +324,7 @@
   {/if}
 {/snippet}
 
-{#if own}
+{#if own !== null}
   <SubscriptionWarning
     providers={own}
     {busy}

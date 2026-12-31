@@ -11,7 +11,7 @@ import type { OfferView } from "../lib/api";
 import { CHECK_AGAIN } from "../lib/checkWords";
 import { BACKGROUND_LINE } from "../lib/offer";
 import { OWN_NOT_SAVED, OWN_USE_KEY_BACK } from "../lib/ownDevices";
-import { SUBSCRIPTION_WARNING_CLAUDE, SUBSCRIPTION_WARNING_TITLE } from "../lib/subscriptionWarning";
+import { SUBSCRIPTION_WARNING_TEXT, SUBSCRIPTION_WARNING_TICK, SUBSCRIPTION_WARNING_TITLE } from "../lib/subscriptionWarning";
 import { STARTING_WATCH_LINE } from "../lib/shareFlow";
 import type { TurnedOn } from "../lib/shareStart";
 import ShareStart from "./ShareStart.svelte";
@@ -35,6 +35,12 @@ const text = (id: string) => (q(id)?.textContent ?? "").replace(/\s+/g, " ").tri
 async function press(id: string) {
   const b = q(id);
   if (!b) throw new Error(`no ${id}`);
+  b.click();
+  await settle();
+}
+async function tick() {
+  const b = q("sub-warning-tick") as HTMLInputElement;
+  if (!b) throw new Error("no sub-warning-tick");
   b.click();
   await settle();
 }
@@ -163,22 +169,36 @@ describe("Share your agent", () => {
     expect(calls).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the subscription warning (no tick box, Continue at once); Continue presses again as its Continue", async () => {
+  it("shows the one warning and tick box; Continue waits for the tick, then presses again as its Continue", async () => {
     const answers: TurnedOn[] = [{ on: false, own: { providers: ["anthropic_claude"] } }, { on: true, ownSaved: false }];
     const { calls, onOn } = start(async () => answers.shift()!, () => new Promise(() => {}));
     await press("share-start-turn-on");
     expect(document.getElementById("sub-warning-title")?.textContent).toBe(SUBSCRIPTION_WARNING_TITLE);
-    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_CLAUDE);
-    expect(q("sub-warning")?.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_TEXT);
+    expect(q("sub-warning")?.textContent).toContain(SUBSCRIPTION_WARNING_TICK);
+    expect(q("sub-warning")?.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(q("sub-warning")?.querySelector("a")).toBeNull();
     expect([...q("sub-warning")!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Use an API key instead", "Continue"]);
+    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(true);
     expect(document.body.textContent).not.toContain("These are my own devices");
     expect(q("share-start")).toBeNull();
     expect(onOn).not.toHaveBeenCalled();
+    await press("sub-warning-continue");
+    expect(calls).toHaveBeenCalledTimes(1);
+    await tick();
+    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(false);
     await press("sub-warning-continue");
     expect(calls).toHaveBeenLastCalledWith(true);
     expect(q("share-start-starting")).not.toBeNull();
     // The record could not be saved: said, and sharing goes on.
     expect(text("share-start-not-saved")).toBe(OWN_NOT_SAVED);
+  });
+
+  it("a sign-in the app cannot see (empty provider list) still shows the warning", async () => {
+    start(async () => ({ on: false, own: { providers: [] } }));
+    await press("share-start-turn-on");
+    expect(q("sub-warning")).not.toBeNull();
+    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_TEXT);
   });
 
   it("Cancel on the second question goes back to the first screen, unchanged", async () => {
@@ -188,6 +208,7 @@ describe("Share your agent", () => {
     ];
     start(() => answers.shift()!());
     await press("share-start-turn-on");
+    await tick();
     await press("sub-warning-continue");
     expect(q("sub-warning")).toBeNull();
     expect(q("share-start-turn-on")).not.toBeNull();

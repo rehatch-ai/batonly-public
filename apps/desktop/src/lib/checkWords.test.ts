@@ -23,6 +23,12 @@ function docCodes(): string[] {
 }
 
 describe("check words", () => {
+  it("words the subscription readiness line exactly as approved", () => {
+    expect(checkWords("subscription_login_warning")).toBe(
+      "Your shared agent's model can use your own subscription sign-in, which is meant for your own use. Use an API key for that model, or choose to share with your subscription.",
+    );
+  });
+
   it("has a sentence for every doctor code in the protocol doc, and no extra", () => {
     const codes = docCodes();
     for (const c of codes) expect(CHECK_CODES, `no sentence for ${c}`).toContain(c);

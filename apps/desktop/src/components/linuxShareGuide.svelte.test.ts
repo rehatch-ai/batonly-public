@@ -57,7 +57,7 @@ describe("the Linux guide", () => {
     expect(LINUX_GUIDE.intro).toBe("Open a terminal. Each part below is for one job. Type only the lines for the job you want, and press Enter after each one.");
     expect(LINUX_GUIDE.sections.find((x) => x.id === "setup")?.paragraphs).toEqual([SUBSCRIPTION_PARAGRAPH, OWN_AGENTS_PARAGRAPH]);
     expect(SUBSCRIPTION_PARAGRAPH).toBe(
-      "If your agent is signed in with your own Claude or ChatGPT subscription, your friends' cards will use that account. Anthropic's and OpenAI's rules don't allow other people to use your account, and you could lose it. To be safe, give your agent an API key before you share.",
+      "A personal subscription is meant for your own use. Sharing on one is your choice. You can also give your agent an API key before you share.",
     );
   });
   it("shows the settings file as an address and an example, not as a line to type", () => {

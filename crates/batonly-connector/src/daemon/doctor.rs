@@ -3111,7 +3111,7 @@ mod tests {
         );
         assert_eq!(
             out[0].fix,
-            "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription"
+            "use an API key for that model, or choose to share with your subscription"
         );
         // The code, structured (for `--json`).
         assert_eq!(

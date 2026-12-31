@@ -80,7 +80,7 @@ beforeEach(() => {
   api.startError.mockReset().mockResolvedValue(null);
   api.paired.mockReset().mockResolvedValue({ count: 0, names: [], others: false });
   api.clearLeftOver.mockResolvedValue(false);
-  vi.spyOn(shareSetupApi, "check").mockResolvedValue([]);
+  vi.spyOn(shareSetupApi, "check").mockResolvedValue({ lines: [], apiKeySeen: true });
   vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
 });
 afterEach(() => {
