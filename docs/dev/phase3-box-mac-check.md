@@ -108,7 +108,7 @@ open /path/to/Batonly.app
 1. Accept the Terms if asked.
 2. Open the box setup page (sidebar: box setup / first-run box setup): the app finds installed Claude Code. Confirm it shows Claude Code and its version (≥ 2.1.358).
 3. Tick the sharing-step box ("I understand, and I choose to share.") and press Continue only after the next steps pass.
-4. Switch on at least one skill the owner wants to offer as a card (for example a simple text-only skill under `~/.claude/skills`). Note its name.
+4. Switch on at least one skill the owner wants to offer as a card (for example a simple text-only skill under `~/.claude/skills`). The skill folder needs `SKILL.md` with YAML front matter `name` and a one-line `description`; no separate `card.md` is needed: the card name and sentence are drafted from the skill's name, and the connector lists every switched-on skill as a card when the connector starts. Note its name.
 5. Press sign-in and finish the Claude Code sign-in in the window/box if it is not already signed in. It must reach "signed in". (A real sign-in that already passed should be reused; no second sign-in should be asked for.)
 6. Press Continue. Check `~/.config/batonly/box-setup.json` was written with `"completed": true`, `"agent": "claude-code"`, and `"program"` holding the absolute `claude` path. Confirm `~/.config/batonly/sharing/claude-code/owner/` holds the sharing sign-in and `~/.config/batonly/switched-on/claude-code/` holds only the switched-on skill.
 
@@ -126,7 +126,7 @@ Pass/Fail: setup completes for Claude Code without OpenClaw or Hermes installed 
    ```
 
    There is no `agent` or `program` key in `connector.toml`; the box setup record is the only source. Check `~/.config/batonly-provider/connector/` has the connector state (not `~/.config/batonly`), and the box files stayed in place under `~/.config/batonly`.
-4. Open "What should your agent offer?" (Offer screen). Confirm the switched-on skill appears as a card (with its card sentence/name) and "Copy invite link" works with no AI key box and no OpenClaw/Hermes requirement.
+4. Open "What should your agent offer?" (Offer screen). Confirm the switched-on skill appears as a card (with its card sentence/name) and "Copy invite link" works with no AI key box and no OpenClaw/Hermes requirement. The card's file switch starts on, so the friend page shows "+ Add a file" on that card.
 5. Press "Copy invite link". The link must carry the local relay (`ws://127.0.0.1:8443/...`); paste it somewhere to inspect if needed (do not share it outside the test).
 
 Pass/Fail: sharing is on; My agent / Offer screen / invite link all work without OpenClaw/Hermes; `connector.toml` says `kind = "boxed"`.
