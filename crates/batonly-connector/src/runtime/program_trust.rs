@@ -844,12 +844,11 @@ pub(crate) fn check_claude_limited(
     let mut report = check_found(bin, &found, host, max_entries, max_time);
     let mut hash = None;
     if report.allows_new() {
-        match claude::hash_for(bin, &found, max_time) {
-            Ok(h) => hash = Some(h),
-            Err(_) => {
-                report.add(Problem::CannotTell, Role::Program, bin);
-                report.sort();
-            }
+        if let Ok(h) = claude::hash_for(bin, &found, max_time) {
+            hash = Some(h);
+        } else {
+            report.add(Problem::CannotTell, Role::Program, bin);
+            report.sort();
         }
     }
     ClaudeTrust {

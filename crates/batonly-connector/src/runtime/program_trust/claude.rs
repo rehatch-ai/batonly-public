@@ -100,6 +100,9 @@ pub fn shape(bin: &Path) -> Shape {
         return Shape::Other;
     }
     if head.starts_with(b"#!") {
+        if !head.contains(&b'\n') {
+            return Shape::Other;
+        }
         let first = head
             .split(|b| *b == b'\n')
             .next()
@@ -234,7 +237,7 @@ pub(super) fn discover(bin: &Path, shape: Shape, host: &dyn Host) -> Found {
         return found;
     };
     let real = traced.real;
-    if !executable(&bin) {
+    if !executable(bin) {
         found.cannot_tell_program.push(bin.to_path_buf());
     }
     match shape {
