@@ -4,7 +4,7 @@ Thank you for helping. This page covers how to start, what we ask of a pull requ
 
 ## Where to ask
 
-- **Questions and ideas:** GitHub Discussions in [the public repository][public-repo], once the repository is public. Until then, open an issue.
+- **Questions and ideas:** GitHub Discussions in [the public repository][public-repo].
 - **Bugs:** open an issue with the bug form. Include your OS, the Batonly version (`batonly --version`), the agent runtime and its version, and the output of `batonly connector doctor` if the problem is on the sharer's side (the person whose agent is being shared). Remove keys, tokens and other people's data first.
 - **Security problems:** never in a public issue, pull request or discussion. Follow [SECURITY.md](SECURITY.md): use GitHub's private vulnerability reporting, or email security@batonly.ai.
 
@@ -74,7 +74,7 @@ Open an issue with the runtime version and the summary the test prints at the en
 - **Open an issue first** for anything over about 50 lines, and for any change to the protocol.
 - **Keep your first pull request to about 200 changed lines.** Split larger work.
 - **Disclose AI assistance.** AI-assisted contributions are welcome. Say in the pull request's **AI tools used** section which tools you used and for what. You must be able to explain every line you submit.
-- **Security-sensitive paths** need an issue first, a `SECURITY: READY` verdict ([how a pull request is reviewed](#how-a-pull-request-is-reviewed)), and approval at the exact head by the project's reviewer/approver account (`batonly-bot`; see [GOVERNANCE.md](GOVERNANCE.md)): the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`) and the release workflows. This is to protect users, not to keep you out. For a project bot's pull request the same account gives the verdict and approval; one account is not two-person control.
+- **Security-sensitive paths** need an issue first, a `SECURITY: READY` verdict ([how a pull request is reviewed](#how-a-pull-request-is-reviewed)), and approval at the exact head by the project's reviewer/approver account named in `scripts/ci/landing-gate.json` (`batonly-bot`; see [GOVERNANCE.md](GOVERNANCE.md)): the core crypto in `crates/batonly-core`, `docs/protocol`, `docs/security`, the updater (`crates/batonly-update`) and the release workflows. This is to protect users, not to keep you out. For a project bot's pull request, when the gate names one account as reviewer and approver, one account gives both the verdict and approval; that is not two-person control.
 - **Do it, test it, write about it.** A change isn't done until it has tests and the docs it affects are updated in the same pull request.
 - **Sign the CLA** when Batonly's contributor-agreement bot asks on your first pull request (see [below](#the-cla)).
 
@@ -82,9 +82,9 @@ We aim to give a first review within 7 days. See [GOVERNANCE.md](GOVERNANCE.md) 
 
 ## How a pull request is reviewed
 
-Every pull request needs a **READY** verdict in a review comment on its exact head before it merges. For an outside contribution, a reviewer gives the verdict and the project's approver account approves. Project bots open pull requests through project automation accounts: the Builder App (`batonly-builder[bot]`) and the project user account (`batonly-bot`). The project's reviewer/approver account (`batonly-bot`) gives both the `READY` verdict and the approval. One account fills both roles for those pull requests; that is not two-person control. The landing gate pins both roles to that user account at the exact head.
+Every pull request needs a **READY** verdict in a review comment on its exact head before it merges. For an outside contribution, a reviewer gives the verdict and the project's approver account approves. Project bots open pull requests through project automation accounts: the Builder App (`batonly-builder[bot]`) and the project user account (`batonly-bot`). The landing gate reads the reviewer and approver from `scripts/ci/landing-gate.json` and pins both identities by login, numeric user id and account type; when that file names one account for both roles, that account gives both the `READY` verdict and the approval. One account is not two-person control, and the landing gate checks both the verdict and approval at the exact head.
 
-A change on a security-sensitive path (the list under [Before you open a pull request](#before-you-open-a-pull-request)) or one whose issue says "Security review: yes" needs **SECURITY: READY** in the verdict as well, from the reviewer account after reading the change for security (keys, what a stranger can send, what the shared agent can reach, what is logged). Both words are needed: `READY` without `SECURITY: READY` does not merge such a change. On a project bot's pull request the same reviewer account gives both lines; that is not two-person control.
+A change on a security-sensitive path (the list under [Before you open a pull request](#before-you-open-a-pull-request)) or one whose issue says "Security review: yes" needs **SECURITY: READY** in the verdict as well, from the reviewer account after reading the change for security (keys, what a stranger can send, what the shared agent can reach, what is logged). Both words are needed: `READY` without `SECURITY: READY` does not merge such a change. When the reviewer and approver are one account, the same account gives both lines; that is not two-person control.
 
 ## Code style
 
@@ -94,7 +94,7 @@ A change on a security-sensitive path (the list under [Before you open a pull re
 - If you change Windows-specific code, run clippy and the tests on Windows too, before you push.
 - New dependencies need a license on the allowlist in `deny.toml`.
 
-The full list of checks CI runs is under [CI checks](#ci-checks).
+The main checks CI runs are listed under [CI checks](#ci-checks).
 
 ## The CLA
 
@@ -150,6 +150,8 @@ uv run --with jsonschema --with pynacl python docs/protocol/validate.py   # prot
 | `protocol-spec` ([docs/protocol/validate.py](docs/protocol/validate.py): schemas, examples, signatures, test vectors) | GitHub-hosted macOS (Apple Silicon) |
 | `desktop UI` (the desktop app's front end: types, unit tests, build) | GitHub-hosted macOS (Apple Silicon) |
 | `blob store vs S3` (the blob store's S3 path against versitygw: `s3_round_trip`) | GitHub-hosted Linux |
+
+These are the main checks. Other jobs and workflows run too; see [.github/workflows](.github/workflows).
 
 Lints are set for the whole workspace in `Cargo.toml`: `unsafe_code` is forbidden and clippy's pedantic group warns, so CI fails on any warning. Dependencies must use a permissive license from the allowlist in `deny.toml`.
 
