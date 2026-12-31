@@ -30,7 +30,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 #[cfg(any(test, target_os = "macos"))]
-pub use boxed::profile::{MacBoxLauncher, ProfileAgent, ProfileRequest, render_profile};
+pub use boxed::profile::{
+    MacBoxLauncher, PreparedMacBox, ProfileAgent, ProfileRequest, SYSTEM_SANDBOX_EXEC,
+    render_profile,
+};
 pub use boxed::{
     BoxError, BoxId, BoxLauncher, BoxLimits, GatePort, NetworkGate, NoRealBoxLauncher, SignIn,
     SignInState, Skill, Skills, TaskFile, TaskRecord, TaskResult, TaskRunner,
