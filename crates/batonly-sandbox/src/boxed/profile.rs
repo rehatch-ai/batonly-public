@@ -14,25 +14,28 @@
 //! - one outbound loopback port only: the local network gate's port. DNS,
 //!   the home network, inbound connections, other localhost ports, Unix
 //!   sockets and every other network operation stay denied;
-//! - the narrow trial allow rules Tess proved necessary: reading the root
+//! - the narrow trial allow rules verified on macOS: reading the root
 //!   directory's names (`(literal "/")`), metadata-only `stat` of `/var`,
 //!   `/opt`, `/Library` and `/Library/Developer` (plus `/etc` for Codex
 //!   only), read access to the two `/private/var/select` symlinks and to the
 //!   system CA certificate `/private/etc/ssl/cert.pem`.
 //!
 //! The profile also explicitly denies the real settings and sign-in folders
-//! under the owner's home, Keychain/Security Mach services, DNS services,
+//! under the owner's home, preference daemon domains (apps may store tokens
+//! in `UserDefaults`), Keychain/Security Mach services, DNS services,
 //! clipboard/pasteboard access, app launching (`open`, `osascript`,
 //! `launchctl`), `ssh`/`scp`/`sftp`, Apple Events and `LaunchServices`.
 //!
-//! # Terminal-mode allowance (sign-in flow only)
+//! # Terminal `ioctl` allowance (sign-in flow only)
 //!
 //! Interactive sign-in needs to put the inherited terminal into raw mode
-//! (`tcsetattr`), which is an `ioctl` on the pseudo-terminal slave
-//! (`/dev/ttysNNN`). Regular task runs keep that denied. Only when
-//! [`ProfileRequest::sign_in_flow`] is true does the profile add the minimal
-//! rule `(allow file-ioctl (regex #"^/dev/ttys[0-9]+$"))`; it grants no
-//! read, write or network capability, and is documented in the profile.
+//! (`tcsetattr`). Regular task runs keep terminal `ioctl` calls denied. When
+//! [`ProfileRequest::sign_in_flow`] is true the profile adds
+//! `(allow file-ioctl (regex #"^/dev/ttys[0-9]+$"))`. Because Seatbelt
+//! cannot filter `ioctl` by request code, this grants the whole `file-ioctl`
+//! operation on pseudo-terminal slave device nodes, not only terminal-mode
+//! ioctls; it is path-scoped to `/dev/ttysNNN` and present only in sign-in
+//! profiles. It grants no file read, file write or network capability.
 //!
 //! # Codex shell installer
 //!
@@ -119,7 +122,7 @@ pub struct ProfileRequest {
     /// `~/.codex` to allow. `None` allows no part of `~/.codex`.
     pub codex_program_dir: Option<PathBuf>,
     /// Whether this profile is for the interactive sign-in flow, which adds
-    /// the documented minimal terminal-mode `ioctl` allowance.
+    /// the documented path-scoped `file-ioctl` allowance for `/dev/ttysNNN`.
     pub sign_in_flow: bool,
 }
 
@@ -291,14 +294,18 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     }
 
     let terminal_mode_rules = if request.sign_in_flow {
-        r#";; Sign-in flow only (documented): minimal terminal-mode control on the
-;; inherited pseudo-terminal slave (/dev/ttysNNN) so keys reach the prompt.
-;; Grants ioctl only; regular task profiles do not include this rule.
+        r#";; Sign-in flow only: allows the whole file-ioctl operation on
+;; pseudo-terminal slave devices (/dev/ttysNNN), needed so tcsetattr can put
+;; the inherited tty into raw mode for keys to reach the prompt. Seatbelt
+;; cannot restrict this to terminal-mode ioctl request codes alone, so this
+;; path-scoped grant is broader than raw-mode control; it is included only in
+;; sign-in profiles and grants no read, write or network capability. Regular
+;; task profiles omit this rule.
 (allow file-ioctl
     (regex #"^/dev/ttys[0-9]+$")
 )"#
     } else {
-        ";; Terminal-mode control stays denied: this is a task-run profile."
+        ";; Terminal ioctls stay denied: this is a task-run profile."
     };
 
     let codex_program_rules = match &codex_program_dir {
@@ -351,8 +358,8 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (subpath "/usr/bin")
     (subpath "/usr/sbin")
     (subpath "/usr/libexec")
-    (subpath "/usr/local")
-    (subpath "/opt/homebrew")
+    (subpath "/usr/local/bin")
+    (subpath "/opt/homebrew/bin")
     (subpath "/Library/Developer/CommandLineTools")
     (subpath "/Library/Frameworks/Python.framework")
 {agent_exec_rules}
@@ -448,17 +455,19 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (remote ip "localhost:{gate_port}")
 )
 
-;; Mach services: only basic logging and directory/preferences lookups.
-;; Keychain/Security, DNS, LaunchServices, launchd, WindowServer and the
-;; clipboard/pasteboard services are explicitly denied.
+;; Mach services: only basic logging and directory lookups. Preference daemon
+;; domains are denied because apps may store tokens in UserDefaults and the
+;; preference daemon is not confined by the file deny rules; Keychain/Security,
+;; DNS, LaunchServices, launchd, WindowServer and the clipboard/pasteboard
+;; services are explicitly denied too.
 (allow mach-lookup
     (global-name "com.apple.system.logger")
     (global-name "com.apple.system.opendirectoryd.libinfo")
     (global-name "com.apple.bsd.dirhelper")
-    (global-name "com.apple.cfprefsd.agent")
-    (global-name "com.apple.cfprefsd.xpc.daemon")
 )
 (deny mach-lookup
+    (global-name "com.apple.cfprefsd.agent")
+    (global-name "com.apple.cfprefsd.xpc.daemon")
     (global-name "com.apple.securityd")
     (global-name "com.apple.securityd.xpc")
     (global-name "com.apple.securityd.aps")
@@ -489,7 +498,7 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
 ;; Basic system queries used by Node/Rust runtimes.
 (allow sysctl-read)
 
-;; Trial narrow rules (Tess, 31 Dec): dyld needs the root directory names;
+;; Narrow trial rules verified on macOS: dyld needs the root directory names;
 ;; the box shell and python3 shim read two system symlinks; metadata-only
 ;; stats let tool paths resolve. None opens a user file, the network or a
 ;; service.
@@ -773,6 +782,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn claude_profile_has_required_allows_and_denies() {
         let profile = render_profile(&request(ProfileAgent::ClaudeCode)).unwrap();
         assert!(profile.starts_with(";; Batonly box: production claude-code profile"));
@@ -808,6 +818,14 @@ mod tests {
                 "unexpected network {forbidden}"
             );
         }
+
+        // Exec is narrowed to the runtime/system and install bin folders,
+        // not whole /usr/local or /opt/homebrew trees.
+        let exec_allow = block(&profile, "(allow process-exec", "(allow signal");
+        assert!(exec_allow.contains("(subpath \"/usr/local/bin\")"));
+        assert!(exec_allow.contains("(subpath \"/opt/homebrew/bin\")"));
+        assert!(!exec_allow.contains("(subpath \"/usr/local\")"));
+        assert!(!exec_allow.contains("(subpath \"/opt/homebrew\")"));
 
         // Explicit real-settings, Keychain, DNS, clipboard, launcher and ssh denies.
         for path in [
@@ -859,19 +877,27 @@ mod tests {
         assert!(profile.contains("(deny appleevent-send)"));
         assert!(profile.contains("(subpath \"/Applications\")"));
 
-        // Tess trial narrow rules.
+        // Preference daemon reads and writes stay denied (tokens can be in
+        // UserDefaults and are outside the file deny rules).
+        let mach_allow = block(&profile, "(allow mach-lookup", "(deny mach-lookup");
+        assert!(!mach_allow.contains("cfprefsd"));
+        let mach_deny = block(&profile, "(deny mach-lookup", ";; Basic system queries");
+        assert!(mach_deny.contains("(global-name \"com.apple.cfprefsd.agent\")"));
+        assert!(mach_deny.contains("(global-name \"com.apple.cfprefsd.xpc.daemon\")"));
+
+        // Narrow trial rules.
         assert!(profile.contains("(allow file-read* (literal \"/\"))"));
         assert!(profile.contains("(literal \"/private/var/select/sh\")"));
         assert!(profile.contains("(literal \"/private/var/select/developer_dir\")"));
         assert!(profile.contains("(literal \"/private/etc/ssl/cert.pem\")"));
-        let tess_meta = from_marker(&profile, ";; Trial narrow rules");
+        let trial_meta = from_marker(&profile, ";; Narrow trial rules");
         for literal in ["/var", "/opt", "/Library", "/Library/Developer"] {
             assert!(
-                tess_meta.contains(&format!("(literal \"{literal}\")")),
+                trial_meta.contains(&format!("(literal \"{literal}\")")),
                 "metadata missing {literal}"
             );
         }
-        assert!(!tess_meta.contains("(literal \"/etc\")"));
+        assert!(!trial_meta.contains("(literal \"/etc\")"));
         assert!(!profile.contains("/dev/ttys"));
         assert!(!profile.contains(".codex/bin"));
     }
@@ -887,7 +913,7 @@ mod tests {
         assert!(profile.contains("(allow file-read* (literal \"/\"))"));
         assert!(profile.contains("(literal \"/private/var/select/sh\")"));
         assert!(profile.contains("(literal \"/private/etc/ssl/cert.pem\")"));
-        assert!(from_marker(&profile, ";; Trial narrow rules").contains("(literal \"/etc\")"));
+        assert!(from_marker(&profile, ";; Narrow trial rules").contains("(literal \"/etc\")"));
 
         // Other ~/.codex contents stay explicitly denied; only the named
         // folder is allowed, after the deny rules.
@@ -916,12 +942,13 @@ mod tests {
         let mut req = request(ProfileAgent::ClaudeCode);
         req.sign_in_flow = true;
         let profile = render_profile(&req).unwrap();
-        assert!(profile.contains(";; Sign-in flow only (documented)"));
+        assert!(profile.contains(";; Sign-in flow only: allows the whole file-ioctl operation"));
+        assert!(profile.contains("broader than raw-mode control"));
+        assert!(profile.contains("Regular\n;; task profiles omit this rule"));
         assert!(profile.contains(
             "(allow file-ioctl\n    (literal \"/dev/null\")\n    (literal \"/dev/tty\")\n)"
         ));
         assert!(profile.contains("(regex #\"^/dev/ttys[0-9]+$\")"));
-        assert!(profile.contains("Grants ioctl only"));
     }
 
     #[test]
