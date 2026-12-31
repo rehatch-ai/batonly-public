@@ -637,7 +637,8 @@ mod signin {
         // A planted token visible to the provider is reported as labels only
         // and never appears in control state or the serialized report.
         let token = "FAKE-TOKEN-signin-canary-7a3f";
-        fs::write(manager.folder().home().join(".auth.json"), token).unwrap();
+        fs::write(manager.folder().signin().join(".auth.json"), token).unwrap();
+        assert!(!manager.folder().home().join(".auth.json").exists());
         let report = manager.report().unwrap();
         assert!(matches!(report.status, SignInStatus::SignedIn { .. }));
         let report_json = serde_json::to_string(&report).unwrap();
@@ -647,12 +648,13 @@ mod signin {
             let bytes = fs::read(entry.path()).unwrap_or_default();
             assert!(!String::from_utf8_lossy(&bytes).contains(token));
         }
-        // Starting again clears the old home before the box refuses.
+        // Starting again clears the old sign-in marker before the box refuses.
         let again = manager.start_sign_in().unwrap_err();
         assert!(
             matches!(again, SignInError::Box(BoxError::NoRealBox)),
             "{again:?}"
         );
+        assert!(!manager.folder().signin().join(".auth.json").exists());
         assert!(!manager.folder().home().join(".auth.json").exists());
         assert_eq!(
             fs::read(real.join(".auth.json")).unwrap(),
@@ -679,7 +681,7 @@ mod signin {
         let sign_in_context = SignInContext {
             friend_folder: unsigned.folder().work().to_path_buf(),
             settings_home: unsigned.folder().home().to_path_buf(),
-            sign_in_folder: unsigned.folder().home().to_path_buf(),
+            sign_in_folder: unsigned.folder().signin().to_path_buf(),
         };
         let state = X0SignIn::state(&unsigned, &sign_in_context).unwrap();
         assert_eq!(state, SignInState::SignedOut);
@@ -771,7 +773,7 @@ mod signin {
             config(),
         )
         .unwrap();
-        let marker = manager.folder().home().join(".auth.json");
+        let marker = manager.folder().signin().join(".auth.json");
         fs::write(&marker, b"temporary").unwrap();
         fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink(real.join(".auth.json"), &marker).unwrap();
