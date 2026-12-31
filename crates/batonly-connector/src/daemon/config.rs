@@ -1076,6 +1076,15 @@ impl ConnectorConfig {
             .collect()
     }
 
+    fn check_boxed_agents(&self) -> Result<(), ConfigError> {
+        if matches!(self.runtime, RuntimeConfig::Boxed {}) && self.agents.len() != 1 {
+            return Err(ConfigError(
+                "the boxed runtime serves exactly one shared agent".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// `isolation` and `[instances]` (#425, 12c PR 6a).
     fn check_isolation(&self) -> Result<(), ConfigError> {
         for id in &self.lookups {
@@ -1274,13 +1283,7 @@ impl ConnectorConfig {
                 "the Hermes adapter serves exactly one shared agent".into(),
             ));
         }
-        if let RuntimeConfig::Boxed {} = &self.runtime {
-            if self.agents.len() != 1 {
-                return Err(ConfigError(
-                    "the boxed runtime serves exactly one shared agent".into(),
-                ));
-            }
-        }
+        self.check_boxed_agents()?;
         if let RuntimeConfig::Hermes { model: Some(m), .. } = &self.runtime {
             check_hermes_model(
                 m,
@@ -1420,7 +1423,7 @@ impl ConnectorConfig {
             RuntimeConfig::Fake { .. } => return Ok(()),
             RuntimeConfig::Boxed { .. } => {
                 return Err(ConfigError(
-                    "[mode2] is not available with [runtime] kind = \"box\": the boxed agent uses the owner's sign-in (Mode 1). Remove [mode2]".into(),
+                    "[mode2] is not available with [runtime] kind = \"boxed\": the boxed agent uses the owner's sign-in (Mode 1). Remove [mode2]".into(),
                 ));
             }
             RuntimeConfig::Openclaw { model, .. } => {
@@ -3019,8 +3022,7 @@ pub async fn build_runtime_for_mode3(
             }
             let connector_data_dir = connector_dir
                 .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| connector_dir.to_path_buf());
+                .map_or_else(|| connector_dir.to_path_buf(), Path::to_path_buf);
             let box_root = crate::box_paths::resolve_box_root(&connector_data_dir);
             let setup = crate::box_paths::BoxPaths::new(&box_root)
                 .load_setup()
