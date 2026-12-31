@@ -10,9 +10,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::SignInError;
 use crate::folder::{ensure_private_dir, validate_component};
 use crate::x0_stub::Agent;
-use crate::SignInError;
 
 /// What the provider reports about its sharing folder, without any token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,9 +99,7 @@ impl FileSignInProvider {
             return Err(SignInError::Invalid("sign-in URL is empty".into()));
         }
         if real_paths.iter().any(|p| p.as_os_str().is_empty()) {
-            return Err(SignInError::Invalid(
-                "a real settings path is empty".into(),
-            ));
+            return Err(SignInError::Invalid("a real settings path is empty".into()));
         }
         Ok(Self {
             agent,
@@ -237,9 +235,7 @@ fn validate_relative_marker(marker: &Path) -> Result<(), SignInError> {
         }
     }
     if !saw_normal {
-        return Err(SignInError::Invalid(
-            "provider marker path is empty".into(),
-        ));
+        return Err(SignInError::Invalid("provider marker path is empty".into()));
     }
     Ok(())
 }

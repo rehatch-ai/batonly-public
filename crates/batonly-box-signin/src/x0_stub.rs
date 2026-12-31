@@ -254,10 +254,7 @@ mod tests {
             ensure_launch_allowed(BoxCapability::TestFake, false),
             Err(BoxError::FakeRefusedInRelease)
         );
-        assert_eq!(
-            ensure_launch_allowed(BoxCapability::TestFake, true),
-            Ok(())
-        );
+        assert_eq!(ensure_launch_allowed(BoxCapability::TestFake, true), Ok(()));
         assert_eq!(ensure_launch_allowed(BoxCapability::Real, false), Ok(()));
     }
 }

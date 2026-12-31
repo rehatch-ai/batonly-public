@@ -179,11 +179,7 @@ impl BoxSignIn {
         })
     }
 
-    fn status_from(
-        &self,
-        meta: &StoredState,
-        now: u64,
-    ) -> Result<SignInStatus, SignInError> {
+    fn status_from(&self, meta: &StoredState, now: u64) -> Result<SignInStatus, SignInError> {
         match self.provider.probe(self.folder.home())? {
             ProviderState::SignedIn {
                 account,
@@ -465,4 +461,3 @@ impl SignIn for BoxSignIn {
         })
     }
 }
-

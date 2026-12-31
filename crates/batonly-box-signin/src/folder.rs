@@ -88,9 +88,7 @@ impl SharingSignInHome {
         let work = container.join("work");
         for real in provider.real_settings_paths() {
             if real.as_os_str().is_empty() {
-                return Err(SignInError::Invalid(
-                    "a real settings path is empty".into(),
-                ));
+                return Err(SignInError::Invalid("a real settings path is empty".into()));
             }
             let real = resolve_for_compare(&real)?;
             for candidate in [&self.root, &container, &home, &control, &work] {
@@ -217,7 +215,9 @@ pub(crate) fn validate_component(value: &str, what: &str) -> Result<(), SignInEr
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(SignInError::Invalid(format!("{what} is not a safe folder name")));
+        return Err(SignInError::Invalid(format!(
+            "{what} is not a safe folder name"
+        )));
     }
     Ok(())
 }
