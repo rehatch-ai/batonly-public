@@ -102,6 +102,25 @@ describe("the built page's check", () => {
     expect(problems().join("\n")).toMatch(/names another address: wss:\/\/relay\.batonly\.ai/);
   });
 
+  it("allows the page's own origin with a path in static meta tags, and not another origin", () => {
+    writeFileSync(
+      join(dir, "index.html"),
+      GOOD_HTML.replace(
+        "<head>",
+        '<head><meta property="og:image" content="https://batonly-friend-page-test.pages.dev/share-picture.png">',
+      ),
+    );
+    expect(problems()).toEqual([]);
+    writeFileSync(
+      join(dir, "index.html"),
+      GOOD_HTML.replace(
+        "<head>",
+        '<head><meta property="og:image" content="https://elsewhere.example/share-picture.png">',
+      ),
+    );
+    expect(problems().join("\n")).toMatch(/names another address: https:\/\/elsewhere\.example\/share-picture\.png/);
+  });
+
   it("fails on files the host would run or read as configuration", () => {
     for (const f of ["_worker.js", "_routes.json", "_redirects"]) {
       writeFileSync(join(dir, f), "x");

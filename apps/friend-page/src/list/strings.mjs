@@ -40,7 +40,8 @@ export function listWords(ownerName) {
     agentName: Agent,
     question: 'What can it do for you?',
     somethingElse: 'Something else',
-    bottomLine: `Nothing to install. ${Who} can see what you send.`,
+    taskLine: `Pick one. ${Agent} does it on ${owner ? `${owner}'s computer` : "your friend's computer"}, and the result comes back here. ${Who} and the AI company the agent uses can see what you send.`,
+    bottomLine: '',
     terms: 'Terms',
     // "Your cards" at the top of the list (C39, #1440; Dee, 15 Dec; picture 7). A row: the holder's glove, the card's
     // name, and where it is, its parts joined by " · " (the time from when.mjs).
@@ -59,7 +60,7 @@ export function listWords(ownerName) {
     // A friend with no cards yet (C96, #1811; Dee, 17 Dec): the page keeps trying by itself until the link runs out.
     offNoCards: `${Agent} is off right now. This page keeps trying, so you can leave it open.`,
     // While the page is joining: nothing has come back from the owner's computer yet, which may be making its copy.
-    connecting: `Connecting to ${owner ? `${owner}'s` : "your friend's"} agent. This usually takes less than a minute.`,
+    connecting: `Connecting to ${owner ? `${owner}'s` : "your friend's"} agent. This usually takes less than a minute. Then you can ask it for something, and the result comes back to this page.`,
     appOnly: `This link only works in the Batonly app. Ask ${who} how to get it.`,
     // C17 (Dee, 13 Dec): the owner's agent serves one friend at a time and someone else holds it. The link is not used
     // up: opened again later, it asks again.

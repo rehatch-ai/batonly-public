@@ -25,17 +25,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// The version of the Beta Terms. It must be the app's `VERSION` in
 /// `apps/desktop/src-tauri/src/terms.rs`, the one place the release check
 /// reads; an app test holds the two equal.
-pub const VERSION: &str = "2026-12-15";
+pub const VERSION: &str = "2026-12-31";
 
 /// The first day (UTC, `YYYY-MM-DD`) [`VERSION`] applies (C78, #1667). It
 /// must be the app's `EFFECTIVE_FROM`; an app test holds the two equal.
 /// Before that day the owner who accepted [`PREVIOUS_VERSION`] still
 /// stands, and nothing is refused; from that day only [`VERSION`] stands.
-pub const EFFECTIVE_FROM: &str = "2026-12-15";
+pub const EFFECTIVE_FROM: &str = "2026-12-31";
 
 /// The version that stands before [`EFFECTIVE_FROM`]. It must be the
 /// app's `PREVIOUS_VERSION`; an app test holds the two equal.
-pub const PREVIOUS_VERSION: &str = "2026-12-08";
+pub const PREVIOUS_VERSION: &str = "2026-12-15";
 
 /// The UTC day of `secs` (seconds since 1970) as `YYYY-MM-DD`, so two
 /// days compare as text.
@@ -389,14 +389,14 @@ mod tests {
     }
 
     /// The first second of the effective day, and the last one before it.
-    const DAY: u64 = 1_797_292_800;
+    const DAY: u64 = 1_798_675_200;
     const DAY_BEFORE_END: u64 = DAY - 1;
 
     #[test]
     fn days_are_utc_dates() {
         assert_eq!(day_of(0), "1970-01-01");
-        assert_eq!(day_of(DAY), "2026-12-15");
-        assert_eq!(day_of(DAY_BEFORE_END), "2026-12-14");
+        assert_eq!(day_of(DAY), "2026-12-31");
+        assert_eq!(day_of(DAY_BEFORE_END), "2026-12-30");
         assert_eq!(day_of(1_709_208_000), "2024-02-29");
         assert_eq!(EFFECTIVE_FROM.len(), 10);
     }
@@ -461,13 +461,13 @@ mod tests {
     fn hostile_values_are_no_acceptance() {
         for bad in [
             r"true",
-            r#""2026-12-15""#,
-            r#"{"version":"2026-12-15"}"#,
+            r#""2026-12-31""#,
+            r#"{"version":"2026-12-31"}"#,
             r#"{"version":true,"accepted_at":1}"#,
-            r#"{"version":"2026-12-15","accepted_at":-5}"#,
-            r#"{"version":"2026-12-15","accepted_at":"x"}"#,
+            r#"{"version":"2026-12-31","accepted_at":-5}"#,
+            r#"{"version":"2026-12-31","accepted_at":"x"}"#,
             "null",
-            r#"{"version":"2026-12-15 ","accepted_at":1}"#,
+            r#"{"version":"2026-12-31 ","accepted_at":1}"#,
         ] {
             let d = dir_with(&format!(r#"{{"terms":{bad}}}"#));
             assert!(require_in(&one(&d)).is_err(), "{bad}");

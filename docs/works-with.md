@@ -1,6 +1,8 @@
 # What Batonly works with
 
-Batonly works with two AI agent runtimes on the sharer's computer: OpenClaw and Hermes Agent. This page lists the versions we have tested, the system each test ran on, when it ran, and who confirmed it.
+Batonly's automatic tests cover two AI agent runtimes on the sharer's computer: OpenClaw and Hermes Agent. This page lists the versions our automatic tests run against, the system each test ran on, when it ran, and who confirmed it.
+
+**The table shows automatic tests of the connection between Batonly and each agent program. It does not show that you can share that program from the Batonly app.** Today you can share OpenClaw 2026.11.3. Hermes Agent cannot be shared from the Batonly app yet. On Linux, one reviewed version can be turned on from the terminal; this is experimental. That version is commit b5f15a6d3188e94f815d504d5ebbeb926e1bd08a.
 
 <!-- works-with:start -->
 | Runtime | Version | System | Tested | Confirmed by |
@@ -9,6 +11,8 @@ Batonly works with two AI agent runtimes on the sharer's computer: OpenClaw and 
 | Hermes Agent | b5f15a6d3188e94f815d504d5ebbeb926e1bd08a (Python 3.14) | Windows x86_64 | 2026-12-24 | batonly-bot (run 1955) |
 | OpenClaw | 2026.11.3 (Node 24.22.3) | Linux x86_64 | 2026-12-24 | batonly-bot (run 1955) |
 <!-- works-with:end -->
+
+**The Hermes Agent rows from 24 December 2026 (Linux and Windows) are automatic connection tests only.** They are not a sharing test and do not show a task has run on a real machine: the released app does not share Hermes Agent on macOS or Windows. On Linux, one reviewed version can be turned on from the terminal; this is experimental.
 
 ## How this table is kept true
 

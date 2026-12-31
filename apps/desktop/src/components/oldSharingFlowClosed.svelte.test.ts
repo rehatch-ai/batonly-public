@@ -119,7 +119,7 @@ beforeEach(() => {
   api.appInfo.mockResolvedValue({ version: "0.9.1", backend: "relay", results_dir: "/tmp/batonly" });
   api.connectorState.mockImplementation(() => Promise.resolve(state));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   api.connectorPeers.mockResolvedValue({ peers: [] });
   api.connectorGrants.mockResolvedValue({ grants: [] });
   invoke.mockReset();

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/ci/landing_gate.py (R8, #1972; R36, #2067: now in the ONE public repo,
-so it is public and every FORK pull request is a landing): the check designed to be
-required (not yet live) that refuses an outside change that was not read and approved, and R6 part three
+so it is public and every FORK pull request is a landing): the required check that refuses an outside change that was not read and approved, and R6 part three
 ("a test tries to bring in an unapproved pull request and is refused"; the operations notes).
 
 No network (a stand-in GitHub on 127.0.0.1 for the reading code), no token.
@@ -619,7 +618,7 @@ class Reading(unittest.TestCase):
 
 
 class CiFile(unittest.TestCase):
-    """The gate's own workflow file (R36): its own file so a ruleset can require it from the base branch; judged by the BASE's copy of the script, read-only."""
+    """The gate's own workflow file (R36): its own file so a ruleset can require it from a fixed ref; judged by the base copy's script, read-only."""
 
     path = ROOT / ".github" / "workflows" / "landing-gate.yml"
     text = path.read_text(encoding="utf-8")

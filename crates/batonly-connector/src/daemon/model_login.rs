@@ -271,6 +271,10 @@ mod tests {
             "{lines:?}"
         );
         assert!(
+            lines[0].contains("which is meant for your own use; sharing on it is your choice; they are still allowed"),
+            "{lines:?}"
+        );
+        assert!(
             lines[0].ends_with(&format!("{SUBSCRIPTION_LOGIN_FIX}.")),
             "{lines:?}"
         );

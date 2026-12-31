@@ -105,9 +105,12 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
       root.append(slip);
     });
 
-    const add = el('button', { type: 'button', class: 'add-note' }, v.addNoteLabel);
-    add.addEventListener('click', () => { addNote(draft); focusKey = `note:${draft.notes.length - 1}`; draw(); });
-    root.append(add);
+    if (v.notes.length === 0) {
+      // One note at a time: while its slip is open, "+ Add a note" is hidden (it stays clear of the glove too).
+      const add = el('button', { type: 'button', class: 'add-note' }, v.addNoteLabel);
+      add.addEventListener('click', () => { addNote(draft); focusKey = `note:${draft.notes.length - 1}`; draw(); });
+      root.append(add);
+    }
     if (v.addFile) {
       const a = v.addFile;
       if (a.chosen) {

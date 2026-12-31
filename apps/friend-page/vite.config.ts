@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { target } from "./deploy/targets.mjs";
 import { termsPagePlugin } from "./scripts/terms.mjs";
+import { sharePagePlugin } from "./scripts/share.mjs";
 
 // Node's, without pulling in its type package for one variable.
 declare const process: { env: Record<string, string | undefined> };
@@ -18,7 +19,7 @@ export default defineConfig(({ mode }) => {
   const name = process.env.FRIEND_PAGE_TARGET ?? "test";
   const t = target(name);
   return {
-    plugins: [svelte(), termsPagePlugin()],
+    plugins: [svelte(), termsPagePlugin(), sharePagePlugin(t.origin)],
     clearScreen: false,
     base: "/",
     // Compiled into the page, so the relay address cannot come from anywhere

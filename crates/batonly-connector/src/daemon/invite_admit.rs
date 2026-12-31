@@ -882,10 +882,6 @@ impl Shared {
     /// went but whose mark a crash prevented is removed once its link ends.
     async fn end_unfinished_admissions(&self) {
         let now = self.now();
-        let Ok(records) = self.invites.store().records() else {
-            // Can't tell what is in progress: undo nothing this pass.
-            return;
-        };
         let pins: Vec<PeerRecord> = self
             .sealer
             .peer_ids()
@@ -895,21 +891,30 @@ impl Shared {
             .collect();
         for p in pins {
             let id = &p.device_id;
-            let named: Vec<&invites::InviteRecord> = records
-                .iter()
-                .filter(|r| r.holder.as_ref() == Some(id) && !r.holder_removed)
-                .collect();
-            let finished = named.iter().any(|r| r.holder_admitted);
-            let in_progress = named.iter().any(|r| {
-                r.live_at(now) && matches!(r.state, invites::State::Held | invites::State::Spent)
-            });
-            if finished {
-                // Finished before the pin's note existed, or the note was
-                // not written: write it now.
-                self.note_admitted(&p);
-                continue;
-            }
-            if in_progress {
+            // Read the record and write the note under the folder's lock: a
+            // pass that read records before checking pins could write the
+            // note from a mark changed or withdrawn meanwhile.
+            let Ok((finished, in_progress)) = self.invites.store().with_records(|records| {
+                let named: Vec<&invites::InviteRecord> = records
+                    .iter()
+                    .filter(|r| r.holder.as_ref() == Some(id) && !r.holder_removed)
+                    .collect();
+                if named.iter().any(|r| r.holder_admitted) {
+                    // Finished before the pin's note existed, or the
+                    // note was not written: write it now.
+                    self.note_admitted(&p);
+                    return (true, false);
+                }
+                let in_progress = named.iter().any(|r| {
+                    r.live_at(now)
+                        && matches!(r.state, invites::State::Held | invites::State::Spent)
+                });
+                (false, in_progress)
+            }) else {
+                // Can't tell what is in progress: undo nothing this pass.
+                return;
+            };
+            if finished || in_progress {
                 continue;
             }
             batonly_core::elog!(

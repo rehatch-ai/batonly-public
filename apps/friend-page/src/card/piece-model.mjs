@@ -276,7 +276,8 @@ export function pieceView(task, draft, { ownerName = null } = {}) {
   let piece = String(v.text ?? '');
   // The saved file's name: the piece's own title, else the card's (the owner's runtimes send results with no
   // name, so a real piece has none and its file would always be "piece"). Never a name from the piece's text.
-  const named = { ...v, title: hasText(v.title) ? v.title : task?.title };
+  const pieceTitle = hasText(v.title) ? v.title.trim() : hasText(task?.title) ? task.title.trim() : '';
+  const named = { ...v, title: pieceTitle };
   let file = fileFor(named);
   // #882: what the view draws, part by part. The piece's own text is the agent's markdown; an opened file's text is
   // markdown only when its name ends in .md (a .txt, .csv, .json or .log stays plain text).
@@ -295,6 +296,7 @@ export function pieceView(task, draft, { ownerName = null } = {}) {
   }
   return {
     versionLine: w.versionLine(i + 1, of),
+    pieceTitle,
     stepLabel: of > 1 ? w.versionStep(i + 1, of) : null, // the tappable part of the line
     stepSpoken: of > 1 ? w.versionStepSpoken(i + 1, of) : null,
     piece, // text, never HTML
@@ -303,6 +305,7 @@ export function pieceView(task, draft, { ownerName = null } = {}) {
     took: w.tookLine(v.tookSeconds), // '' when the time is not a known number
     webPages,
     saveLabel: w.save,
+    saveDone: w.saveDone,
     saveFailed: w.saveFailed,
     saveDialogOpen: w.saveDialogOpen,
     askLabel: draft.asking ? w.passBack : w.askChange,

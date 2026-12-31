@@ -28,8 +28,8 @@
     {
       "id": "sealed-card",
       "what": "The C67 test that shows a card passed from the page reaches the relay sealed passes on the commit released ('a card passed from the page reaches the relay sealed', apps/friend-page/tests/engine-e2e.mjs)",
-      "done": false,
-      "evidence": ""
+      "done": true,
+      "evidence": "The test 'a card passed from the page reaches the relay sealed' (apps/friend-page/tests/engine-e2e.mjs) passed on the final head 3333f9af79ca7897298f76018944a6946dfe28ba in CI run 52764606321 attempt 3, job 163325350431 'friend's page core (browsers)'. That pull request (#96) merged at 14:57:09Z on 30 Dec 2026 as commit 7d1b1769f545d22444564174eaa988b4721d1e49, which this branch contains. The built page in real browsers is also checked against the local relay by apps/friend-page/tests/browser-joined.mjs, which checks every stored envelope is sealed and holds none of the card's names or words."
     }
   ]
 }

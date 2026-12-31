@@ -1,14 +1,25 @@
 /* The friend's page is light only in this phase (C41, #1442): a browser or phone in dark mode still gets black on
-   white, its own controls included. */
+   white, its own controls included. The page is the app's light grey; cards and rows stay white. */
 :root {
   color-scheme: light;
   color: #000;
-  background: #fff;
+  background: var(--page);
+  --purple: #5546e8;
+  --purple-soft: #eeecff;
+  --purple-line: #c9c3fb;
+  --line: #e4e4ec;
+  --page: #f7f7fb;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html,
+body {
+  background: var(--page);
 }
 
 body {
   margin: 0;
+  min-height: 100vh;
 }
 
 /* A focus ring only when the friend moves through the page with a keyboard (#1791), in the page's black; a tap or a
@@ -26,5 +37,9 @@ main,
 .page-frame {
   max-width: 32rem;
   margin: 0 auto;
-  padding: 2rem 1rem;
+  padding: 1rem 1rem 2rem;
 }
+
+/* The Batonly wordmark: the site's inline drawing (brand/wordmark.mjs), blue ink on the page's grey with the sand baton edge. */
+.batonly-mark .wm-ink { fill: #1c2436; }
+.batonly-mark .wm-bg { fill: var(--page); stroke: #d9d0bf; stroke-width: 1.5; }

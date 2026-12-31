@@ -106,6 +106,28 @@ const ringShown = (page) => page.evaluate(() => {
   const cs = getComputedStyle(a);
   return a.matches(":focus-visible") && cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0;
 });
+// Dark pixels drawn in the card's sentence (from a screenshot, not the DOM): the page's words must be painted too.
+const inkPixels = async (page) => {
+  const box = await page.locator(".sentence").boundingBox();
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    URL.revokeObjectURL(url);
+    let ink = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] < 200 && px[i + 1] < 200 && px[i + 2] < 200) ink++;
+    return ink;
+  }, png.toString("base64"));
+};
 // Safari moves Tab between boxes to type in only, unless its setting "Press Tab to highlight each item" is on; Option-Tab
 // reaches every button and link. WebKit gets Option-Tab here, as a Safari user's keyboard would.
 let TAB = "Tab";
@@ -175,7 +197,7 @@ try {
         expect(ask.length > 0 && ask.every(([, w, h]) => w >= 43.5 && h >= 43.5), `${what}, the Forget question: its buttons at least 44 by 44 px (${ask.map(([t, w, h]) => `${t} ${w.toFixed(1)}x${h.toFixed(1)}`).join("; ")})`);
 
         // A front taller than its face: no slide, no hint, the Pass button stays; a front that fits has both.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         const tall = await page.evaluate(() => {
           const box = document.querySelector(".hands-card");
           return { taller: box.scrollHeight > box.clientHeight, hint: !!document.querySelector(".slide-hint"), off: document.querySelector(".pass-stage").hasAttribute("data-no-slide"), pass: !!document.querySelector(".hands-pass .pass") };
@@ -227,6 +249,22 @@ try {
           reached.push(await focused(page));
         }
         expect(reached.some((f) => f.startsWith("save:")) && reached.some((f) => f.startsWith("ask-change:")) && !reached.some((f) => /^(gap|pass|add-note):/.test(f)), `${what}: turned over, Tab reaches "Save" and "Ask for a change" and nothing of the front (${reached.join(" | ")})`);
+        expect(errors.length === 0, `${what}: no script error${errors.length ? ` (${errors.join("; ")})` : ""}`);
+        await context.close();
+      }
+
+      // 1b. The card's words are painted at iPhone size, in the hand and while sending (Steerer, 31 Dec): headless
+      // WebKit painted the empty back face over the front, so the card looked blank though its DOM text was there.
+      {
+        const what = `${b}, an iPhone (390 px)`;
+        const { context, page, errors } = await open(browser, { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+        await page.evaluate(() => window.draw("filled"));
+        const inHand = await inkPixels(page);
+        await page.click(".pass");
+        await page.waitForTimeout(50);
+        const onItsWay = await inkPixels(page);
+        expect(inHand > 20, `${what}: the card's words are drawn in the hand (${inHand} dark pixels)`);
+        expect(onItsWay > 20, `${what}: the card's words are drawn while it is on its way (${onItsWay} dark pixels)`);
         expect(errors.length === 0, `${what}: no script error${errors.length ? ` (${errors.join("; ")})` : ""}`);
         await context.close();
       }
@@ -283,7 +321,7 @@ try {
         expect(short.sent === "" && short.hold === "friend", `${what}: a short slide goes back and passes nothing (${short.sent}; ${short.hold})`);
 
         // A front taller than its face: a mouse slide passes nothing.
-        await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+        await page.evaluate(() => { window.draw("tall"); });
         {
           const box = await page.locator(".crd").boundingBox();
           await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -303,21 +341,47 @@ try {
           const x = box.x + box.width / 2;
           const y = box.y + box.height / 2;
           const cdp = await context.newCDPSession(page);
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-          for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - (140 * i) / 12 }] });
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          // A finger moves over frames, not in one burst, and the new card needs a painted frame before the compositor
+          // can hit-test and scroll it: wait for a frame before each gesture and between moves, so a loaded runner may
+          // drop moves or scroll the old frame without making the page look broken (CI red 31 Dec, top 0).
+          const frame = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => ok())));
+          const touchDrag = async (x, y0, y1) => {
+            await frame();
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: y0 }] });
+            for (let i = 1; i <= 12; i++) {
+              await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y0 + ((y1 - y0) * i) / 12 }] });
+              await frame();
+            }
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            await frame();
+          };
+          await touchDrag(x, y, y - 140);
           const touched = await page.evaluate(() => window.sent.map((m) => m.type).join());
           expect(touched === "pass_card", `${what}: a slide up by touch passes the card (${touched})`);
           // A front taller than its face: one finger scrolls the card, and nothing is passed.
-          await page.evaluate(() => { window.draw("filled"); for (let i = 0; i < 4; i++) document.querySelector(".add-note").click(); });
+          await page.evaluate(() => { window.draw("tall"); });
           const tb = await page.locator(".hands-card").boundingBox();
+          const ready = await page.evaluate(() => {
+            const stage = document.querySelector(".pass-stage");
+            const card = document.querySelector(".hands-card");
+            return { noSlide: stage.hasAttribute("data-no-slide"), taller: card.scrollHeight > card.clientHeight, touchAction: getComputedStyle(card).touchAction };
+          });
+          expect(ready.noSlide && ready.taller && ready.touchAction === "auto", `${what}: before one finger, the tall front is a scroll box with the slide off (${JSON.stringify(ready)})`);
           const tx = tb.x + tb.width / 2;
           const ty = tb.y + tb.height * 0.8;
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: tx, y: ty }] });
-          for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: tx, y: ty - (120 * i) / 12 }] });
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-          await page.waitForTimeout(300);
-          const scrolled = await page.evaluate(() => ({ top: document.querySelector(".hands-card").scrollTop + document.querySelector(".face.ft").scrollTop, sent: window.sent.map((m) => m.type).join() }));
+          await touchDrag(tx, ty, ty - 120);
+          // The scroll may land after the last touch event on a slow runner: wait for it, bounded, then assert.
+          await page.waitForFunction(() => {
+            const card = document.querySelector(".hands-card");
+            const face = document.querySelector(".face.ft");
+            return card.scrollTop + face.scrollTop > 0;
+          }, null, { timeout: 2000 }).catch(() => {});
+          const scrolled = await page.evaluate(() => {
+            const card = document.querySelector(".hands-card");
+            const face = document.querySelector(".face.ft");
+            const stage = document.querySelector(".pass-stage");
+            return { top: card.scrollTop + face.scrollTop, sent: window.sent.map((m) => m.type).join(), docTop: document.documentElement.scrollTop, noSlide: stage.hasAttribute("data-no-slide"), touchAction: getComputedStyle(card).touchAction };
+          });
           expect(scrolled.top > 0 && scrolled.sent === "", `${what}: a front taller than its face scrolls under one finger and is not passed (${JSON.stringify(scrolled)})`);
           await context.close();
         }
@@ -332,7 +396,7 @@ try {
           const s = (q) => getComputedStyle(document.querySelector(q));
           return { scheme: matchMedia("(prefers-color-scheme: dark)").matches, page: [s("html").backgroundColor, s("body").color], box: [s(".note-slip textarea").backgroundColor, s(".note-slip textarea").color] };
         });
-        expect(c.scheme && c.page.join() === "rgb(255, 255, 255),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on white, its boxes too (${JSON.stringify(c)})`);
+        expect(c.scheme && c.page.join() === "rgb(247, 247, 251),rgb(0, 0, 0)" && c.box.join() === "rgb(255, 255, 255),rgb(0, 0, 0)", `${what}: black on the light grey page, its boxes white too (${JSON.stringify(c)})`);
         await context.close();
       }
     } finally {
@@ -402,7 +466,7 @@ try {
               const want = mode === "too old" ? { marked: "ed25519", text: TOO_OLD } : { marked: "webassembly", text: SAFETY_SETTING };
               expect(r.marked === want.marked && r.shown, `${what}: the sentence is shown (${r.marked})`);
               expect(r.text === want.text, `${what}: Dee's sentence alone, nothing else on the page ("${r.text}")`);
-              expect(r.colours === "rgb(0, 0, 0),rgb(255, 255, 255)" && r.size >= 16, `${what}: black on white, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
+              expect(r.colours === "rgb(0, 0, 0),rgb(247, 247, 251)" && r.size >= 16, `${what}: black on the light grey page, the size of ordinary reading text (${r.colours}; ${r.size} px)`);
               expect(r.app === 0, `${what}: nothing of the page is drawn`);
               const other = requests.filter((u) => { const p = new URL(u); return p.origin !== site.origin || !(p.pathname === "/" || /\.(js|css)$/.test(p.pathname)); });
               expect(other.length === 0 && sockets.length === 0, `${what}: only the page's own files are fetched, no WebSocket, no .wasm${other.length || sockets.length ? ` (${[...other, ...sockets].join(", ")})` : ""}`);

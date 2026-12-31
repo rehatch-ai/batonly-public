@@ -69,9 +69,13 @@ In Settings, "What was sent" lists the last 100 events Batonly tried to send, ex
 ## These pages
 
 - The friend's page, the two terms pages, this notice and the rest of batonly.ai set no cookies, show no advertising and load nothing from other companies.
-- Batonly keeps no record of visits itself. Cloudflare handles the usual details of a visit (internet address, page, kind of browser, time) to deliver and protect the pages, and keeps them under its own privacy rules. Batonly can see traffic totals for about 31 days, with no single visitor in them.
+- Once a day Batonly notes how many times the home page, the download page and each short link were asked for. These are totals only, with no single visitor in them. We keep them for 12 months. Cloudflare handles the usual details of a visit (internet address, page, kind of browser, time) to deliver and protect the pages, and keeps them under its own privacy rules. Batonly can see traffic totals for about 31 days, with no single visitor in them.
 - An invite link carries its details after the "#". Browsers never send that part to any server.
 - The pages follow nobody across other sites, so a "Do Not Track" or Global Privacy Control signal changes nothing they do. Batonly treats such a signal as a request not to sell or share your data, which it does not do anyway.
+
+## Email you send us
+
+If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai.
 
 ## What Batonly uses it for, and why it may
 

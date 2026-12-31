@@ -18,9 +18,10 @@ function cssFiles(dir) {
   return out;
 }
 
-test('app.css: color-scheme light, black on white', () => {
+test('app.css: color-scheme light, black words on the page\'s grey', () => {
   const css = readFileSync(join(src, 'app.css'), 'utf8');
-  assert.match(css, /:root \{[^}]*color-scheme: light;[^}]*color: #000;[^}]*background: #fff;/);
+  assert.match(css, /:root \{[^}]*color-scheme: light;[^}]*color: #000;[^}]*--page: #f7f7fb;/);
+  assert.match(css, /html,\s*body \{\s*background: var\(--page\);/);
   assert.doesNotMatch(css, /color-scheme:[^;]*dark/);
 });
 

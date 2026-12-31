@@ -1,14 +1,22 @@
 /**
- * The subscription sign-in record (G21 #1223; Sam's choice B in C44). When the health check finds
- * `subscription_login_warning`, turning sharing on shows the subscription warning first (`subscriptionWarning.ts`,
- * Dee's words). Pressing "Continue" is the owner's answer, saved here as before (its providers), so the
- * warning shows again only for a new provider. It never blocks: there is always "Use an API key instead", and a record
- * that can't be saved does not stop the turn-on.
+ * The subscription acceptance record (G21 #1223; Sam's choice B in C44, updated 31 Dec
+ * 2026). When the health check runs, turning sharing on shows the subscription warning
+ * first (`subscriptionWarning.ts`, Dee's words), unless the app sees that the shared
+ * agent uses an API key. The box shows at turn-on and turning sharing on again,
+ * including a recorded or unseen sign-in. Ticking the box and pressing "Continue" is
+ * the owner's answer, saved here with the accepted wording version and the providers
+ * named by the check (possibly none when the sign-in cannot be seen), so it is not
+ * asked again unless the wording changes or a new sign-in appears. It never blocks:
+ * there is always "Use an API key instead", and a record that can't be saved does not
+ * stop the turn-on. A self-attestation, not enforcement; the connector does not read it.
  */
 import type { OwnDevicesRecord } from "./api";
 import type { CheckLine } from "./shareSetup";
 
 export const SUBSCRIPTION_CODE = "subscription_login_warning";
+
+/** The wording version recorded with a tick: bump it whenever the warning or tick words change, so they are asked again. */
+export const SUBSCRIPTION_WARNING_VERSION = "own-use-1";
 
 const PROVIDER_CODE = /^[a-z0-9_]{1,40}$/;
 
@@ -27,11 +35,22 @@ export function subscriptionProviders(lines: CheckLine[] | null): string[] {
 /** Whether the check has a subscription sign-in at all (it is never set in Mode 2, where the model is the loopback proxy). */
 export const hasSubscriptionLogin = (lines: CheckLine[] | null): boolean => subscriptionProviders(lines).length > 0;
 
-/** A changed or an added provider asks again; the same ones do not. */
-export function needsConfirmation(lines: CheckLine[] | null, record: OwnDevicesRecord | null): boolean {
+/**
+ * Whether the subscription box is due: never when the app sees the agent uses an API
+ * key; otherwise unless this exact wording was accepted and no new sign-in appears.
+ * The providers list may be empty when the sign-in cannot be seen: an old record
+ * (without the wording version) always asks again, and a newly named provider asks
+ * again.
+ */
+export function needsConfirmation(
+  lines: CheckLine[] | null,
+  record: OwnDevicesRecord | null,
+  apiKeySeen = false,
+): boolean {
+  if (apiKeySeen) return false;
+  if (record?.warning_version !== SUBSCRIPTION_WARNING_VERSION) return true;
   const now = subscriptionProviders(lines);
-  if (now.length === 0) return false;
-  return !record || !now.every((p) => record.providers.includes(p));
+  return !now.every((p) => record.providers.includes(p));
 }
 
 export const OWN_CONTINUE = "Continue";
