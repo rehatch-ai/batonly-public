@@ -39,6 +39,7 @@ pub use x0::{Agent, AllowedHost, GateError, GatePort, NetworkGate};
 pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
     "api.anthropic.com",
     "console.anthropic.com",
+    "platform.claude.com",
     "claude.ai",
     "statsig.anthropic.com",
 ];
@@ -74,6 +75,7 @@ mod tests {
             vec![
                 "api.anthropic.com",
                 "console.anthropic.com",
+                "platform.claude.com",
                 "claude.ai",
                 "statsig.anthropic.com"
             ]
