@@ -755,7 +755,7 @@ fn set_dir_private(dir: &std::fs::File) -> Result<(), TaskError> {
 
 #[cfg(not(unix))]
 #[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
-fn set_dir_private(_dir: &std::fs::File) -> Result<(), TaskError> {
+fn set_dir_private(_dir: &()) -> Result<(), TaskError> {
     Ok(())
 }
 
@@ -792,7 +792,7 @@ fn open_dir_nofollow(path: &Path) -> Result<std::fs::File, TaskError> {
 }
 
 #[cfg(not(unix))]
-fn open_dir_nofollow(path: &Path) -> Result<std::fs::File, TaskError> {
+fn open_dir_nofollow(path: &Path) -> Result<(), TaskError> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(TaskError::UnsafePath(format!(
@@ -800,7 +800,7 @@ fn open_dir_nofollow(path: &Path) -> Result<std::fs::File, TaskError> {
             path.display()
         )));
     }
-    std::fs::File::open(path).map_err(TaskError::Io)
+    Ok(())
 }
 
 fn verify_dir_secure(path: &Path) -> Result<(), TaskError> {
