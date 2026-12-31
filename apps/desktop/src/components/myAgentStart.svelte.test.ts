@@ -69,7 +69,12 @@ function show(o: {
     detect: async () => found({}),
     ...o.reads,
   };
-  const spied = { running: vi.fn(reads.running), setUpOff: vi.fn(reads.setUpOff), detect: vi.fn(reads.detect) };
+  const spied = {
+    running: vi.fn(reads.running),
+    setUpOff: vi.fn(reads.setUpOff),
+    detect: vi.fn(reads.detect),
+    ...(reads.boxReady ? { boxReady: vi.fn(reads.boxReady) } : {}),
+  };
   mounted.push(
     mount(MyAgentStart, {
       target: document.body,
@@ -141,6 +146,18 @@ describe("a working agent", () => {
     expect(openTurnOn).toHaveBeenCalledTimes(1);
     expect(onHandOver).not.toHaveBeenCalled();
     // Nothing to offer yet: no window by itself.
+    expect(openFirst).not.toHaveBeenCalled();
+  });
+  it("box setup complete: shows the ready card state and offers the friend link without OpenClaw or Hermes", async () => {
+    const detect = vi.fn(async () => found({}));
+    const { openFirst, openTurnOn } = show({ reads: { boxReady: async () => true, detect } });
+    await settle();
+    expect(q("my-agent-title")).toBeNull();
+    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
+    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(detect).not.toHaveBeenCalled();
+    await press("my-agent-offers");
+    expect(openTurnOn).toHaveBeenCalledTimes(1);
     expect(openFirst).not.toHaveBeenCalled();
   });
 });
