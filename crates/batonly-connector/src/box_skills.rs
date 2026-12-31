@@ -20,6 +20,12 @@
 //! Hidden/control characters in the metadata are refused. Names use
 //! [`valid_name`]; display labels use [`valid_label`].
 //!
+//! **Credential-like names are refused on a best-effort basis.** Files and
+//! folders named like common credential stores are never offered or copied,
+//! compared case-insensitively. The name check cannot catch every case (a
+//! hard link with a plain name, or an unusual spelling), so the owner should
+//! review each skill before switching it on.
+//!
 //! **Only switched-on skills.** [`BoxSkills::switched_on_folder`] builds a
 //! clean Batonly-owned folder holding exactly the switched-on skills (one
 //! folder per skill, deterministic byte order); [`BoxSkills::install_into`]
@@ -806,7 +812,7 @@ fn prepare_with(source: &Path, name: &str, load_bytes: bool) -> Result<PreparedS
 /// Create an owner-only folder (`0700` on Unix).
 fn make_private_dir(p: &Path) -> Result<(), SkillError> {
     batonly_relay_client::device_dir::private_dir(p)
-        .map_err(|e| error("io", format!("can't create a private folder: {e}")))
+        .map_err(|_| error("io", "can't create a private folder"))
 }
 
 /// Write `bytes` to a new private file `p`.
@@ -821,17 +827,21 @@ fn write_private_file(p: &Path, bytes: &[u8], executable: bool) -> Result<(), Sk
     }
     let mut f = o
         .open(p)
-        .map_err(|e| error("io", format!("can't create a skill file: {e}")))?;
+        .map_err(|e| error("io", format!("can't create a skill file: {:?}", e.kind())))?;
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
-        .map_err(|e| error("io", format!("can't write a skill file: {e}")))?;
+        .map_err(|e| error("io", format!("can't write a skill file: {:?}", e.kind())))?;
     drop(f);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = if executable { 0o700 } else { 0o600 };
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
-            .map_err(|e| error("io", format!("can't set a skill file's permissions: {e}")))?;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).map_err(|e| {
+            error(
+                "io",
+                format!("can't set a skill file's permissions: {:?}", e.kind()),
+            )
+        })?;
     }
     #[cfg(not(unix))]
     let _ = executable;
@@ -958,17 +968,23 @@ fn replace_folder(dest: &Path, skills: &[PreparedSkill]) -> Result<(), SkillErro
     ));
     if had_old && let Err(e) = std::fs::rename(dest, &backup) {
         let _ = remove_tree(&stage);
-        return Err(error("io", format!("can't replace the target folder: {e}")));
+        return Err(error(
+            "io",
+            format!("can't replace the target folder: {:?}", e.kind()),
+        ));
     }
     if let Err(e) = std::fs::rename(&stage, dest) {
         if had_old {
             let _ = std::fs::rename(&backup, dest);
         }
         let _ = remove_tree(&stage);
-        return Err(error("io", format!("can't replace the target folder: {e}")));
+        return Err(error(
+            "io",
+            format!("can't replace the target folder: {:?}", e.kind()),
+        ));
     }
     if had_old {
-        let _ = remove_tree(&backup);
+        remove_tree(&backup).map_err(|_| error("io", "can't remove the replaced skills folder"))?;
     }
     Ok(())
 }
@@ -1078,7 +1094,7 @@ impl BoxSkills {
         let json = serde_json::to_string_pretty(&s).map_err(|e| error("io", e.to_string()))? + "\n";
         let p = self.state_path(kind);
         crate::runtime::hermes::profile::write_private(&p, &json)
-            .map_err(|e| error("io", e.to_string()))
+            .map_err(|_| error("io", "can't write the skills switches"))
     }
 
     fn take_lock(&self) -> Result<batonly_relay_client::device_dir::LockGuard, SkillError> {
@@ -1258,11 +1274,8 @@ impl BoxSkills {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 make_private_dir(friend_settings_home)?;
             }
-            Err(e) => {
-                return Err(error(
-                    "io",
-                    format!("can't read the agent settings home: {e}"),
-                ));
+            Err(_) => {
+                return Err(error("io", "can't read the agent settings home"));
             }
             Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
                 return Err(error(

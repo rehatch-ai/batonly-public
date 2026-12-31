@@ -250,11 +250,11 @@ pub struct BrowserConfig {
     /// `timeouts.idle_ms` without using any of the device's request limits.
     pub ping_ms: u64,
     /// Largest file a page may upload (`blob.put` on a browser connection),
-    /// in bytes of the file before it is sealed: N22 of the Phase 2D note,
-    /// 16 KiB of text, "about 5 pages" (#1411). The relay checks the sealed
-    /// size, [`BrowserConfig::file_max_sealed`]. Downloads are not bounded
-    /// by it: a piece the owner's computer sends back is held to
-    /// `limits.blob_max_size` like any blob.
+    /// in bytes of the file before it is sealed: the Phase 3 friend-file cap
+    /// `batonly_core::file::FRIEND_FILE_MAX_BYTES` (64 MiB of any type). The
+    /// relay checks the sealed size, [`BrowserConfig::file_max_sealed`].
+    /// Downloads are not bounded by it: a piece the owner's computer sends
+    /// back is held to `limits.blob_max_size` like any blob.
     pub file_max_bytes: u64,
     /// Longest the relay keeps a file a page uploaded, seconds: N22's 7
     /// days. A page's `expires_at` is clamped to it, and to
@@ -262,13 +262,17 @@ pub struct BrowserConfig {
     pub file_max_ttl_secs: u64,
 }
 
-/// The hosted relay's current page-upload cap: 16 KiB of text, "about 5
-/// pages" (N22). The Phase 3 friend-file cap is
-/// `batonly_core::file::FRIEND_FILE_MAX_BYTES` (64 MiB of any type); a
-/// relay setting change switches to it separately.
-pub const BROWSER_FILE_MAX_BYTES: u64 = 16 * 1024;
+/// The default page-upload cap: the Phase 3 friend-file cap
+/// `batonly_core::file::FRIEND_FILE_MAX_BYTES` (64 MiB of any type), one
+/// sealed file fitting inside the default 128 MiB `limits.blob_max_size`.
+pub const BROWSER_FILE_MAX_BYTES: u64 = batonly_core::file::FRIEND_FILE_MAX_BYTES;
 /// N22's longest hold for a friend's file at the relay: 7 days.
 pub const BROWSER_FILE_MAX_TTL_SECS: u64 = 7 * 24 * 3600;
+/// The default relay-wide blob storage cap: the Phase 3 aggregate
+/// friend-file storage limit
+/// `batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES` (10 GiB). It counts
+/// every stored blob record, including browser uploads.
+pub const BLOB_MAX_TOTAL_BYTES: u64 = batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES;
 
 impl Default for BrowserConfig {
     fn default() -> Self {
@@ -297,7 +301,7 @@ impl BrowserConfig {
     }
 
     /// The largest sealed object a page may upload: `file_max_bytes` of
-    /// text sealed as a blob ([`batonly_core::blob::ciphertext_len`]).
+    /// any content sealed as a blob ([`batonly_core::blob::ciphertext_len`]).
     #[must_use]
     pub fn file_max_sealed(&self) -> u64 {
         batonly_core::blob::ciphertext_len(self.file_max_bytes).unwrap_or(u64::MAX)
@@ -770,9 +774,11 @@ pub struct BlobConfig {
     pub memory_max_bytes: u64,
     /// Blob bytes (ciphertext) the whole relay may hold at once, counted
     /// like the per-device quota (every blob storage may still hold); a
-    /// `blob.put` over it gets `relay.quota_exceeded` (#145, BL-4). Unset:
-    /// no relay-wide quota (the memory backend still refuses uploads past
-    /// `memory_max_bytes`).
+    /// `blob.put` over it gets `relay.quota_exceeded` (#145, BL-4). Defaults
+    /// to `BLOB_MAX_TOTAL_BYTES` (10 GiB, the Phase 3 aggregate friend-file
+    /// storage limit). With the blob backend on this must be a finite cap
+    /// of at least `limits.blob_max_size`; the relay refuses to start
+    /// otherwise.
     pub max_total_bytes: Option<u64>,
     /// S3 backend settings.
     pub s3: S3Config,
@@ -791,7 +797,7 @@ impl Default for BlobConfig {
             max_readers: 8,
             public_url: None,
             memory_max_bytes: 256 * 1024 * 1024,
-            max_total_bytes: None,
+            max_total_bytes: Some(BLOB_MAX_TOTAL_BYTES),
             s3: S3Config::default(),
         }
     }
@@ -902,7 +908,13 @@ impl BlobConfig {
         if l.blob_max_ttl < 60 || l.blob_max_ttl > l.max_ttl {
             return bad("limits.blob_max_ttl must be 60 seconds to limits.max_ttl");
         }
-        if self.max_total_bytes.is_some_and(|t| t < l.blob_max_size) {
+        let Some(max_total) = self.max_total_bytes else {
+            return bad(
+                "blobs.max_total_bytes must be set to a finite total storage cap in bytes \
+                 (it defaults to 10 GiB)",
+            );
+        };
+        if max_total < l.blob_max_size {
             return bad("blobs.max_total_bytes must be at least limits.blob_max_size");
         }
         match self.backend {
@@ -1240,6 +1252,15 @@ mod tests {
     /// a minute to 7 days.
     #[test]
     fn browser_file_limits_are_checked() {
+        let c = Config::default();
+        assert_eq!(
+            c.browser.file_max_bytes,
+            batonly_core::file::FRIEND_FILE_MAX_BYTES
+        );
+        assert_eq!(
+            c.blobs.max_total_bytes,
+            Some(batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES)
+        );
         let mut c = Config::default();
         c.browser.file_max_bytes = 0;
         c.browser.file_max_ttl_secs = 0;
@@ -1260,6 +1281,28 @@ mod tests {
         c.validate().unwrap();
         assert_eq!(c.browser.file_ttl_secs(3600), 3600);
         assert_eq!(c.browser.file_ttl_secs(10 * 86_400), 604_800);
+    }
+
+    /// X12e: the total storage cap defaults to the Phase 3 aggregate limit
+    /// and is never left unlimited with the blob backend on.
+    #[test]
+    fn blob_total_storage_cap_is_finite_by_default() {
+        let mut c = Config::default();
+        assert_eq!(
+            c.blobs.max_total_bytes,
+            Some(batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES)
+        );
+        c.blobs.backend = BlobBackend::Memory;
+        c.validate().unwrap();
+        c.blobs.max_total_bytes = None;
+        assert!(
+            c.validate().is_err(),
+            "unlimited total storage was accepted"
+        );
+        c.blobs.max_total_bytes = Some(c.limits.blob_max_size - 1);
+        assert!(c.validate().is_err(), "cap below one blob");
+        c.blobs.max_total_bytes = Some(c.limits.blob_max_size);
+        c.validate().unwrap();
     }
 
     /// G22a: the vitals collector is off by default, and its limits are

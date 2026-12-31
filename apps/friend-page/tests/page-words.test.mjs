@@ -11,6 +11,7 @@ import { listWords } from '../src/list/strings.mjs';
 import { words as cardWords } from '../src/card/strings.mjs';
 import { pieceWords } from '../src/card/piece-strings.mjs';
 import { tagText } from '../src/glove/strings.mjs';
+import { resultWords } from '../src/result/strings.mjs';
 import { deviceCodesIn, lettersForPeople, problemsIn } from './page-words.mjs';
 
 test('a "B" standing alone is found anywhere', () => {
@@ -60,6 +61,9 @@ test("the page's table of words has no letter for a person", () => {
   const texts = [];
   for (const name of ['Sam', null]) {
     texts.push(...every(handsWords(name)), ...every(listWords(name)), ...every(cardWords(name)), ...every(pieceWords(name)));
+    const result = resultWords(name);
+    texts.push(...every(result));
+    for (const state of Object.values(result.states)) texts.push(state.heading, state.line);
     for (const s of ['friend', 'agent', 'owner']) texts.push(tagText(s, name));
   }
   texts.push(...hands.TERMS_LINE.first, ...hands.TERMS_LINE.changed, hands.SLIDE_HINT);
