@@ -932,6 +932,11 @@ mod tests {
         assert!(!codex_allow.contains("auth.json"));
         assert!(!codex_allow.contains("config.toml"));
         assert!(!codex_allow.contains("sessions"));
+
+        // A program under another subfolder is still refused even when a
+        // different program folder is named.
+        req.codex_program_dir = Some("/Users/ada/.codex/packages/other".into());
+        assert!(render_profile(&req).is_err());
     }
 
     #[test]

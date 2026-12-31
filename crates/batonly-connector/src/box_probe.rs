@@ -15,10 +15,9 @@
 //!   inherited host secrets.
 //!
 //! A normal build wires real box launcher/gate/sign-in implementations here.
-//! Until those real implementations exist, the runners' `MissingBoxLauncher`
-//! refuses at `check_ready`, so the probe fails closed and no sharing starts.
-//! Tests use the runners' test fakes and need no network, keychain or sign-in
-//! values.
+//! With no real box launcher the shared `NoRealBoxLauncher` refuses at
+//! `check_ready`, so the probe fails closed and no sharing starts. Tests use
+//! the shared box test fakes and need no network, keychain or sign-in values.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -37,7 +36,6 @@ use batonly_sandbox::boxed::{
     AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, SignIn, SignInContext,
     SignInState, Skills,
 };
-use std::sync::Arc;
 use tokio::process::Command;
 
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,9 +45,9 @@ const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 
 /// A probe shell backed by the merged Claude Code runner interfaces.
 pub struct ClaudeProbeShell {
-    launcher: Arc<dyn BoxLauncher>,
-    gate: Arc<dyn NetworkGate>,
-    sign_in: Arc<dyn SignIn>,
+    launcher: std::sync::Arc<dyn BoxLauncher>,
+    gate: std::sync::Arc<dyn NetworkGate>,
+    sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
     runner: claude::ClaudeRunner,
@@ -59,16 +57,16 @@ impl ClaudeProbeShell {
     /// Wraps the Claude Code runner's launcher, gate and sign-in interfaces.
     #[must_use]
     pub fn new(
-        launcher: Arc<dyn BoxLauncher>,
-        gate: Arc<dyn NetworkGate>,
-        sign_in: Arc<dyn SignIn>,
+        launcher: std::sync::Arc<dyn BoxLauncher>,
+        gate: std::sync::Arc<dyn NetworkGate>,
+        sign_in: std::sync::Arc<dyn SignIn>,
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
         let runner = claude::ClaudeRunner::new(
-            Arc::clone(&launcher),
-            Arc::clone(&gate),
-            Arc::clone(&sign_in),
+            std::sync::Arc::clone(&launcher),
+            std::sync::Arc::clone(&gate),
+            std::sync::Arc::clone(&sign_in),
             limits,
         );
         Self {
@@ -83,7 +81,7 @@ impl ClaudeProbeShell {
 
     /// Copies the switched-on skills into each probe run's settings home.
     #[must_use]
-    pub fn with_skills(mut self, skills: Arc<dyn Skills>) -> Self {
+    pub fn with_skills(mut self, skills: std::sync::Arc<dyn Skills>) -> Self {
         self.runner = self.runner.clone().with_skills(skills);
         self
     }
@@ -91,9 +89,9 @@ impl ClaudeProbeShell {
 
 /// A probe shell backed by the merged Codex runner interfaces.
 pub struct CodexProbeShell {
-    launcher: Arc<dyn BoxLauncher>,
-    gate: Arc<dyn NetworkGate>,
-    sign_in: Arc<dyn SignIn>,
+    launcher: std::sync::Arc<dyn BoxLauncher>,
+    gate: std::sync::Arc<dyn NetworkGate>,
+    sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
     runner: codex::CodexRunner,
@@ -104,17 +102,17 @@ impl CodexProbeShell {
     /// interfaces.
     #[must_use]
     pub fn new(
-        launcher: Arc<dyn BoxLauncher>,
-        gate: Arc<dyn NetworkGate>,
-        sign_in: Arc<dyn SignIn>,
-        skills: Arc<dyn Skills>,
+        launcher: std::sync::Arc<dyn BoxLauncher>,
+        gate: std::sync::Arc<dyn NetworkGate>,
+        sign_in: std::sync::Arc<dyn SignIn>,
+        skills: std::sync::Arc<dyn Skills>,
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
         let runner = codex::CodexRunner::new(
-            Arc::clone(&launcher),
-            Arc::clone(&gate),
-            Arc::clone(&sign_in),
+            std::sync::Arc::clone(&launcher),
+            std::sync::Arc::clone(&gate),
+            std::sync::Arc::clone(&sign_in),
             skills,
             program.clone(),
         );
@@ -288,14 +286,15 @@ impl ProbeShell for ClaudeProbeShell {
         command: &str,
     ) -> Result<ProbeOutput, String> {
         ensure_probe_dirs(&context.settings_home)?;
-        let port = self
+        let gate_port = self
             .gate
             .open(&self.agent.allowed_hosts)
             .map_err(|error| error.to_string())?;
+        let port = gate_port.get();
         let result = async {
             let env = box_env(
                 &context.settings_home,
-                port.get(),
+                port,
                 &[
                     ("CLAUDE_CONFIG_DIR", context.settings_home.as_path()),
                     (
@@ -315,9 +314,9 @@ impl ProbeShell for ClaudeProbeShell {
                 friend_folder: context.friend_folder.clone(),
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
-                gate_port: port,
+                gate_port,
                 limits: self.limits,
-                skills_folder: None,
+                skills_folder: Some(context.settings_home.join("skills")),
             };
             let prepared = self
                 .launcher
@@ -487,14 +486,15 @@ impl ProbeShell for CodexProbeShell {
         let codex_home = context.settings_home.join("codex");
         fs::create_dir_all(&codex_home)
             .map_err(|error| format!("create {}: {error}", codex_home.display()))?;
-        let port = self
+        let gate_port = self
             .gate
             .open(&self.agent.allowed_hosts)
             .map_err(|error| error.to_string())?;
+        let port = gate_port.get();
         let result = async {
             let env = box_env(
                 &context.settings_home,
-                port.get(),
+                port,
                 &[
                     ("CODEX_HOME", codex_home.as_path()),
                     (
@@ -514,9 +514,9 @@ impl ProbeShell for CodexProbeShell {
                 friend_folder: context.friend_folder.clone(),
                 settings_home: context.settings_home.clone(),
                 sign_in_folder: context.sign_in_folder.clone(),
-                gate_port: port,
+                gate_port,
                 limits: self.limits,
-                skills_folder: None,
+                skills_folder: Some(context.settings_home.join("codex").join("skills")),
             };
             let prepared = self
                 .launcher
@@ -628,7 +628,7 @@ mod tests {
     use std::sync::Arc;
 
     use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
-    use batonly_sandbox::boxed::probe::{ProbeAgent, ProbeLayout, ProbePhase, ProbeRequest};
+    use batonly_sandbox::boxed::probe::{ProbeLayout, ProbePhase, ProbeRequest};
 
     use super::{ClaudeProbeShell, CodexProbeShell, ProbeShell as _};
 
@@ -674,22 +674,28 @@ mod tests {
             sign_in.clone(),
             std::path::PathBuf::from("/usr/bin/true"),
         );
-        let request = request(layout.clone(), ProbeAgent::ClaudeCode);
+        let request = request(
+            layout.clone(),
+            batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+        );
         shell.check_ready(&request).await.expect("ready");
         assert!(
             shell
-                .sign_in_ready(&layout, ProbeAgent::ClaudeCode)
+                .sign_in_ready(
+                    &layout,
+                    batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode
+                )
                 .await
                 .expect("signin")
         );
         assert_eq!(
-            shell.allowed_host(ProbeAgent::ClaudeCode),
+            shell.allowed_host(batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode),
             "api.anthropic.com"
         );
         let output = shell
             .run_in_box(
                 &layout.context_a(),
-                ProbeAgent::ClaudeCode,
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
                 "printf probe-ok",
             )
             .await
@@ -736,16 +742,26 @@ mod tests {
             skills,
             std::path::PathBuf::from("/usr/bin/true"),
         );
-        let request = request(layout.clone(), ProbeAgent::Codex);
+        let request = request(
+            layout.clone(),
+            batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+        );
         shell.check_ready(&request).await.expect("ready");
         let output = shell
-            .run_in_box(&layout.context_a(), ProbeAgent::Codex, "printf codex-ok")
+            .run_in_box(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+                "printf codex-ok",
+            )
             .await
             .expect("box command");
         assert_eq!(output.stdout, "codex-ok");
         assert_eq!(gate.opens(), 1);
         assert_eq!(gate.closes(), 1);
         assert_eq!(launcher.requests().len(), 1);
-        assert_eq!(shell.allowed_host(ProbeAgent::Codex), "api.openai.com");
+        assert_eq!(
+            shell.allowed_host(batonly_sandbox::boxed::probe::ProbeAgent::Codex),
+            "api.openai.com"
+        );
     }
 }
