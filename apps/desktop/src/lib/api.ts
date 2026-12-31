@@ -51,6 +51,7 @@ import type {
 import { RELAY_ERASE_PHASE_EVENT } from "./relayErase";
 import type { Program, Programs, TurnedOn } from "./shareStart";
 import type { FriendsPage } from "./friendsNotice";
+import type { BoxSetupView } from "./boxSetup";
 
 export const TASK_EVENT = "task-updated";
 export const AGENTS_EVENT = "agents-updated";
@@ -418,6 +419,17 @@ export const api = {
   billingStatus: () => invoke<BillingStatus>("ai_billing_status"),
   /** Ask OpenRouter about the typed key, or the stored one (null). Rejects with an `IpcError`. */
   billingTest: (key: string | null) => invoke<KeyCheck>("ai_billing_test", { key }),
+  /** Phase 3 setup once: tick or clear the one box accepting the approved sharing-step words. */
+  boxSetupAccept: (accepted: boolean, wordsVersion: number) =>
+    invoke<BoxSetupView>("box_setup_accept", { accepted, wordsVersion }),
+  /** Phase 3 setup once: finish setup and save the completion record (only switched-on skills are copied). */
+  boxSetupContinue: () => invoke<BoxSetupView>("box_setup_continue"),
+  /** Phase 3 setup once: start the one-time sign-in through the sharing folder/box interface. */
+  boxSetupSignIn: () => invoke<BoxSetupView>("box_setup_sign_in"),
+  /** Phase 3 setup once: switch one of the agent's skills on or off (all start off). */
+  boxSetupSkill: (name: string, on: boolean) => invoke<BoxSetupView>("box_setup_skill", { name, on }),
+  /** Phase 3 setup once: the current screen state, errors and Continue gating. */
+  boxSetupState: () => invoke<BoxSetupView>("box_setup_state"),
   cancel: (localId: string) => invoke<TaskView>("cancel_task", { localId }),
   /**
    * Opens the decision box (its own window, `decide`) for a card waiting for B: the only way to pass or decline it

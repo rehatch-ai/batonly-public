@@ -136,6 +136,11 @@
     "allow-take-pair-link",
     "allow-take-open-target",
     "allow-background-settings",
+    "allow-box-setup-accept",
+    "allow-box-setup-continue",
+    "allow-box-setup-sign-in",
+    "allow-box-setup-skill",
+    "allow-box-setup-state",
     "allow-set-keep-running",
     "allow-copy-text"
   ]
