@@ -261,7 +261,7 @@ impl MacBoxLauncher {
             &request.agent_program,
             request.codex_program_dir.as_deref(),
         )?;
-        self.validate_session_root(&request, &session_root)?;
+        Self::validate_session_root(&request, &session_root)?;
 
         let settings =
             prepare_private_dir(&request.settings_home, &request.real_home, "settings home")?;
@@ -277,7 +277,7 @@ impl MacBoxLauncher {
             &request.real_home,
             "settings temp folder",
         )?;
-        request.settings_home = settings.clone();
+        request.settings_home.clone_from(&settings);
         request.signin_folder = signin;
         // Render again with the resolved paths after creating the folders so
         // the profile, preflight environment and working folder all agree.
@@ -331,7 +331,6 @@ impl MacBoxLauncher {
     }
 
     fn validate_session_root(
-        &self,
         request: &ProfileRequest,
         session_root: &Path,
     ) -> Result<(), BoxError> {
