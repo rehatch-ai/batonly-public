@@ -49,8 +49,6 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
   assert.equal(y.filePhoto, "Your friend's agent can't read photos yet. Choose a text file.");
   assert.equal(w.filePdf, "Sam's agent can't read PDFs yet. Copy the text into your note instead.");
   assert.equal(w.fileWord, "Sam's agent can't read Word documents yet. Copy the text into your note instead.");
-  assert.equal(w.fileKind, "Sam's agent can read only plain text files for now. Choose a text file.");
-  assert.equal(w.fileNotText, "This file can't be read as plain text. Choose another one.");
   assert.equal(w.fileName, "This file's name can't be used. Rename it, then choose it again.");
   assert.equal(w.fileNotSent, "Your file couldn't be sent. Check your internet connection, then pass the card again.");
   assert.equal(w.fileTooMany, "You've sent many files lately, so this one can't go yet. Pass the card without it, or try again in a few days.");
@@ -62,8 +60,8 @@ test('the words are Dee\'s, quoted exactly, with and without the owner\'s first 
 test('every code the channel can give has Dee\'s line; a code nobody named says the file could not be sent', () => {
   const w = words('Sam');
   const want = {
-    photo: w.filePhoto, pdf: w.filePdf, word: w.fileWord, 'file.too_large': w.fileTooLong, 'file.kind': w.fileKind,
-    'file.not_text': w.fileNotText, 'file.name': w.fileName, 'file.cancelled': w.fileCancelled, 'relay.quota_exceeded': w.fileTooMany,
+    photo: w.filePhoto, pdf: w.filePdf, word: w.fileWord, 'file.too_large': w.fileTooLong,
+    'file.name': w.fileName, 'file.cancelled': w.fileCancelled, 'relay.quota_exceeded': w.fileTooMany,
     'relay.not_allowed': w.fileBrowserOut, 'relay.transfer': w.fileNotSent, 'relay.rate_limited': w.fileNotSent, 'relay.bad_url': w.fileNotSent,
     'file.unknown': w.fileNotSent,
   };

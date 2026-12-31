@@ -2,11 +2,12 @@
 """Advice the connector gives that a doc repeats: the doc must say the same.
 
 Run: python3 -I scripts/ci/test_doc_advice.py. Standard library only. It
-runs in the "release scripts (channels)" job, which runs on every pull
-request to develop, main, feature/** or release/* (ci.yml's pull_request
-branches), docs-only ones included, so the doc and the code are compared on
-any change to either. A Rust test reading the doc instead would make every
-edit of that doc run the Rust legs (changed-crates.py's reads guard).
+runs in the "release scripts (channels)" job, which runs on pull requests to
+develop, main, feature/** or release/* (ci.yml's pull_request branches),
+docs-only ones included, except PRs into the phase branch where that job is
+skipped for hosted Mac capacity. The doc and the code are compared on any
+change to either. A Rust test reading the doc instead would make every edit
+of that doc run the Rust legs (changed-crates.py's reads guard).
 """
 import os
 import re

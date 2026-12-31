@@ -74,8 +74,6 @@ export function words(ownerName, fileRules = FRIEND_FILE_RULES) {
     // A PDF or a Word document by its ending: every card that takes a file has "+ Add a note" to paste into.
     filePdf: `${Agent} can't read PDFs yet. Copy the text into your note instead.`,
     fileWord: `${Agent} can't read Word documents yet. Copy the text into your note instead.`,
-    fileKind: `${Agent} can read only plain text files for now. Choose a text file.`,
-    fileNotText: "This file can't be read as plain text. Choose another one.",
     fileName: "This file's name can't be used. Rename it, then choose it again.",
     // The pass did not go because its file did not: the file stays on the card.
     fileNotSent: "Your file couldn't be sent. Check your internet connection, then pass the card again.",

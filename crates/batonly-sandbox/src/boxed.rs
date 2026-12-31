@@ -18,7 +18,8 @@
 //! `sandbox-exec` launcher backend is compiled in; on other platforms there
 //! is no real box backend, [`NoRealBoxLauncher`] refuses every launch, and
 //! `require_real_box` refuses, so a release build without a real box refuses
-//! to run. The fakes only exist in test builds.
+//! to run. The fakes are compiled only in test and debug builds; a release
+//! build has no fakes and can only use a real box backend.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

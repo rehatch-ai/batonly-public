@@ -10,8 +10,8 @@
 //! sharing sign-in folder (X3, `batonly-box-signin`) is merged and implements
 //! the X0 `SignIn`; the setup flow still needs its provider, friend folder
 //! and box upstream wired here, so the adapter below keeps the seam and
-//! refuses with `no_real_box`. The skills store (X8) is not merged into the
-//! phase branch yet; its adapter refuses with `skills_failed`. They never
+//! refuses with `no_real_box`. The skills store (X8) is merged but not wired
+//! into this desktop adapter yet; its adapter refuses with `skills_failed`. They never
 //! launch an agent outside a box and, in particular, a release build with no
 //! real box refuses sign-in with `no_real_box`. No X0-owned file is edited;
 //! replace the two adapter bodies when those pieces are wired and delete this

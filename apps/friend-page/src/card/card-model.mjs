@@ -76,8 +76,6 @@ export function fileLine(code, w) {
     case 'pdf': return w.filePdf;
     case 'word': return w.fileWord;
     case 'file.too_large': return w.fileTooLong;
-    case 'file.kind': return w.fileKind;
-    case 'file.not_text': return w.fileNotText;
     case 'file.name': return w.fileName;
     case 'file.cancelled': return w.fileCancelled;
     case 'relay.quota_exceeded': return w.fileTooMany;
