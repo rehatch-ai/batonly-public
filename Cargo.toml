@@ -10,6 +10,7 @@ members = [
     "crates/batonly-proxy",
     "crates/batonly-update",
     "crates/batonly-sandbox",
+    "crates/batonly-codex-runner",
     # Opts out of [workspace.lints]: one of the four shipped crates that
     # may use `unsafe` (with batonly-sharing-icon, batonly-mac-notices and
     # batonly-core-wasm), for its Win32 calls; it denies it everywhere else
