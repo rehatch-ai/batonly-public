@@ -13,6 +13,7 @@
 //! real box refuses sign-in with `no_real_box`; no agent runs outside a box.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -88,6 +89,7 @@ fn real_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
+        .map(|home| fs::canonicalize(&home).unwrap_or(home))
 }
 
 /// Finds installed Claude Code and Codex through the merged finder
@@ -406,14 +408,16 @@ impl DesktopSignIn {
             gate_port,
             friend_folder: folder.work().to_path_buf(),
             settings_home: folder.home().to_path_buf(),
-            signin_folder: container.join("signin"),
+            signin_folder: folder.signin().to_path_buf(),
             real_home: real_home.to_path_buf(),
             agent_program: program,
             skills_folder: container.join("skills"),
             codex_program_dir: None,
             sign_in_flow: true,
         };
-        let inner = MacBoxLauncher::new(template).with_session_root(container.join("sessions"));
+        let inner = MacBoxLauncher::new(template)
+            .with_session_root(container.join("sessions"))
+            .with_terminal_window(true);
         Ok(Arc::new(GatedMacLauncher { inner, _gate: gate }))
     }
 }
@@ -437,6 +441,13 @@ impl BoxLauncher for GatedMacLauncher {
         self.inner
             .launch(agent, friend_folder, settings_home, limits)
             .await
+    }
+
+    fn run_sign_in(
+        &self,
+        request: &batonly_sandbox::boxed::SignInBoxRequest<'_>,
+    ) -> Result<batonly_sandbox::boxed::SignInBoxResult, BoxError> {
+        self.inner.run_sign_in(request)
     }
 }
 
@@ -593,7 +604,6 @@ pub async fn box_setup_continue(state: State<'_, BoxSetupState>) -> Result<Setup
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::sync::Arc;
 
     use batonly_box_setup::fake::{FakeFinder, found_claude};
@@ -629,11 +639,12 @@ mod tests {
     #[test]
     fn skills_adapter_lists_off_by_default_and_copies_only_switched_on() {
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
         let claude = home.join(".claude");
         write_skill(&claude, "notes", "Take notes");
         write_skill(&claude, "calendar", "Plan the week");
-        let data = dir.path().join("data");
+        let data = root.join("data");
         let skills = DesktopSkills::with_env(&data, Some(home.clone()), Arc::new(|_| None));
 
         let rows = skills.list(AgentKind::ClaudeCode).unwrap();
@@ -679,16 +690,25 @@ mod tests {
     #[test]
     fn sign_in_adapter_uses_the_sharing_folder_and_never_returns_a_value() {
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
         let real_settings = home.join(".claude");
         write_file(
             &real_settings.join(".credentials.json"),
             r#"{"token":"real-owner-signin"}"#,
         );
-        let data = dir.path().join("data");
+        let data = root.join("data");
         let programs = Arc::new(AgentPrograms::default());
-        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("claude-code")
+            .join(OWNER_FRIEND_ID);
+        let token = "FAKE-TOKEN-setup-adapter-4f9c";
+        let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
+            folder.join("signin").join(".credentials.json"),
+            format!(r#"{{"token":"{token}"}}"#),
+        ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
             Some(home.clone()),
@@ -698,26 +718,15 @@ mod tests {
 
         assert_eq!(sign_in.state().unwrap(), SignInState::SignedOut);
         let state = sign_in.start().unwrap();
-        assert_eq!(state, SignInState::NeedsAttention);
+        assert_eq!(state, SignInState::SignedIn);
 
         let calls = launcher.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].agent, "claude-code");
-        let folder = fs::canonicalize(
-            data.join(SHARING_ROOT_DIR)
-                .join("claude-code")
-                .join(OWNER_FRIEND_ID),
-        )
-        .unwrap();
         assert_eq!(calls[0].friend_folder, folder.join("work"));
         assert_eq!(calls[0].settings_home, folder.join("home"));
 
         // The provider sees the marker's existence without reading it.
-        let token = "FAKE-TOKEN-setup-adapter-4f9c";
-        write_file(
-            &folder.join("home").join(".credentials.json"),
-            &format!(r#"{{"token":"{token}"}}"#),
-        );
         assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
 
         // The real settings are untouched and the token is not in Batonly's
@@ -736,11 +745,19 @@ mod tests {
     #[test]
     fn sign_in_adapter_supports_the_codex_marker() {
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
-        let data = dir.path().join("data");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let data = root.join("data");
         let programs = Arc::new(AgentPrograms::default());
-        programs.record(AgentKind::Codex, dir.path().join("bin/codex"));
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        programs.record(AgentKind::Codex, root.join("bin/codex"));
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("codex")
+            .join(OWNER_FRIEND_ID);
+        let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
+            folder.join("signin").join("codex").join("auth.json"),
+            r#"{"tokens":{"access_token":"canary"}}"#,
+        ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
             Some(home),
@@ -748,16 +765,12 @@ mod tests {
             Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
         );
 
-        assert_eq!(sign_in.start().unwrap(), SignInState::NeedsAttention);
+        assert_eq!(sign_in.start().unwrap(), SignInState::SignedIn);
         let calls = launcher.calls();
         assert_eq!(calls[0].agent, "codex");
         assert_eq!(
             calls[0].settings_home,
             calls[0].friend_folder.parent().unwrap().join("home")
-        );
-        write_file(
-            &calls[0].settings_home.join("codex").join("auth.json"),
-            r#"{"tokens":{"access_token":"canary"}}"#,
         );
         assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
     }
@@ -765,11 +778,12 @@ mod tests {
     #[test]
     fn a_build_with_no_real_box_refuses_sign_in() {
         let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
         let programs = Arc::new(AgentPrograms::default());
-        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
         let sign_in = DesktopSignIn::with_launcher(
-            dir.path(),
-            Some(dir.path().join("home")),
+            &root,
+            Some(root.join("home")),
             programs,
             Arc::new(NoRealBoxLauncher),
         );
@@ -779,13 +793,21 @@ mod tests {
     #[test]
     fn setup_flow_wires_the_real_skill_and_sign_in_adapters() {
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
         write_skill(&home.join(".claude"), "notes", "Take notes");
         write_skill(&home.join(".claude"), "calendar", "Plan the week");
-        let data = dir.path().join("data");
+        let data = root.join("data");
         let programs = Arc::new(AgentPrograms::default());
-        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
+        let folder = data
+            .join(SHARING_ROOT_DIR)
+            .join("claude-code")
+            .join(OWNER_FRIEND_ID);
+        let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
+            folder.join("signin").join(".credentials.json"),
+            r#"{"token":"setup-flow-canary"}"#,
+        ));
         let skills = Arc::new(DesktopSkills::with_env(
             &data,
             Some(home.clone()),
@@ -819,19 +841,7 @@ mod tests {
             .set_accepted(true, SHARING_STEP_WORDS_VERSION)
             .expect("accept");
         let view = setup.start_sign_in().expect("start sign-in");
-        assert_eq!(view.sign_in.state, Some(SignInState::NeedsAttention));
-        assert!(!view.can_continue);
-
-        write_file(
-            &data
-                .join(SHARING_ROOT_DIR)
-                .join("claude-code")
-                .join(OWNER_FRIEND_ID)
-                .join("home")
-                .join(".credentials.json"),
-            r#"{"token":"setup-flow-canary"}"#,
-        );
-        let view = setup.view();
+        assert_eq!(view.sign_in.state, Some(SignInState::SignedIn));
         assert!(view.can_continue, "{view:?}");
         assert_eq!(view.blockers, Vec::<Blocker>::new());
 
@@ -854,22 +864,19 @@ mod tests {
     #[test]
     fn a_release_adapter_with_no_real_box_never_signs_in() {
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
         let programs = Arc::new(AgentPrograms::default());
-        programs.record(AgentKind::ClaudeCode, dir.path().join("bin/claude"));
+        programs.record(AgentKind::ClaudeCode, root.join("bin/claude"));
         let skills = Arc::new(DesktopSkills::with_env(
-            dir.path(),
+            &root,
             Some(home.clone()),
             Arc::new(|_| None),
         ));
-        let sign_in = Arc::new(DesktopSignIn::with_no_real_box(
-            dir.path(),
-            Some(home),
-            programs,
-        ));
+        let sign_in = Arc::new(DesktopSignIn::with_no_real_box(&root, Some(home), programs));
         let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
         let setup = SetupOnce::new(
-            dir.path(),
+            root,
             finder,
             skills,
             Arc::clone(&sign_in) as Arc<dyn SignIn>,
@@ -884,17 +891,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn resolved_data_dir_follows_symlinked_data_folders() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let real = root.join("real-data");
+        fs::create_dir_all(&real).unwrap();
+        let link = root.join("linked-data");
+        symlink(&real, &link).unwrap();
+        assert_eq!(resolve_box_path(&link).unwrap(), real);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_finder_uses_the_merged_install_and_version_check() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let home = dir.path().join("home");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
         let bin = home.join(".local").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let program = bin.join("claude");
         std::fs::write(&program, "#!/bin/sh\necho '2.1.358 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let finder =
-            DesktopAgentFinder::with_dirs(dir.path().join("scratch"), None, vec![bin.clone()]);
+        let finder = DesktopAgentFinder::with_dirs(root.join("scratch"), None, vec![bin.clone()]);
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.kind, AgentKind::ClaudeCode);
         assert_eq!(found.version.as_deref(), Some("2.1.358"));

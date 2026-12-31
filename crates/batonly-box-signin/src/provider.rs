@@ -2,8 +2,9 @@
 //!
 //! A provider names the agent passed to the box launcher, the profile id
 //! used in the folder path, the real settings/sign-in paths that must never
-//! overlap the sharing root, the marker files that mean signed in, and the
-//! one-time sign-in URL. It must never hand a sign-in value back to Batonly.
+//! overlap the sharing root, the marker files that mean signed in (relative
+//! to the sharing-only sign-in folder), and the one-time sign-in URL. It must
+//! never hand a sign-in value back to Batonly.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -39,24 +40,29 @@ pub trait SignInProvider: Send + Sync {
     /// Real settings and sign-in paths that the sharing root must not touch.
     fn real_settings_paths(&self) -> Vec<PathBuf>;
 
-    /// Prepares provider-owned folders inside `home`. Must not touch anything
-    /// outside `home` and must not write a sign-in value.
+    /// Prepares provider-owned folders inside the sharing-only sign-in folder
+    /// `signin_folder`. Must not touch anything outside `signin_folder` and
+    /// must not write a sign-in value.
     ///
     /// # Errors
     /// Returns [`SignInError`] when preparation fails or a path is unsafe.
-    fn prepare(&self, home: &Path) -> Result<(), SignInError>;
+    fn prepare(&self, signin_folder: &Path) -> Result<(), SignInError>;
 
-    /// Reports state by looking at the sharing folder. Must never read the
-    /// sign-in value's contents and must return no token.
+    /// Reports state by looking at the sharing-only sign-in folder. Must
+    /// never read the sign-in value's contents and must return no token.
     ///
     /// # Errors
     /// Returns [`SignInError`] when the folder cannot be inspected or is
     /// unsafe (for example a marker symbolic link).
-    fn probe(&self, home: &Path) -> Result<ProviderState, SignInError>;
+    fn probe(&self, signin_folder: &Path) -> Result<ProviderState, SignInError>;
 
     /// The URL or instruction text for the one-time sign-in started inside
     /// the box.
     fn sign_in_url(&self) -> String;
+
+    /// The marker path relative to the sharing-only sign-in folder. It is
+    /// checked for existence only, never read.
+    fn marker(&self) -> &Path;
 }
 
 /// A provider that only checks whether configured marker files exist.
@@ -151,10 +157,10 @@ impl SignInProvider for FileSignInProvider {
         self.real_paths.clone()
     }
 
-    fn prepare(&self, home: &Path) -> Result<(), SignInError> {
-        ensure_plain_dir(home)?;
+    fn prepare(&self, signin_folder: &Path) -> Result<(), SignInError> {
+        ensure_plain_dir(signin_folder)?;
         if let Some(parent) = self.marker.parent() {
-            let mut current = home.to_path_buf();
+            let mut current = signin_folder.to_path_buf();
             for component in parent.components() {
                 let Component::Normal(name) = component else {
                     return Err(SignInError::Invalid(
@@ -168,8 +174,8 @@ impl SignInProvider for FileSignInProvider {
         Ok(())
     }
 
-    fn probe(&self, home: &Path) -> Result<ProviderState, SignInError> {
-        let mut current = home.to_path_buf();
+    fn probe(&self, signin_folder: &Path) -> Result<ProviderState, SignInError> {
+        let mut current = signin_folder.to_path_buf();
         let parent = self.marker.parent().unwrap_or_else(|| Path::new(""));
         for component in parent.components() {
             let Component::Normal(name) = component else {
@@ -192,7 +198,7 @@ impl SignInProvider for FileSignInProvider {
                 Err(e) => return Err(e.into()),
             }
         }
-        let marker = home.join(&self.marker);
+        let marker = signin_folder.join(&self.marker);
         match fs::symlink_metadata(&marker) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -216,6 +222,10 @@ impl SignInProvider for FileSignInProvider {
 
     fn sign_in_url(&self) -> String {
         self.sign_in_url.clone()
+    }
+
+    fn marker(&self) -> &Path {
+        &self.marker
     }
 }
 
