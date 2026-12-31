@@ -12,9 +12,11 @@
 //   (piece-model.mjs) and `take_back`; C67 maps them onto the real engine.
 // - `receive(msg)`: what the owner's computer sends: `task` (this card's task), `error` (a pass refused), `presence`
 //   (the friend paused, the owner's name). C67 feeds it the real engine's answers in these shapes.
-// - The friend's file (C38): a chosen file goes as `seal_file` and comes back as `file_sealed` or `file_refused`; the
-//   "×" sends `drop_file`; a piece that is a file is asked for with `open_file` and comes back as `file`. A pass
-//   refused because of its file (a `relay.*` or `file.*` code) says so under "+ Add a file", not on a slip.
+// - The friend's file (C38, X12b): a chosen file goes as `seal_file` and comes back as `file_sealed` or `file_refused`,
+//   with `file_progress` while it is read; the "×" sends `drop_file`; a piece that is a file is asked for with
+//   `open_file` and comes back as `file`. While a pass with a file goes out, `file_progress` drives the upload bar and
+//   Cancel sends `cancel_upload`. A pass refused because of its file (a `relay.*` or `file.*` code) says so under
+//   "+ Add a file", not on a slip.
 // - `agreed`: the date of the terms this browser last agreed to (terms-agree.mjs, readAgreed), `store` where a pass
 //   keeps the new one.
 // - `tellForgets`: this browser is Safari and was never told that it clears the page after a week (forgets.mjs). The
@@ -25,6 +27,7 @@
 // shown on its way to the agent, and the engine's answer puts it where it is. A card is never in two hands.
 
 import { createDrafts, isFileCode, removeFile, tryPass } from '../card/card-model.mjs';
+import { FRIEND_FILE_RULES } from '../card/file-rules.mjs';
 import { mountCard } from '../card/card-view.mjs';
 import { createPieceDrafts, openedFile, pendingFiles } from '../card/piece-model.mjs';
 import { mountPiece } from '../card/piece-view.mjs';
@@ -58,6 +61,7 @@ export function mountHands(container, {
   tellForgets = false,
   onForgetsTold,
   matchMedia,
+  fileRules = FRIEND_FILE_RULES,
   // "Start another card" (Dee, 21 Dec): pressed on a card that has ended; the page opens the empty composer. `canStartAnother()`
   // is false only while a card the friend sees waiting (an in-flight task with a "Your cards" row) is there. `composer`: this table is that empty composer
   // (heading "What can it do for you?" until a card is passed from it).
@@ -114,6 +118,8 @@ export function mountHands(container, {
   let drawn = false; // the first draw is read as the page is read, not announced
   let fileAsk = null; // the `seal_file` whose answer the card waits for (C38): {id, name}
   let passFile = null; // the file handle of the pass under way, until the engine answers it
+  let upload = null; // X12b: the pass's upload progress {id, phase, loaded, total, cancelling}
+  let uploadKey = null; // the upload element's last drawn content
   let noAnswer = null; // a pass that got no answer in time (C53): {msg, sent}, the message and its `sent` task
   let noAnswerTimer = null;
   let endedCard = endedBefore === true; // this card had ended when it was passed again: a refused retry keeps its button
@@ -136,6 +142,9 @@ export function mountHands(container, {
   // The card's Pass button, the slide's hint and the terms line, in that order from the top, above the card and
   // outside its face (Dee, 15 Dec): while the line shows, the card starts one line lower (card-view.mjs).
   const passArea = el('div', 'hands-pass');
+  // X12b: the upload's progress and Cancel, outside the inert card while the card is on its way.
+  const uploadEl = el('div', 'hands-upload');
+  uploadEl.hidden = true;
   // The line under the card.
   const line = el('p', 'hands-line');
   const slipEl = el('div', 'hands-slip');
@@ -158,7 +167,7 @@ export function mountHands(container, {
   root.addEventListener('pointerup', () => { byPointer = true; }, true);
   root.addEventListener('click', (e) => { byPointer = (e?.detail ?? 0) > 0; }, true);
   root.addEventListener('keydown', () => { byPointer = false; }, true);
-  root.append(back, wordmark(doc), heading, took, extra, passArea, tableEl, line, slipEl, actions, lastPieceEl, said.element);
+  root.append(back, wordmark(doc), heading, took, extra, passArea, tableEl, uploadEl, line, slipEl, actions, lastPieceEl, said.element);
   container.replaceChildren(root);
 
   let stage = null;
@@ -223,9 +232,11 @@ export function mountHands(container, {
     noAnswer = null;
     watchAnswer(msg);
     passFile = typeof msg.file === 'string' ? msg.file : null;
+    upload = passFile ? { id: msg.id, phase: 'preparing', loaded: 0, total: 0, cancelling: false } : null;
     // A file still being sealed does not go with this pass: its answer, when it comes, lets the core forget it.
     fileAsk = null;
     draw();
+    drawUpload();
     send(msg);
   }
 
@@ -272,6 +283,7 @@ export function mountHands(container, {
       cardView.redraw();
     }
     if (current?.state === SENT) passFile = null;
+    if (current?.state === SENT) { upload = null; uploadKey = null; }
   }
 
   // The card's own Pass button: the same pass as the slide.
@@ -298,6 +310,7 @@ export function mountHands(container, {
         fileAsk = { id: newId(), name: String(file?.name ?? '') };
         send({ type: 'seal_file', id: fileAsk.id, file });
       },
+      fileRules,
       onDropFile: (handle) => send({ type: 'drop_file', file: handle }),
       slideHint: true,
       termsLine: termsKind(),
@@ -530,6 +543,39 @@ export function mountHands(container, {
     if (hadFocus && wayShown) kids[0].focus(); // never onto "Start another card": focus that lost its button goes to the heading
   }
 
+  // X12b: the upload's progress bar, text and Cancel, shown only while the card is on its way with a file.
+  function drawUpload() {
+    const show = current?.state === SENT && upload !== null;
+    const key = show ? JSON.stringify([upload.id, upload.phase, upload.loaded, upload.total, upload.cancelling]) : '';
+    if (key === uploadKey) return;
+    uploadKey = key;
+    if (!show) {
+      uploadEl.replaceChildren();
+      uploadEl.hidden = true;
+      return;
+    }
+    const w = cardWords(name);
+    const total = Number.isFinite(upload.total) && upload.total > 0 ? upload.total : 0;
+    const loaded = Number.isFinite(upload.loaded) && upload.loaded > 0 ? upload.loaded : 0;
+    const percent = total > 0 ? Math.max(0, Math.min(100, Math.floor((loaded * 100) / total))) : 0;
+    const text = upload.phase === 'uploading' ? w.fileUploading(percent) : w.filePreparing(percent);
+    const bar = el('progress', 'hands-upload-bar');
+    bar.setAttribute('max', '100');
+    bar.setAttribute('value', String(percent));
+    bar.setAttribute('aria-label', text);
+    const label = el('p', 'hands-upload-text', text);
+    const cancel = button('hands-cancel-upload', upload.cancelling ? w.fileCancelling : w.fileCancelUpload, () => {
+      if (!upload || upload.cancelling) return;
+      const id = upload.id;
+      upload = { ...upload, cancelling: true };
+      drawUpload();
+      send({ type: 'cancel_upload', id });
+    });
+    cancel.disabled = upload.cancelling;
+    uploadEl.replaceChildren(bar, label, cancel);
+    uploadEl.hidden = false;
+  }
+
   function draw() {
     const focusWasIn = isIn(doc.activeElement, root);
     const wasKey = `${m?.kind}:${current?.id}:${current?.state}`;
@@ -573,6 +619,7 @@ export function mountHands(container, {
     if (line.textContent !== m.line) line.textContent = m.line;
     drawSlip();
     drawActions();
+    drawUpload();
     // What the friend was on went (the Pass button after a pass, a button of the last moment): focus goes to the
     // moment's heading, or to "‹ All cards" when there is none, never to the page's top.
     let headingRead = false;
@@ -652,6 +699,16 @@ export function mountHands(container, {
         current = noAnswer.sent;
         noAnswer = null;
       }
+      if (msg.type === 'file_progress') {
+        // X12b: the core reading the chosen file, or the sealed file going up for a pass.
+        if (fileAsk && msg.replyTo === fileAsk.id) {
+          cardView?.fileProgress({ name: fileAsk.name, phase: msg.phase, loaded: msg.loaded, total: msg.total });
+        } else if (current?.state === SENT && upload && msg.replyTo === upload.id) {
+          upload = { ...upload, phase: msg.phase === 'uploading' ? 'uploading' : 'preparing', loaded: Number(msg.loaded) || 0, total: Number(msg.total) || 0 };
+          drawUpload();
+        }
+        return;
+      }
       if (msg.type === 'task' && msg.task && current && msg.task.id === current.id) {
         passWent(msg.task);
         current = msg.task;
@@ -674,6 +731,8 @@ export function mountHands(container, {
         agreedDate = agreedBefore;
         restoreAgreed(store, agreedBefore);
         passFile = null;
+        upload = null;
+        uploadKey = null;
         refusal = null;
         current = null;
         draw();
@@ -684,6 +743,8 @@ export function mountHands(container, {
         restoreAgreed(store, agreedBefore);
         // The card is back in the friend's hand with the cause on the pale red slip, announced once (C41; Dee).
         refusal = { code: typeof msg.code === 'string' ? msg.code : null };
+        upload = null;
+        uploadKey = null;
         current = null;
         draw();
       } else if (msg.type === 'error' && current && msg.replyTo === current.id) {
@@ -708,6 +769,7 @@ export function mountHands(container, {
     update(t) {
       if (t) noAnswer = null; // the card's task as the owner's computer has it now: the table shows that, not the slip
       if (t && current && t.id === current.id) passWent(t);
+      if (!(current?.state === SENT && t?.id === current.id)) { upload = null; uploadKey = null; }
       current = t ?? null;
       draw();
     },
@@ -729,6 +791,8 @@ export function mountHands(container, {
       // A file chosen and not passed: the core forgets it (the card's draft goes with the table).
       const h = cardView ? removeFile(cardView.draft) : null;
       if (h) send({ type: 'drop_file', file: h });
+      upload = null;
+      uploadKey = null;
       stage?.destroy();
       extraGlove?.destroy();
       root.remove();

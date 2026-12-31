@@ -14,7 +14,7 @@
 /* "Done in …" of the piece: one grey line under the heading, outside the card (#1791, Dee, 16 Dec). */
 .hands .hands-took { font-size: .875rem; line-height: 1.25; color: #595959; text-align: center; margin: -.25rem 0 .5rem; }
 .hands .hands-took[hidden] { display: none; }
-.hands .hands-heading[hidden], .hands .hands-pass[hidden], .hands .hands-slip[hidden], .hands .hands-actions[hidden] { display: none; }
+.hands .hands-heading[hidden], .hands .hands-pass[hidden], .hands .hands-upload[hidden], .hands .hands-slip[hidden], .hands .hands-actions[hidden] { display: none; }
 .hands .hands-extra { display: flex; justify-content: center; }
 .hands .hands-extra:empty { display: none; }
 .hands .hands-card { height: 100%; overflow: auto; padding: .75rem; box-sizing: border-box; }
@@ -31,6 +31,11 @@
 .hands .hands-pass .slide-hint, .hands .hands-pass .terms-line { font-size: .875rem; line-height: 1.25; color: #595959; margin: .125rem 0 0; }
 .hands .hands-pass .terms-line-link { color: inherit; text-decoration: underline; }
 
+/* X12b: a pass with a file uploading: progress bar, text and Cancel, outside the inert card. */
+.hands .hands-upload { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; margin: .5rem 0; text-align: center; }
+.hands .hands-upload-bar { flex: 1 1 10rem; max-width: 16rem; accent-color: var(--gap-purple, #5546e8); }
+.hands .hands-upload-text { flex: 1 1 100%; font-size: .875rem; color: #595959; margin: 0; }
+.hands .hands-cancel-upload { color: #000; background: #fff; border: 1px solid #000; font: inherit; border-radius: 999px; padding: .25rem 1rem; }
 /* The line under the card; empty, it takes no room. */
 .hands .hands-line { text-align: center; margin: .5rem 0; }
 /* What a screen reader says when the moment changes (C41, announce.mjs): the words already on screen, so it is not
@@ -54,4 +59,4 @@
 
 /* Real fingers (C41, #1442; Steerer, 15 Dec): every button of the table takes a finger over at least 44 by 44 CSS
    pixels, on a phone and on a computer. The gaps stand inside the card's sentence and keep the sentence's own height. */
-.hands .hands-back, .hands .hands-take-back, .hands .hands-pass-again, .hands .hands-start-another, .hands .hands-pass-back, .hands .hands-pass .pass { min-height: 2.75rem; min-width: 2.75rem; }
+.hands .hands-back, .hands .hands-take-back, .hands .hands-pass-again, .hands .hands-start-another, .hands .hands-pass-back, .hands .hands-cancel-upload, .hands .hands-pass .pass { min-height: 2.75rem; min-width: 2.75rem; }

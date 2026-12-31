@@ -1,22 +1,41 @@
-//! Slice-local stand-ins for the X0 interfaces.
+//! Slice-local adapter interfaces for the box runners.
 //!
-//! X0 (the shared box interfaces and fakes) is not merged yet. This module
-//! mirrors the five interfaces named in the phase 3 box plan so the Codex
-//! runner can be built and tested now:
+//! The shared box interfaces now live in `batonly_sandbox::boxed`. They do
+//! not yet cover what a command-running runner needs to wrap a child command
+//! and manage one lease across concurrent tasks:
+//!
+//! - `boxed::BoxLauncher::launch(agent, friend_folder, settings_home,
+//!   limits)` returns a `BoxId` and takes no program path, argv, environment,
+//!   sign-in folder or command to wrap.
+//! - `boxed::NetworkGate::open` is async and returns a `GatePort`, but the
+//!   trait has no `close`; this runner needs a synchronous lease whose last
+//!   release closes the loopback gate.
+//! - `boxed::SignIn` has no context paths on `state`/`start`, and
+//!   `boxed::Skills::switched_on_folder` always returns a folder rather than
+//!   an optional one.
+//! - `boxed::TaskRunner` is the high-level task seam; it does not carry the
+//!   per-task friend folder, settings home, sign-in folder or stop control
+//!   that this runner takes.
+//!
+//! This module therefore keeps the runner's narrower command-wrapping
+//! adapter types, matching the five interfaces in the phase 3 box plan:
 //!
 //! - [`BoxLauncher`]: agent, friend folder, settings home, sharing sign-in
 //!   folder and limits in; a command wrapped for the box out.
-//! - [`NetworkGate`]: allowed provider hosts in; the loopback gate port out.
+//! - [`NetworkGate`]: allowed provider hosts in; the loopback gate port out,
+//!   with a clean close when the last task releases the shared lease.
 //! - [`SignIn`]: state and start, against the friend folder, settings home
 //!   and sharing sign-in folder.
 //! - [`Skills`]: list and the switched-on folder (the task-run types are the
 //!   runner's own request/result shapes, matching "text and files in; answer,
 //!   files and record out").
 //!
-//! When X0 lands, swap these names for the shared crate. The runner only uses
-//! the traits below; the fakes in [`crate::fake`] exist in test builds only.
-//! A real build has [`MissingBoxLauncher`], which always refuses to start:
-//! there is no fallback that runs an agent outside a box.
+//! No X0-owned shared file is changed. When the shared launcher/gate/sign-in
+//! interfaces gain command wrapping, context paths and close/lease support,
+//! these names can be replaced by adapters over `batonly_sandbox::boxed`. The
+//! fakes in [`crate::fake`] exist in test builds only. A real build has
+//! [`MissingBoxLauncher`], which always refuses to start: there is no
+//! fallback that runs an agent outside a box.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

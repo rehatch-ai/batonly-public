@@ -7,8 +7,9 @@
 //! sign-in file; the host environment is cleared, output is captured, and a
 //! timeout or a stop ends the whole process group.
 //!
-//! X0 (the shared box interfaces and fakes) is not merged yet. [`x0`] is the
-//! slice-local stand-in for the five interfaces in the phase 3 box plan, and
+//! The shared box interfaces in `batonly_sandbox::boxed` do not yet wrap a
+//! command or close a gate lease, so [`x0`] keeps narrow adapter types for
+//! the five interfaces in the phase 3 box plan (see its module docs), and
 //! [`fake`] exists in test builds only. A normal build with
 //! [`x0::MissingBoxLauncher`] refuses to start any agent.
 
