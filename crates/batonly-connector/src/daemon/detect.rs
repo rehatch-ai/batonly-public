@@ -230,8 +230,8 @@ impl Release {
                 match p {
                     Problem::Anyone => Verdict::NotAllowedAnyone,
                     Problem::OtherAccount | Problem::Group => Verdict::NotAllowedOtherAccount,
-                    Problem::CannotTell => Verdict::NotAllowedCannotTell,
-                    Problem::Unfinished => Verdict::NotAllowedUnfinished,
+                    Problem::CannotTell | Problem::Missing => Verdict::NotAllowedCannotTell,
+                    Problem::Unfinished | Problem::TooLarge => Verdict::NotAllowedUnfinished,
                 }
             }
             Self::NotChecked => Verdict::NotChecked,
@@ -792,8 +792,8 @@ pub fn saved_hermes(
     };
     let allowed = opt_ins(connector_config).hermes;
     let warning_of = |f: &trust::Finding| match f.problem {
-        Problem::CannotTell => "cannot_tell",
-        Problem::Unfinished => "unfinished",
+        Problem::CannotTell | Problem::Missing => "cannot_tell",
+        Problem::Unfinished | Problem::TooLarge => "unfinished",
         Problem::Anyone | Problem::OtherAccount | Problem::Group => "group",
     };
     let same = kept

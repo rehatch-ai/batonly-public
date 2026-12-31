@@ -182,6 +182,7 @@ pub fn openclaw_problem(text: &str) -> Option<&'static str> {
         "program_group_can_change" => "group_can_change",
         "program_cannot_tell" => "cannot_tell",
         "program_check_unfinished" => "check_unfinished",
+        "program_tree_too_large" => "check_unfinished",
         _ => return None,
     })
 }

@@ -15,6 +15,8 @@ struct Fake {
     path: Vec<PathBuf>,
     /// What [`Host::is_admin`] answers.
     admin: bool,
+    /// The owner uid to judge every path as, when set (wrong-owner tests).
+    owner: Option<u32>,
     /// What [`Host::acl_writers`] answers.
     acl: Option<Problem>,
     /// macOS lists as the host would answer them (listed, all listed,
@@ -31,6 +33,7 @@ impl Default for Fake {
             network: Some(false),
             path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
             admin: false,
+            owner: None,
             acl: None,
             acls: None,
         }
@@ -58,6 +61,9 @@ impl Host for Fake {
     }
     fn is_admin(&self, _uid: u32) -> bool {
         self.admin
+    }
+    fn owner_uid(&self, _path: &Path, actual: u32) -> u32 {
+        self.owner.unwrap_or(actual)
     }
     fn acl_writers(&self, _path: &Path, _g: &dyn Fn(u32) -> Option<bool>) -> Option<Problem> {
         self.acl
@@ -3288,5 +3294,420 @@ fn windows_tess_s_saved_files_as_tuser_give_no_finding() {
             Some(refused),
             "{who}"
         );
+    }
+}
+
+/// Claude Code program trust: a native binary or a Node script with Node
+/// resolved and its npm package walked, ownership and permissions checked,
+/// links followed, and a content hash kept for the per-use comparison.
+#[cfg(unix)]
+mod claude_check {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::super::claude::{self, Candidate};
+    use super::super::*;
+    use super::Fake;
+
+    fn tree() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    fn write_file(p: &Path, bytes: &[u8], mode: u32) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    /// The official installer's layout under a fresh home:
+    /// `~/.local/bin/claude` -> `~/.local/share/claude/versions/v/claude`.
+    fn official(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = dir.join("home");
+        let real = home.join(".local/share/claude/versions/2.1.358/claude");
+        write_file(&real, b"\x7fELF\x02\x01\x01\0not signed, just bytes", 0o755);
+        let bin = home.join(".local/bin/claude");
+        link(&real, &bin);
+        (home, real, bin)
+    }
+
+    /// npm's global layout: `bin/claude` -> package `cli.js`
+    /// (`#!/usr/bin/env node`), `bin/node`, package.json and a dependency.
+    fn npm(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let home = dir.join("home");
+        let prefix = home.join(".npm-global");
+        let pkg = prefix.join("lib/node_modules/@anthropic-ai/claude-code");
+        write_file(
+            &pkg.join("package.json"),
+            br#"{"name":"@anthropic-ai/claude-code","version":"2.1.358"}"#,
+            0o644,
+        );
+        let script = pkg.join("cli.js");
+        write_file(&script, b"#!/usr/bin/env node\n// claude code\n", 0o755);
+        write_file(
+            &pkg.join("node_modules/dep/index.js"),
+            b"module.exports=1;",
+            0o644,
+        );
+        let node = prefix.join("bin/node");
+        write_file(&node, b"#!/bin/sh\nexit 0\n", 0o755);
+        let bin = prefix.join("bin/claude");
+        link(
+            Path::new("../lib/node_modules/@anthropic-ai/claude-code/cli.js"),
+            &bin,
+        );
+        (home, pkg, script, node, bin)
+    }
+
+    fn check(bin: &Path, host: &Fake, max_entries: usize) -> ClaudeTrust {
+        check_claude_limited(bin, host, max_entries, MAX_WALK_TIME)
+    }
+
+    #[test]
+    fn official_installer_native_binary_is_trusted_and_hashed() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (_home, real, bin) = official(&root);
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.shape, claude::Shape::NativeBinary);
+        assert_eq!(t.node, None);
+        assert_eq!(t.package, None);
+        // The link was followed to the real file and the link's folder was
+        // checked; the hash is of the real file's bytes.
+        let h = t.hash.as_ref().expect("hash");
+        assert_eq!(h.program, std::fs::canonicalize(&real).unwrap());
+        assert_eq!(h.sha256.len(), 64);
+        assert!(h.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(h.node, None);
+        // Not signed or notarised: this checks who can change it and that
+        // its bytes changed, not that Anthropic made it.
+        write_file(
+            &real,
+            b"\x7fELF\x02\x01\x01\0another unsigned binary",
+            0o755,
+        );
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new());
+        assert_ne!(t.hash.unwrap().sha256, h.sha256);
+    }
+
+    #[test]
+    fn npm_node_script_is_trusted_with_node_resolved_and_package_walked() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (home, pkg, script, node, bin) = npm(&root);
+        let marker = root.join("executed-marker");
+        write_file(
+            &node,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()).as_bytes(),
+            0o755,
+        );
+        write_file(&home.join(".claude/settings.json"), b"{}", 0o600);
+        write_file(&home.join(".claude.json"), b"{}", 0o600);
+        let before = std::fs::read(home.join(".claude/settings.json")).unwrap();
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.shape, claude::Shape::EnvNode);
+        assert_eq!(
+            t.node.as_deref(),
+            Some(node.as_path()),
+            "Node beside the launcher is resolved"
+        );
+        assert_eq!(t.package.as_deref(), Some(pkg.as_path()));
+        assert!(
+            t.report.checked_roots.contains(&pkg),
+            "{:?}",
+            t.report.checked_roots
+        );
+        let h = t.hash.as_ref().expect("hash");
+        assert_eq!(h.program, std::fs::canonicalize(&script).unwrap());
+        assert_eq!(h.node.as_deref(), Some(node.as_path()));
+        assert!(h.node_sha256.as_ref().is_some_and(|s| s.len() == 64));
+        // Nothing ran (not the script, not Node), and the owner's sign-in
+        // and settings were neither needed nor touched.
+        assert!(!marker.exists(), "the trust check ran Node");
+        assert_eq!(
+            std::fs::read(home.join(".claude/settings.json")).unwrap(),
+            before
+        );
+        // A dependency file that anyone can change is found by the walk.
+        write_file(
+            &pkg.join("node_modules/dep/index.js"),
+            b"module.exports=2;",
+            0o666,
+        );
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        assert_eq!(t.report.worst().unwrap().role, Role::InstallFolder);
+    }
+
+    #[test]
+    fn node_can_come_from_the_system_folders_and_must_be_there() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (_home, pkg, script, _node, bin) = npm(&root);
+        // Remove the Node beside the program; put one only in a host folder.
+        std::fs::remove_file(root.join("home/.npm-global/bin/node")).unwrap();
+        let sys = root.join("sys/bin");
+        let node = sys.join("node");
+        write_file(&node, b"#!/bin/sh\nexit 0\n", 0o755);
+        let host = Fake {
+            path: vec![sys],
+            ..Fake::default()
+        };
+        let t = check(&bin, &host, MAX_WALK_ENTRIES);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        assert_eq!(t.node.as_deref(), Some(node.as_path()));
+        // With no Node anywhere the script can't be checked: "can't tell".
+        let host = Fake {
+            path: Vec::new(),
+            ..Fake::default()
+        };
+        let t = check(&bin, &host, MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::CannotTell);
+        assert_eq!(t.report.worst().unwrap().role, Role::Interpreter);
+        let _ = (pkg, script);
+    }
+
+    #[test]
+    fn an_npm_tree_too_large_for_the_walk_limit_is_refused_and_says_so() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (_home, pkg, _script, _node, bin) = npm(&root);
+        for i in 0..40 {
+            write_file(&pkg.join(format!("lib/m{i}.js")), b"x", 0o644);
+        }
+        let t = check(&bin, &Fake::default(), 10);
+        assert!(!t.allows_new());
+        let worst = t.report.worst().unwrap();
+        assert_eq!(worst.problem, Problem::TooLarge);
+        assert_eq!(worst.role, Role::InstallFolder);
+        let line = t.report.refusal_lines().join("\n");
+        assert!(line.contains("program_tree_too_large"), "{line}");
+        assert!(line.contains("too many entries"), "{line}");
+        assert!(t.hash.is_none());
+    }
+
+    #[test]
+    fn modified_program_is_rechecked_before_a_card() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (_home, real, bin) = official(&root);
+        let mut t = check_claude(&bin, &scratch, MAX_WALK_TIME);
+        assert!(t.allows_new(), "{:?}", t.report.findings);
+        let old_hash = t.hash.clone().unwrap();
+        // Same bytes before the card: no re-check needed, still allowed.
+        assert!(t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.hash.as_ref(), Some(&old_hash));
+        // Different bytes: checked again; a safe new build is allowed and
+        // its new hash is kept.
+        write_file(&real, b"\x7fELF\x02\x01\x01\0changed safely", 0o755);
+        assert!(t.before_card(&scratch, MAX_WALK_TIME));
+        let new_hash = t.hash.clone().unwrap();
+        assert_ne!(new_hash.sha256, old_hash.sha256);
+        assert!(t.allows_new());
+        // Changed to bytes anyone can change: refused before it serves.
+        write_file(&real, b"\x7fELF\x02\x01\x01\0changed badly", 0o666);
+        assert!(!t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        assert!(t.hash.is_none());
+        // Removed before the card: refused as missing.
+        std::fs::remove_file(&real).unwrap();
+        assert!(!t.before_card(&scratch, MAX_WALK_TIME));
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Missing);
+    }
+
+    #[test]
+    fn symlink_escape_to_an_untrusted_folder_is_refused() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (_home, real, bin) = official(&root);
+        let outside = root.join("outside");
+        write_file(&outside.join("claude"), b"\x7fELF\x02\x01\x01\0evil", 0o755);
+        std::fs::remove_file(&bin).unwrap();
+        link(&outside.join("claude"), &bin);
+        // The destination folder is open to everyone.
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        // The link's own folder is open to everyone.
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link_dir = bin.parent().unwrap();
+        std::fs::set_permissions(link_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert!(
+            t.report
+                .findings
+                .iter()
+                .any(|f| f.problem == Problem::Anyone && f.role == Role::Link),
+            "{:?}",
+            t.report.findings
+        );
+        let _ = real;
+    }
+
+    #[test]
+    fn wrong_owner_and_untrusted_locations_are_refused() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (_home, _real, bin) = official(&root);
+        let other = Fake {
+            owner: Some(4242),
+            ..Fake::default()
+        };
+        let t = check(&bin, &other, MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::OtherAccount);
+        // Root is trusted.
+        let root_owner = Fake {
+            owner: Some(0),
+            ..Fake::default()
+        };
+        assert!(check(&bin, &root_owner, MAX_WALK_ENTRIES).allows_new());
+        // A program in a world-writable place is refused.
+        let open = root.join("open/bin");
+        let in_open = open.join("claude");
+        write_file(&in_open, b"\x7fELF\x02\x01\x01\0", 0o755);
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let t = check(&in_open, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Anyone);
+        // A group with other members is grey (refused for a new find).
+        let g = tree();
+        let gr = std::fs::canonicalize(g.path()).unwrap();
+        let (_h, r, b) = official(&gr);
+        std::fs::set_permissions(r.parent().unwrap(), std::fs::Permissions::from_mode(0o775))
+            .unwrap();
+        let strict = Fake {
+            group: Some(false),
+            ..Fake::default()
+        };
+        let t = check(&b, &strict, MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::Group);
+    }
+
+    #[test]
+    fn missing_binary_and_hostile_inputs_are_refused_without_running_them() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let missing = root.join("home/.local/bin/claude");
+        let t = check(&missing, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        let worst = t.report.worst().unwrap();
+        assert_eq!(worst.problem, Problem::Missing);
+        assert_eq!(worst.role, Role::Program);
+        assert!(t.report.refusal_lines()[0].starts_with("program_missing:"));
+        assert!(t.hash.is_none());
+
+        // A script that is not `env node` (a shell wrapper) is not followed
+        // or run.
+        let marker = root.join("marker");
+        let shell = root.join("home/shell/bin/claude");
+        write_file(
+            &shell,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()).as_bytes(),
+            0o755,
+        );
+        let t = check(&shell, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::CannotTell);
+        assert_eq!(t.report.worst().unwrap().role, Role::Program);
+        assert!(!marker.exists());
+
+        // Text with no binary magic and no `#!`.
+        let text = root.join("home/text/bin/claude");
+        write_file(&text, b"not an executable\n", 0o755);
+        assert!(!check(&text, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+
+        // A non-executable native file.
+        let noexec = root.join("home/noexec/bin/claude");
+        write_file(&noexec, b"\x7fELF\x02\x01\x01\0", 0o644);
+        assert!(!check(&noexec, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+
+        // A directory instead of a program.
+        let dir = root.join("home/dir/bin/claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!check(&dir, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+
+        // A link loop.
+        let a = root.join("home/loop/bin/claude");
+        let b = root.join("home/loop/bin/claude2");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&a, &b).unwrap();
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        let t = check(&a, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::CannotTell);
+
+        // A Node script whose package.json is not Claude Code's, or is not
+        // JSON: which code it loads can't be told.
+        let (_h, pkg, _s, _n, bin) = npm(&root.join("pkg"));
+        write_file(&pkg.join("package.json"), b"{bad json", 0o644);
+        let t = check(&bin, &Fake::default(), MAX_WALK_ENTRIES);
+        assert!(!t.allows_new());
+        assert_eq!(t.report.worst().unwrap().problem, Problem::CannotTell);
+        assert_eq!(t.report.worst().unwrap().role, Role::InstallFolder);
+
+        // A Node script with no package.json.
+        std::fs::remove_file(pkg.join("package.json")).unwrap();
+        assert!(!check(&bin, &Fake::default(), MAX_WALK_ENTRIES).allows_new());
+    }
+
+    #[test]
+    fn trust_and_the_version_rule_are_checked_in_the_right_order() {
+        let d = tree();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (_home, _real, bin) = official(&root);
+        let ok = claude::Candidate {
+            program: &bin,
+            version_ok: true,
+        };
+        let r = judge_claude_candidate(ok, &scratch, MAX_WALK_TIME);
+        assert_eq!(r.verdict, CandidateVerdict::Allowed);
+        assert!(r.trust.allows_new());
+        // Trusted but below the minimum: the finder's version rule refuses.
+        let old = claude::Candidate {
+            program: &bin,
+            version_ok: false,
+        };
+        let r = judge_claude_candidate(old, &scratch, MAX_WALK_TIME);
+        assert_eq!(r.verdict, CandidateVerdict::VersionNotAccepted);
+        // Trust refused: version is not considered, and nothing is run even
+        // when the finder would have accepted the version.
+        let marker = root.join("version-read-marker");
+        let bad = root.join("bad/bin/claude");
+        write_file(
+            &bad,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()).as_bytes(),
+            0o777,
+        );
+        for version_ok in [true, false] {
+            let r = judge_claude_candidate(
+                Candidate {
+                    program: &bad,
+                    version_ok,
+                },
+                &scratch,
+                MAX_WALK_TIME,
+            );
+            assert_eq!(r.verdict, CandidateVerdict::TrustRefused, "{version_ok}");
+            assert!(!marker.exists());
+        }
     }
 }

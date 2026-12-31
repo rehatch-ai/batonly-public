@@ -20,6 +20,18 @@
 //!   folder; and the install folders the plain-path lines of the
 //!   environment's `.pth` files name (an editable install's source
 //!   folder). `import` lines of a `.pth` file are code and never followed.
+//! - for Claude Code ([`Kind::ClaudeCode`]): a native binary, or a
+//!   `#!/usr/bin/env node` script with Node.js resolved beside it or in
+//!   the system folders, its `@anthropic-ai/claude-code` package folder
+//!   (walked, and refused when too large for the walk limit). A script
+//!   that is neither is "can't tell". Nothing is run: the version read is
+//!   a later step and only after this check allows the program.
+//!
+//! [`ClaudeTrust`] also keeps a SHA-256 hash of the program (and of its
+//! Node.js, for a node script). [`ClaudeTrust::before_card`] compares it
+//! again before each use: different bytes mean the program is checked
+//! again before it serves. This shows who can change the program and that
+//! it changed, not what it is.
 //!
 //! Then it checks, on Unix, every file and folder up each real path
 //! ([`unix`]), and walks every entry under the virtual environment and the
@@ -91,6 +103,9 @@ pub enum Kind {
     /// A Python console script (Hermes): its interpreter, its virtual
     /// environment and the folders its `.pth` files name.
     PythonLauncher,
+    /// Claude Code: a native binary, or a Node script with its Node.js and
+    /// npm package folder.
+    ClaudeCode,
 }
 
 /// Who else can change something the program loads.
@@ -121,6 +136,12 @@ pub enum Problem {
     /// reached; until [`GREY_REFUSED`] that gives a warning, not a refusal.
     /// Tracked in #1359, which ends with the release [`GREY_REFUSED_FROM`].
     Unfinished,
+    /// The program is not there (missing, or a link whose target is gone).
+    Missing,
+    /// An install folder has more entries than the walk limit
+    /// ([`MAX_WALK_ENTRIES`]): what was not checked could hold anything, so
+    /// a new program is refused and says why.
+    TooLarge,
 }
 
 /// How a [`Problem`] is treated for a setup that already runs.
@@ -138,8 +159,8 @@ impl Problem {
     #[must_use]
     pub fn severity(self) -> Severity {
         match self {
-            Self::Anyone | Self::OtherAccount => Severity::Hard,
-            Self::Group | Self::CannotTell | Self::Unfinished => Severity::Grey,
+            Self::Anyone | Self::OtherAccount | Self::Missing => Severity::Hard,
+            Self::Group | Self::CannotTell | Self::Unfinished | Self::TooLarge => Severity::Grey,
         }
     }
 
@@ -152,6 +173,8 @@ impl Problem {
             Self::Group => "program_group_can_change",
             Self::CannotTell => "program_cannot_tell",
             Self::Unfinished => "program_check_unfinished",
+            Self::Missing => "program_missing",
+            Self::TooLarge => "program_tree_too_large",
         }
     }
 
@@ -164,6 +187,8 @@ impl Problem {
             Self::Group => "another account or a group with other members can change it",
             Self::CannotTell => "who else can change it can't be told",
             Self::Unfinished => "it could not be checked to the end in time",
+            Self::Missing => "the program is not there",
+            Self::TooLarge => "its install folder has too many entries to check",
         }
     }
 }
@@ -178,6 +203,8 @@ pub enum Role {
     Link,
     /// The interpreter the program starts.
     Interpreter,
+    /// The Node.js a Node script starts on.
+    Node,
     /// The virtual environment, or an entry inside it.
     Environment,
     /// The base interpreter's folder (`pyvenv.cfg`'s `home`).
@@ -193,6 +220,7 @@ impl Role {
             Self::Program => "the program or a folder above it",
             Self::Link => "a link on the way to it",
             Self::Interpreter => "its interpreter",
+            Self::Node => "its Node.js",
             Self::Environment => "its Python environment",
             Self::BaseInterpreter => "the Python it is built on",
             Self::InstallFolder => "its install folder",
@@ -330,9 +358,19 @@ pub(crate) trait Host {
     fn my_sid(&self) -> Result<String, String>;
     /// The folders a bare `#!/usr/bin/env` name is looked up in.
     fn system_path(&self) -> Vec<PathBuf>;
+    /// The folders a Claude Code `env node` script's Node.js is looked up
+    /// in, after the program's own folder: by default the system folders.
+    fn node_dirs(&self) -> Vec<PathBuf> {
+        self.system_path()
+    }
     /// Unix: whether account `uid` is an administrator (macOS: a member of
     /// `admin`, who can become root); `false` elsewhere or when unknown.
     fn is_admin(&self, uid: u32) -> bool;
+    /// Unix: the owner uid to judge `path` with; the file's own uid unless
+    /// a test stand-in says otherwise.
+    fn owner_uid(&self, _path: &Path, actual: u32) -> u32 {
+        actual
+    }
     /// macOS: which of `paths` (each entry itself, links not followed)
     /// carry an access list: what the runs that worked said, and whether
     /// all of them did (a tool that failed, for example on a list it may
@@ -435,6 +473,20 @@ impl Host for System<'_> {
             .split(':')
             .map(PathBuf::from)
             .collect()
+    }
+
+    fn node_dirs(&self) -> Vec<PathBuf> {
+        [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
     }
 
     fn is_admin(&self, uid: u32) -> bool {
@@ -575,12 +627,18 @@ impl Host for Cached<'_> {
     fn system_path(&self) -> Vec<PathBuf> {
         self.inner.system_path()
     }
+    fn node_dirs(&self) -> Vec<PathBuf> {
+        self.inner.node_dirs()
+    }
     fn is_admin(&self, uid: u32) -> bool {
         *self
             .admins
             .borrow_mut()
             .entry(uid)
             .or_insert_with(|| self.inner.is_admin(uid))
+    }
+    fn owner_uid(&self, path: &Path, actual: u32) -> u32 {
+        self.inner.owner_uid(path, actual)
     }
     fn acl_listed(&self, paths: &[PathBuf], deadline: Instant) -> Partial<PathBuf> {
         self.inner.acl_listed(paths, deadline)
@@ -618,6 +676,9 @@ pub fn check_program(bin: &Path, kind: Kind, scratch: &Path, max_time: Duration)
 /// What an `openclaw` program is, read and not run (#1351).
 #[cfg(unix)]
 pub mod openclaw;
+
+/// What a Claude Code program is, read and not run.
+pub mod claude;
 
 /// Check the `openclaw` program at `bin` (as the connector will start
 /// it, links not yet followed) before it is run (#1351): the file, its
@@ -659,6 +720,146 @@ fn check_found_here(
         return check_found(bin, found, &*h, MAX_WALK_ENTRIES, max_time);
     }
     check_found(bin, found, &System { scratch }, MAX_WALK_ENTRIES, max_time)
+}
+
+/// The trust check of a Claude Code program, with the hash kept for the
+/// per-use comparison ([`Self::before_card`]).
+#[derive(Debug, Clone)]
+pub struct ClaudeTrust {
+    /// The program path as found (a link is kept).
+    pub program: PathBuf,
+    /// Native binary or Node script, from [`claude::shape`].
+    pub shape: claude::Shape,
+    /// The Node.js it runs on (a Node script only).
+    pub node: Option<PathBuf>,
+    /// Its npm package folder (a Node script only).
+    pub package: Option<PathBuf>,
+    /// Everything the trust check found; none allows a new program.
+    pub report: Report,
+    /// The program's content hash, stored when the check allowed it.
+    pub hash: Option<claude::ProgramHash>,
+}
+
+impl ClaudeTrust {
+    /// Whether the program may be run as a newly found or chosen one.
+    #[must_use]
+    pub fn allows_new(&self) -> bool {
+        self.report.allows_new() && self.hash.is_some()
+    }
+
+    /// Whether the program may go on for a setup that already runs
+    /// ([`Report::allows_running`]).
+    #[must_use]
+    pub fn allows_running(&self) -> bool {
+        self.report.allows_running()
+    }
+
+    /// Before each use: compare the program's content hash (and its Node
+    /// script's Node.js) again, by reading only. Same bytes keep the
+    /// earlier result. Different bytes mean the program is checked again
+    /// before it serves; the new result and hash replace the old ones.
+    pub fn before_card(&mut self, scratch: &Path, max_time: Duration) -> bool {
+        if let Some(old) = &self.hash
+            && self.report.allows_new()
+        {
+            let shape = claude::shape(&self.program);
+            let found = claude::discover(&self.program, shape, &System { scratch });
+            if claude::hash_for(&self.program, &found, max_time).is_ok_and(|now| &now == old) {
+                return true;
+            }
+        }
+        let fresh = check_claude(&self.program, scratch, max_time);
+        let allowed = fresh.allows_new();
+        *self = fresh;
+        allowed
+    }
+}
+
+/// How a Claude Code candidate's two checks came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateVerdict {
+    /// Trusted and its version is accepted: it may be offered or run.
+    Allowed,
+    /// Trusted, but its version is below the finder's minimum or unreadable:
+    /// not offered.
+    VersionNotAccepted,
+    /// The trust check refused it; the version is not considered.
+    TrustRefused,
+}
+
+/// A Claude Code candidate after both checks.
+#[derive(Debug, Clone)]
+pub struct CandidateResult {
+    /// The trust check and its hash.
+    pub trust: ClaudeTrust,
+    /// What the caller should do with it.
+    pub verdict: CandidateVerdict,
+}
+
+/// Judge a Claude Code candidate: the trust check first (reading only,
+/// never running it), then the finder's version standing. A trust refusal
+/// takes precedence and the version is never read when trust refuses; a
+/// trusted program below the minimum is not accepted.
+#[must_use]
+pub fn judge_claude_candidate(
+    candidate: claude::Candidate<'_>,
+    scratch: &Path,
+    max_time: Duration,
+) -> CandidateResult {
+    let trust = check_claude(candidate.program, scratch, max_time);
+    let verdict = if !trust.allows_new() {
+        CandidateVerdict::TrustRefused
+    } else if candidate.version_ok {
+        CandidateVerdict::Allowed
+    } else {
+        CandidateVerdict::VersionNotAccepted
+    };
+    CandidateResult { trust, verdict }
+}
+
+/// Check the Claude Code program at `bin` (as the finder found it, links
+/// not yet followed) before it is run: a native binary, or a Node script
+/// with Node.js resolved and its package folder walked. Nothing is run
+/// and no sign-in, settings or upstream endpoint is read. `scratch` is a
+/// folder of the connector's own (Windows: icacls writes there for a
+/// moment); `max_time` bounds the walk and the hash.
+#[must_use]
+pub fn check_claude(bin: &Path, scratch: &Path, max_time: Duration) -> ClaudeTrust {
+    #[cfg(test)]
+    if let Some(h) = stand_in::for_path(bin) {
+        return check_claude_limited(bin, &*h, MAX_WALK_ENTRIES, max_time);
+    }
+    check_claude_limited(bin, &System { scratch }, MAX_WALK_ENTRIES, max_time)
+}
+
+/// [`check_claude`] with the walk's bounds given (tests).
+pub(crate) fn check_claude_limited(
+    bin: &Path,
+    host: &dyn Host,
+    max_entries: usize,
+    max_time: Duration,
+) -> ClaudeTrust {
+    let shape = claude::shape(bin);
+    let found = claude::discover(bin, shape, host);
+    let mut report = check_found(bin, &found, host, max_entries, max_time);
+    let mut hash = None;
+    if report.allows_new() {
+        match claude::hash_for(bin, &found, max_time) {
+            Ok(h) => hash = Some(h),
+            Err(_) => {
+                report.add(Problem::CannotTell, Role::Program, bin);
+                report.sort();
+            }
+        }
+    }
+    ClaudeTrust {
+        program: bin.to_path_buf(),
+        shape,
+        node: found.interpreter.clone(),
+        package: found.install_dirs.first().cloned(),
+        report,
+        hash,
+    }
 }
 
 /// After the program ran: the install folder it named. Inside a checked
@@ -845,6 +1046,7 @@ pub(crate) fn check_program_limited_as(
 ) -> Report {
     let found = match kind {
         Kind::PythonLauncher => python::discover_as(bin, host, windows),
+        Kind::ClaudeCode => claude::discover(bin, claude::shape(bin), host),
     };
     check_found(bin, &found, host, max_entries, max_time)
 }
@@ -862,9 +1064,20 @@ fn check_found(
         let mut c = Checker::new(host, &mut report);
         c.max_entries = max_entries;
         c.max_time = max_time;
+        c.entry_limit_problem = if found.entry_limit_is_too_large {
+            Problem::TooLarge
+        } else {
+            Problem::Unfinished
+        };
         c.path(bin, Role::Program, true);
         if let Some(i) = &found.interpreter {
-            c.path(i, Role::Interpreter, true);
+            // A Node script's interpreter is Node; Python's is Python.
+            let role = if found.entry_limit_is_too_large {
+                Role::Node
+            } else {
+                Role::Interpreter
+            };
+            c.path(i, role, true);
         }
         // A launcher copied out of its environment: the original it is the
         // same file as is checked as the program too (#1342).
@@ -873,6 +1086,12 @@ fn check_found(
         }
         for p in &found.cannot_tell {
             c.report.add(Problem::CannotTell, Role::Interpreter, p);
+        }
+        for p in &found.cannot_tell_program {
+            c.report.add(Problem::CannotTell, Role::Program, p);
+        }
+        for p in &found.cannot_tell_installs {
+            c.report.add(Problem::CannotTell, Role::InstallFolder, p);
         }
         for v in &found.venvs {
             c.path(v, Role::Environment, true);
@@ -1074,6 +1293,9 @@ struct Checker<'h, 'r> {
     stopped: bool,
     max_entries: usize,
     max_time: Duration,
+    /// What passing `max_entries` means: `Unfinished` generally, or
+    /// `TooLarge` for an npm package tree.
+    entry_limit_problem: Problem,
     #[cfg(windows)]
     me: Option<String>,
 }
@@ -1092,6 +1314,7 @@ impl<'h, 'r> Checker<'h, 'r> {
             stopped: false,
             max_entries: MAX_WALK_ENTRIES,
             max_time: MAX_WALK_TIME,
+            entry_limit_problem: Problem::Unfinished,
             #[cfg(windows)]
             me: host.my_sid().ok(),
         }
@@ -1101,9 +1324,16 @@ impl<'h, 'r> Checker<'h, 'r> {
     /// real entry, and every folder above it. `leaf` is the full rule for
     /// the entry itself on Windows (the folders above get the narrow one).
     fn path(&mut self, p: &Path, role: Role, leaf: bool) {
-        let Ok(traced) = resolve_traced(p) else {
-            self.report.add(Problem::CannotTell, role, p);
-            return;
+        let traced = match resolve_traced(p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.report.add(Problem::Missing, role, p);
+                return;
+            }
+            Err(_) => {
+                self.report.add(Problem::CannotTell, role, p);
+                return;
+            }
         };
         for d in &traced.link_dirs {
             self.chain(d, Role::Link, true);
@@ -1311,13 +1541,20 @@ impl<'h, 'r> Checker<'h, 'r> {
     }
 
     /// One more entry read: `false` once a bound is passed (then
-    /// [`Problem::Unfinished`], once).
+    /// [`Problem::Unfinished`] or [`Problem::TooLarge`], once).
     #[cfg_attr(not(unix), allow(dead_code))]
     fn tick(&mut self, role: Role, at: &Path) -> bool {
         self.entries += 1;
-        if self.entries > self.max_entries || self.started.elapsed() > self.max_time {
+        let problem = if self.entries > self.max_entries {
+            Some(self.entry_limit_problem)
+        } else if self.started.elapsed() > self.max_time {
+            Some(Problem::Unfinished)
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
             if !self.stopped {
-                self.report.add(Problem::Unfinished, role, at);
+                self.report.add(problem, role, at);
                 self.stopped = true;
             }
             return false;
@@ -1819,7 +2056,7 @@ pub(crate) mod unix {
         host: &dyn Host,
     ) -> Option<Problem> {
         let mode = judge_as(
-            m.uid(),
+            host.owner_uid(path, m.uid()),
             m.gid(),
             m.mode(),
             m.is_dir() && above,
@@ -2485,6 +2722,14 @@ mod python {
         pub missing: Vec<PathBuf>,
         /// What can't be followed by reading.
         pub cannot_tell: Vec<PathBuf>,
+        /// A program that is not a regular executable file, or is a kind
+        /// whose loaded code can't be told by reading.
+        pub cannot_tell_program: Vec<PathBuf>,
+        /// Install folders or files whose contents can't be told by reading.
+        pub cannot_tell_installs: Vec<PathBuf>,
+        /// When the entry walk passes [`MAX_WALK_ENTRIES`], report
+        /// [`Problem::TooLarge`] (an npm tree) rather than `Unfinished`.
+        pub entry_limit_is_too_large: bool,
         /// Windows: the launcher in its environment (`venv\Scripts\<name>`)
         /// that the launcher given is a byte-for-byte copy of
         /// ([`copied_launcher`]).
