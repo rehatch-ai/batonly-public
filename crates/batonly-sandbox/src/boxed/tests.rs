@@ -46,7 +46,7 @@ async fn fake_launcher_records_agent_folder_home_and_limits() {
 
 #[tokio::test]
 async fn release_build_without_a_real_box_refuses_to_run() {
-    assert!(!HAS_REAL_BOX);
+    const { assert!(!HAS_REAL_BOX) };
     assert!(matches!(require_real_box(), Err(BoxError::NoRealBox)));
     let err = NoRealBoxLauncher
         .launch(

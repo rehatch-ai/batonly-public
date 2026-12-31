@@ -83,6 +83,9 @@ pub struct BoxLimits {
 
 impl BoxLimits {
     /// A reasonable default for an ordinary task.
+    pub const DEFAULT: Self = DEFAULT_LIMITS;
+
+    /// A reasonable default for an ordinary task.
     #[must_use]
     pub const fn default_limits() -> Self {
         DEFAULT_LIMITS
@@ -231,9 +234,10 @@ pub trait NetworkGate: Send + Sync {
 }
 
 /// What a sign-in is doing now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SignInState {
     /// Nobody is signed in.
+    #[default]
     SignedOut,
     /// A sign-in is in progress.
     SigningIn,

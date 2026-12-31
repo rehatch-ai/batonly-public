@@ -135,12 +135,6 @@ pub struct FakeSignIn {
     inner: Mutex<FakeSignInInner>,
 }
 
-impl Default for SignInState {
-    fn default() -> Self {
-        Self::SignedOut
-    }
-}
-
 impl FakeSignIn {
     /// A fake starting in `state`.
     #[must_use]
@@ -285,10 +279,12 @@ impl Skills for FakeSkills {
     }
 
     async fn set_switched_on_folder(&self, folder: &Path) -> Result<(), BoxError> {
-        *self
-            .switched_on_folder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = folder.to_owned();
+        folder.clone_into(
+            &mut *self
+                .switched_on_folder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         Ok(())
     }
 }
