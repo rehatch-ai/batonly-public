@@ -43,8 +43,9 @@ use super::{
     ProfileAgent, ProfileRequest, reject_inside_sensitive, render_profile, validate_box_path,
 };
 use crate::boxed::{
-    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PreparedBox,
-    SignInBoxRequest, SignInBoxResult, require_real_box, resolve_box_path,
+    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec,
+    PROBE_SHELL_PROGRAM, PreparedBox, SignInBoxRequest, SignInBoxResult, require_real_box,
+    resolve_box_path,
 };
 
 /// The system Seatbelt launcher used by the real backend.
@@ -645,6 +646,26 @@ impl BoxLauncher for MacBoxLauncher {
     }
 
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        self.prepare_for_run(request, command, false)
+    }
+
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        self.prepare_for_run(request, command, true)
+    }
+}
+
+impl MacBoxLauncher {
+    #[allow(clippy::too_many_lines)]
+    fn prepare_for_run(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+        probe_shell: bool,
+    ) -> Result<PreparedBox, BoxError> {
         let profile_agent = ProfileAgent::from_launch_name(&request.agent.name)?;
         if profile_agent != self.template.agent {
             return Err(BoxError::Invalid(format!(
@@ -655,7 +676,9 @@ impl BoxLauncher for MacBoxLauncher {
         }
         request.limits.check()?;
         self.check_backend()?;
-        if command.program != request.agent.program {
+        if probe_shell {
+            validate_probe_shell_command(&command)?;
+        } else if command.program != request.agent.program {
             return Err(BoxError::Invalid(
                 "command program must be the boxed agent program".into(),
             ));
@@ -691,14 +714,41 @@ impl BoxLauncher for MacBoxLauncher {
             }
         }
         let (prepared, resolved) = self.prepare_request(&profile)?;
+        // Ordinary tasks run the boxed agent program. The probe-only path
+        // runs the exact probe shell, under the same rendered agent profile;
+        // it can never be reached with another program or through `prepare`.
+        let run_program = if probe_shell {
+            Path::new(PROBE_SHELL_PROGRAM)
+        } else {
+            resolved.agent_program.as_path()
+        };
         let wrapped = CommandSpec {
             program: prepared.sandbox_exec.clone(),
-            args: prepared.command_args(&resolved.agent_program, &command.args),
+            args: prepared.command_args(run_program, &command.args),
             env: command.env,
             cwd: command.cwd,
         };
         Ok(PreparedBox { command: wrapped })
     }
+}
+
+fn validate_probe_shell_command(command: &CommandSpec) -> Result<(), BoxError> {
+    if command.program != Path::new(PROBE_SHELL_PROGRAM) {
+        return Err(BoxError::Invalid(format!(
+            "probe command program must be the probe shell {PROBE_SHELL_PROGRAM}"
+        )));
+    }
+    let mut args = command.args.iter();
+    let first_command_arg = args
+        .next()
+        .is_some_and(|arg| arg.as_os_str() == OsStr::new("-c"))
+        && args.next().is_some();
+    if !first_command_arg || args.next().is_some() {
+        return Err(BoxError::Invalid(format!(
+            "probe shell command must be exactly {PROBE_SHELL_PROGRAM} -c <command>"
+        )));
+    }
+    Ok(())
 }
 
 struct SessionCleanup(PathBuf);
@@ -2364,6 +2414,115 @@ env | sort > '{}'\n\
         }
         assert_eq!(fs::read_to_string(&status).unwrap().trim(), "0");
         assert!(marker.is_file());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn probe_shell_prepare_runs_exact_bin_sh_for_both_agents_and_task_prepare_refuses_it() {
+        for agent in [ProfileAgent::ClaudeCode, ProfileAgent::Codex] {
+            let fixture = make_fixture(agent);
+            let sandbox = fixture.root.join("fake-sandbox-exec");
+            let log = fixture.root.join("probe-shell.log");
+            let body = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nif [ \"$3\" = \"/usr/bin/true\" ]; then exit 0; fi\nshift 2\nexec \"$@\"\n",
+                log.display()
+            );
+            write_executable(&sandbox, &body);
+            let launcher = MacBoxLauncher::for_test(template(&fixture, agent), &sandbox)
+                .with_session_root(&fixture.session_root)
+                .with_preflight_timeout(Duration::from_secs(2));
+            let request = BoxRequest {
+                agent: match agent {
+                    ProfileAgent::ClaudeCode => AgentSpec::claude(fixture.program.clone()),
+                    ProfileAgent::Codex => AgentSpec::codex(fixture.program.clone()),
+                },
+                friend_folder: fixture.friend.clone(),
+                settings_home: fixture.settings.clone(),
+                sign_in_folder: fixture.signin.clone(),
+                gate_port: GatePort::new(19_090).unwrap(),
+                limits: BoxLimits::default(),
+                skills_folder: Some(fixture.skills.clone()),
+            };
+            let probe_command = CommandSpec {
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
+                args: vec![
+                    OsString::from("-c"),
+                    OsString::from("printf probe-shell-ok"),
+                ],
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            let prepared =
+                BoxLauncher::prepare_probe(&launcher, request.clone(), probe_command).unwrap();
+            assert_eq!(prepared.command.program, sandbox);
+            assert_eq!(prepared.command.args[0], OsString::from("-f"));
+            assert_eq!(
+                prepared.command.args[2],
+                OsString::from(PROBE_SHELL_PROGRAM)
+            );
+            assert_eq!(prepared.command.args[3], OsString::from("-c"));
+            let output = Command::new(&prepared.command.program)
+                .args(&prepared.command.args)
+                .env_clear()
+                .envs(&prepared.command.env)
+                .current_dir(&prepared.command.cwd)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "probe shell command failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "probe-shell-ok");
+            let logged = fs::read_to_string(&log).unwrap();
+            assert!(
+                logged.lines().any(|line| line == PROBE_SHELL_PROGRAM),
+                "probe shell was not the program handed to sandbox-exec: {logged}"
+            );
+            let profile = fs::read_to_string(PathBuf::from(&prepared.command.args[1])).unwrap();
+            assert!(profile.contains(&format!("production {} profile", agent.as_str())));
+
+            // The ordinary task path keeps the agent-program restriction.
+            for program in [
+                PathBuf::from(PROBE_SHELL_PROGRAM),
+                fixture.root.join("other"),
+            ] {
+                let wrong = CommandSpec {
+                    program,
+                    args: vec![OsString::from("-c"), OsString::from("printf nope")],
+                    env: BTreeMap::new(),
+                    cwd: fixture.friend.clone(),
+                };
+                let err = BoxLauncher::prepare(&launcher, request.clone(), wrong).unwrap_err();
+                assert!(
+                    matches!(err, BoxError::Invalid(ref message) if message.contains("command program must be the boxed agent program")),
+                    "unexpected error: {err}"
+                );
+            }
+            // The probe-only path refuses any program other than /bin/sh and
+            // any argument shape other than `-c <command>`.
+            let wrong_probe_program = CommandSpec {
+                program: fixture.program.clone(),
+                args: vec![OsString::from("-c"), OsString::from("printf nope")],
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            assert!(matches!(
+                BoxLauncher::prepare_probe(&launcher, request.clone(), wrong_probe_program)
+                    .unwrap_err(),
+                BoxError::Invalid(_)
+            ));
+            let wrong_probe_args = CommandSpec {
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
+                args: vec![OsString::from("script.sh")],
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            assert!(matches!(
+                BoxLauncher::prepare_probe(&launcher, request, wrong_probe_args).unwrap_err(),
+                BoxError::Invalid(_)
+            ));
+        }
     }
 
     #[test]

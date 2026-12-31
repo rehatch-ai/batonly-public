@@ -1177,6 +1177,72 @@ async fn refreshed_credential_is_written_back_and_relinked() {
 }
 
 #[tokio::test]
+async fn forced_expiry_refresh_writes_back_and_second_friend_reads_it() {
+    let fixture = Fixture::new();
+    fixture.write_cli(
+        "N=0\n\
+         if [ -f \"$LOG/count\" ]; then N=$(cat \"$LOG/count\"); fi\n\
+         N=$((N+1))\n\
+         printf '%s' \"$N\" > \"$LOG/count\"\n\
+         cp \"$CODEX_HOME/auth.json\" \"$LOG/seen-$N.json\"\n\
+         printf '{\"last_refresh\":\"2030-01-01T00:00:00Z\",\"tokens\":{\"access_token\":\"new-access-%s\",\"refresh_token\":\"new-refresh-%s\"}}' \"$N\" \"$N\" > \"$CODEX_HOME/auth.json.tmp\"\n\
+         mv \"$CODEX_HOME/auth.json.tmp\" \"$CODEX_HOME/auth.json\"\n\
+         printf 'refreshed answer\n' > \"$OUT\"\n",
+    );
+    let (runner, _launcher, gate, _sign_in, _skills) = default_runner(&fixture);
+    expire_codex_token_at(&fixture.signin, 1_800_000_000, ExpiryStrategy::Auto)
+        .expect("force expiry");
+    let result_a = run(&runner, fixture.task("task a", Vec::new()))
+        .await
+        .expect("friend a task after forced expiry");
+    assert_eq!(result_a.answer, "refreshed answer");
+    let shared: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&fixture.auth).expect("shared auth"))
+            .expect("json");
+    assert_eq!(shared["tokens"]["refresh_token"], "new-refresh-1");
+    assert_eq!(shared["last_refresh"], "2030-01-01T00:00:00Z");
+    assert!(fixture.auth_file_is_linked());
+
+    let friend_b = fixture.root.join("friend-b");
+    let settings_b = fixture.root.join("settings-b");
+    let result_b = run(
+        &runner,
+        FriendTask {
+            task_id: "task-b".to_owned(),
+            friend_id: "friend-b".to_owned(),
+            friend_folder: friend_b,
+            settings_home: settings_b.clone(),
+            sign_in_folder: fixture.signin.clone(),
+            text: "task b".to_owned(),
+            files: Vec::new(),
+        },
+    )
+    .await
+    .expect("friend b task after refresh");
+    assert_eq!(result_b.answer, "refreshed answer");
+    let seen_b: serde_json::Value =
+        serde_json::from_str(&fixture.log_text("seen-2.json")).expect("seen b json");
+    assert_eq!(seen_b["tokens"]["refresh_token"], "new-refresh-1");
+    let shared_b: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&fixture.auth).expect("shared auth"))
+            .expect("json");
+    assert_eq!(shared_b["tokens"]["refresh_token"], "new-refresh-2");
+    let link_b = settings_b.join("codex").join("auth.json");
+    assert!(
+        fs::symlink_metadata(&link_b)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::canonicalize(&link_b).unwrap(),
+        fs::canonicalize(&fixture.auth).unwrap()
+    );
+    assert_eq!(gate.opens(), 2);
+    assert_eq!(gate.closes(), 2);
+}
+
+#[tokio::test]
 async fn concurrent_tasks_share_one_gate_lease_and_close_after_the_last() {
     let fixture = Fixture::new();
     let log = sh_quote(fixture.log.to_str().expect("log"));
