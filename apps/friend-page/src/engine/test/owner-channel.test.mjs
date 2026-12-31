@@ -27,7 +27,7 @@ function memStore() {
   };
 }
 
-function world(store = memStore(), { card = agentCard } = {}) {
+function world(store = memStore(), { card = agentCard, xhr } = {}) {
   let n = 0;
   const calls = [];
   const core = {
@@ -92,7 +92,7 @@ function world(store = memStore(), { card = agentCard } = {}) {
     async fetch(url, init) { fetched.push({ url, method: init.method, body: init.body, redirect: init.redirect }); return net.answer(url, init); },
   };
   const open = (l = link) => {
-    const ch = openOwnerChannel({ link: l, relayUrl: 'wss://relay.test/v1/ws', pageRelay: 'wss://relay.test', core, store, friendKey, deviceKey: {}, kind: 'iphone', connect: (o) => { opts = o; return conn; }, now: () => Date.UTC(2026, 11, 15, 10), fileStore: 'https://files.test', fetch: (u, i) => net.fetch(u, i) });
+    const ch = openOwnerChannel({ link: l, relayUrl: 'wss://relay.test/v1/ws', pageRelay: 'wss://relay.test', core, store, friendKey, deviceKey: {}, kind: 'iphone', connect: (o) => { opts = o; return conn; }, now: () => Date.UTC(2026, 11, 15, 10), fileStore: 'https://files.test', fetch: (u, i) => net.fetch(u, i), xhr });
     ch.subscribe((m) => msgs.push(m));
     return ch;
   };
@@ -232,8 +232,8 @@ test('lent to someone else (agent_busy): the next hello asks again with a fresh 
   again.stop();
 });
 
-async function joined(card = agentCard) {
-  const w = world(undefined, { card });
+async function joined(card = agentCard, opts = {}) {
+  const w = world(opts.store, { card, xhr: opts.xhr });
   const ch = w.open();
   await ch.send({ type: 'hello' });
   await w.deliver(ch, { type: 'invite.accept', body: { token: 'T' } });
@@ -909,4 +909,114 @@ test('a card back for more than 30 days is dropped at the next start; one back f
   assert.deepEqual(own.tasks.map((x) => x.id).sort(), ['out', 'recent'], 'a card still waiting is never dropped');
   assert.equal(Object.hasOwn(w.store.m.get(ENGINE_RECORD).cards, 'old'), false);
   again.stop();
+});
+
+
+// ------------------------------------------------------------ X12b: progress, cancel and retry (friend's file)
+
+function fakeXhr() {
+  const instances = [];
+  class FakeXhr {
+    constructor() {
+      this.upload = {};
+      this.status = 0;
+      this.headers = {};
+      this.aborted = false;
+      instances.push(this);
+    }
+    open(method, url) { this.method = method; this.url = url; this.responseURL = url; }
+    setRequestHeader(k, v) { this.headers[k] = v; }
+    send(body) { this.body = body; }
+    abort() { if (this.aborted) return; this.aborted = true; this.onabort?.(); }
+    progress(loaded, total) { this.upload.onprogress?.({ lengthComputable: true, loaded, total }); }
+    respond(status = 200) { this.status = status; this.onload?.(); }
+    fail() { this.onerror?.(); }
+  }
+  return { XHR: FakeXhr, instances };
+}
+
+test('X12b: sealing progress is reported in chunks (never content) and the core answer comes last', async () => {
+  const { w, ch } = await joined(fileCard);
+  const size = 600 * 1024;
+  const data = new Uint8Array(size).fill(7);
+  const file = {
+    name: 'big.bin',
+    size,
+    async arrayBuffer() { return data.buffer; },
+    slice(a, b) { const part = data.slice(a, b); return { async arrayBuffer() { return part.buffer; } }; },
+  };
+  w.core.sealFile = async (f) => {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    assert.equal(f.name, 'big.bin');
+    assert.equal(buf.byteLength, size);
+    return { handle: 'h-big', ciphertext: new Uint8Array(56), size, media_type: 'application/octet-stream' };
+  };
+  w.msgs.length = 0;
+  await ch.send({ type: 'seal_file', id: 'fs', file });
+  const progress = w.msgs.filter((m) => m.type === 'file_progress' && m.replyTo === 'fs');
+  assert.ok(progress.length >= 4, JSON.stringify(progress));
+  assert.ok(progress.every((m) => m.phase === 'sealing' && m.total === size));
+  assert.deepEqual(progress.map((m) => m.loaded), [...progress.map((m) => m.loaded)].sort((a, b) => a - b));
+  assert.equal(progress[0].loaded, 0);
+  assert.equal(progress.at(-1).loaded, size);
+  assert.deepEqual(w.msgs.at(-1), { type: 'file_sealed', replyTo: 'fs', file: 'h-big' });
+  assert.equal(JSON.stringify(progress).includes('big.bin'), false, 'progress names no file and carries no bytes');
+  ch.stop();
+});
+
+test('X12b: upload progress, cancel stops the PUT and deletes the blob, and passing again retries the same sealed file', async () => {
+  const xhr = fakeXhr();
+  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR });
+  await ch.send({ type: 'seal_file', id: 'f1', file: { name: 'video.mp4', bytes: new Uint8Array(16) } });
+  const before = w.pushes.length;
+  await ch.send({ type: 'pass_card', id: 'p1', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
+  await until(() => xhr.instances.length === 1);
+  const first = xhr.instances[0];
+  assert.deepEqual([first.method, first.url, first.headers['Content-Type']], ['PUT', 'https://files.test/v1/blobs/b-1?sig=x', 'application/octet-stream']);
+  first.progress(28, 56);
+  await settle();
+  assert.ok(w.msgs.some((m) => m.type === 'file_progress' && m.replyTo === 'p1' && m.phase === 'uploading' && m.loaded === 28 && m.total === 56), JSON.stringify(w.msgs.slice(-4)));
+  await ch.send({ type: 'cancel_upload', id: 'p1' });
+  await until(() => w.msgs.some((m) => m.type === 'error' && m.replyTo === 'p1'));
+  assert.equal(first.aborted, true);
+  assert.deepEqual(w.msgs.find((m) => m.type === 'error' && m.replyTo === 'p1'), { type: 'error', replyTo: 'p1', code: 'file.cancelled' });
+  await until(() => w.conn.deletes.length === 1);
+  assert.deepEqual(w.conn.deletes, ['b-1']);
+  assert.equal(w.pushes.length, before, 'nothing of the pass went out');
+  assert.equal(w.store.m.get(ENGINE_RECORD).cards.p1, undefined);
+  // Retry: the same handle uploads again, without sealing the file a second time.
+  w.conn.putAnswer = (a) => Promise.resolve({ op: 'ok', blob_id: 'b-2', url: 'https://files.test/v1/blobs/b-2?sig=y', method: 'PUT', expires_at: a.expiresAt });
+  await ch.send({ type: 'pass_card', id: 'p2', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
+  await until(() => xhr.instances.length === 2);
+  const second = xhr.instances[1];
+  second.progress(56, 56);
+  second.respond(200);
+  await until(() => w.msgs.some((m) => m.type === 'task' && m.task.id === 'p2'));
+  assert.equal(w.calls.filter(([op]) => op === 'sealFile').length, 1);
+  const parts = w.pushes.at(-1).env.sealed.body.rpc.params.message.parts;
+  assert.deepEqual(parts, [{ batonly_file: 'h-out', blob_id: 'b-2', expires_at: Date.UTC(2026, 11, 15, 10) + 7 * DAY_MS }]);
+  // A cancel for an unknown pass changes nothing.
+  await ch.send({ type: 'cancel_upload', id: 'nope' });
+  ch.stop();
+});
+
+test('X12b: a network failure keeps the sealed file for the next pass and names no address', async () => {
+  const xhr = fakeXhr();
+  const { w, ch } = await joined(fileCard, { xhr: xhr.XHR });
+  await ch.send({ type: 'seal_file', id: 'f1', file: { name: 'a.bin', bytes: new Uint8Array(16) } });
+  await ch.send({ type: 'pass_card', id: 'p1', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
+  await until(() => xhr.instances.length === 1);
+  xhr.instances[0].fail();
+  await until(() => w.msgs.some((m) => m.type === 'error' && m.replyTo === 'p1'));
+  const err = w.msgs.find((m) => m.type === 'error' && m.replyTo === 'p1');
+  assert.equal(err.code, 'relay.transfer');
+  assert.ok(!JSON.stringify(err).includes('files.test'));
+  await until(() => w.conn.deletes.length === 1);
+  // Still chosen: the next pass uses the same sealed handle.
+  await ch.send({ type: 'pass_card', id: 'p2', cardId: 'trip', gaps: { g0: 'x' }, notes: [], file: 'h-out' });
+  await until(() => xhr.instances.length === 2);
+  xhr.instances[1].respond(200);
+  await until(() => w.msgs.some((m) => m.type === 'task' && m.task.id === 'p2'));
+  assert.equal(w.calls.filter(([op]) => op === 'sealFile').length, 1);
+  ch.stop();
 });

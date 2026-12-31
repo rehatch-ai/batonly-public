@@ -27,6 +27,7 @@
 //!   [`RuntimeAdapter::follow_task`]); `/health` is green ~10 s before
 //!   turns work and tasks sent then complete empty ([`Readiness`]).
 
+pub mod acp;
 // Only in debug builds, tests and the `test-util` feature: a release binary
 // has no stand-in runtime to ask for (#359).
 #[cfg(any(test, debug_assertions, feature = "test-util"))]

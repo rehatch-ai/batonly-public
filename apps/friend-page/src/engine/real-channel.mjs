@@ -9,6 +9,7 @@
 import { FriendKey } from '../key/friend-key.mjs';
 import { RECORD } from '../key/settings.mjs';
 import { openOwnerChannel } from './owner-channel.mjs';
+import { FRIEND_FILE_RULES, fileRulesFromCore } from '../card/file-rules.mjs';
 
 /**
  * @param {object} o
@@ -31,11 +32,14 @@ export function realChannels(o) {
     const waiting = [];
     let channel = null;
     let stopped = false;
+    let rules = FRIEND_FILE_RULES;
 
     const ready = (async () => {
       // Stopped meanwhile (the list went to another screen): no store opened, no keys made, nothing started.
       const core = await o.loadCore();
       if (stopped) return false;
+      // What the loaded core actually accepts: the page shows no larger cap or type promise than this.
+      rules = fileRulesFromCore(core);
       const store = await o.openStore({ create: true });
       if (stopped) return false;
       let friendKey = await FriendKey.load({ core, store, locks: o.locks });
@@ -58,6 +62,8 @@ export function realChannels(o) {
 
     return {
       ready,
+      /** The page's file rules from the loaded core (the supported limits before it loads). */
+      get fileRules() { return rules; },
       send(msg) {
         if (stopped) return;
         if (channel && waiting.length === 0) channel.send(msg);

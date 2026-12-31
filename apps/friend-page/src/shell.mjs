@@ -11,6 +11,7 @@ import { realChannels } from './engine/real-channel.mjs';
 import { createDrafts } from './card/card-model.mjs';
 import { createPieceDrafts } from './card/piece-model.mjs';
 import { mountHands } from './hands/hands-view.mjs';
+import { FRIEND_FILE_RULES } from './card/file-rules.mjs';
 import { isSafari, readForgetsTold, recordForgetsTold } from './hands/forgets.mjs';
 import { readAgreed } from './hands/terms-agree.mjs';
 import { forgetBrowser } from './key/forget.mjs';
@@ -161,6 +162,7 @@ export async function startPage(o) {
     const view = (o.table ?? mountHands)(tableRoot, {
       card, task: fresh ? null : (taskId ? book.task(taskId) : book.latestOf(card.id)) ?? null, ownerName, paused, agreed, store,
       send: (m) => channel?.send(m), newId, now: o.now ?? Date.now, onBack: close, drafts, pieceDrafts,
+      fileRules: channel?.fileRules ?? o.fileRules ?? FRIEND_FILE_RULES,
       onStartAnother: startAnother, canStartAnother, composer: fresh,
       tellForgets: tellForgets && !forgetsTold,
       onForgetsTold: () => {

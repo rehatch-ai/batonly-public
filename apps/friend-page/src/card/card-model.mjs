@@ -6,6 +6,7 @@
 // "Something else" is the card with id SOMETHING_ELSE_ID: no sentence, one box for the friend's own words.
 
 import { words } from './strings.mjs';
+import { FRIEND_FILE_RULES } from './file-rules.mjs';
 
 export const SOMETHING_ELSE_ID = 'something-else';
 
@@ -31,18 +32,18 @@ export function createDrafts() {
 function newDraft(card) {
   const gaps = {};
   for (const p of card.sentence ?? []) if (p.gap) gaps[p.gap] = p.value ?? '';
-  return { cardId: card.id, gaps, notes: [], text: '', shownEmpty: new Set(), shownEmptyBox: false, openGap: null, file: null, fileSaid: null };
+  return { cardId: card.id, gaps, notes: [], text: '', shownEmpty: new Set(), shownEmptyBox: false, openGap: null, file: null, fileSaid: null, fileProgress: null };
 }
 
 // ---------------------------------------------------------------- the friend's file (C38)
 // `draft.file`: the chosen file, checked and sealed by the page's core ({handle, name}); `draft.fileSaid`: why a file
 // is not on the card, or did not go (a code below), shown under "+ Add a file" until the friend chooses again.
 
+// With text-only rules (the shipped core's current 16 KiB documents), the page tells a photo, PDF or Word file by
+// its ending (a photo also by its type) before sending it to the core. When the rules advertise any type, nothing is
+// refused by ending or MIME here. `draft.fileProgress` holds preparing progress until the core answers.
 const PHOTO = new Set(['jpg', 'jpeg', 'png', 'gif', 'heic', 'heif', 'webp', 'bmp', 'tif', 'tiff', 'avif']);
 const WORD = new Set(['doc', 'docx', 'odt', 'rtf', 'pages']);
-
-/** What the page can tell of a file by its ending (and a photo by its type) before reading it: 'photo', 'pdf',
- *  'word', or null for the core to check (size, name, kind, text). */
 export function fileKindOf(name, type = '') {
   const s = String(name ?? '');
   const dot = s.lastIndexOf('.');
@@ -52,15 +53,17 @@ export function fileKindOf(name, type = '') {
   if (WORD.has(ext)) return 'word';
   return null;
 }
-export function chooseFile(draft, file) { draft.file = { handle: file.handle, name: String(file.name ?? '') }; draft.fileSaid = null; }
-export function refuseFile(draft, code) { draft.file = null; draft.fileSaid = code; }
+export function chooseFile(draft, file) { draft.file = { handle: file.handle, name: String(file.name ?? '') }; draft.fileSaid = null; draft.fileProgress = null; }
+export function refuseFile(draft, code) { draft.file = null; draft.fileSaid = code; draft.fileProgress = null; }
+export function setFileProgress(draft, progress) { draft.fileProgress = progress; }
+export function clearFileProgress(draft) { draft.fileProgress = null; }
 // The pass did not go because its file did not: the file stays, unless the page's core no longer holds it.
 export function fileNotSent(draft, code) {
   if (code === 'file.unknown' || code === 'file.failed') draft.file = null;
   draft.fileSaid = code;
 }
 /** The chosen file goes: its handle, for the core to let go, or null. */
-export function removeFile(draft) { const h = draft.file?.handle ?? null; draft.file = null; draft.fileSaid = null; return h; }
+export function removeFile(draft) { const h = draft.file?.handle ?? null; draft.file = null; draft.fileSaid = null; draft.fileProgress = null; return h; }
 
 /** The codes a pass with a file is refused with because of its file (owner-channel.mjs): said under the button. */
 export const isFileCode = (code) => typeof code === 'string' && (code.startsWith('relay.') || code.startsWith('file.'));
@@ -75,6 +78,7 @@ export function fileLine(code, w) {
     case 'file.kind': return w.fileKind;
     case 'file.not_text': return w.fileNotText;
     case 'file.name': return w.fileName;
+    case 'file.cancelled': return w.fileCancelled;
     case 'relay.quota_exceeded': return w.fileTooMany;
     case 'relay.not_allowed': return w.fileBrowserOut;
     default: return w.fileNotSent; // the connection, the store, or a file the core let go
@@ -155,8 +159,8 @@ export function toPassMessage(card, draft, id) {
 }
 
 // What to draw. Plain data: the view only turns it into elements.
-export function view(card, draft, { ownerName = null } = {}) {
-  const w = words(ownerName);
+export function view(card, draft, { ownerName = null, fileRules = FRIEND_FILE_RULES } = {}) {
+  const w = words(ownerName, fileRules);
   const parts = isSomethingElse(card)
     ? []
     : (card.sentence ?? []).map((p) =>
@@ -197,6 +201,15 @@ export function view(card, draft, { ownerName = null } = {}) {
           label: w.addFile,
           limits: draft.file ? null : w.fileLimits,
           chosen: draft.file ? { name: draft.file.name, shown: shortName(draft.file.name), removeLabel: w.fileRemove(draft.file.name) } : null,
+          progress: !draft.file && draft.fileProgress
+            ? (() => {
+                const p = draft.fileProgress;
+                const total = Number.isFinite(p.total) && p.total > 0 ? p.total : 0;
+                const loaded = Number.isFinite(p.loaded) && p.loaded > 0 ? p.loaded : 0;
+                const percent = total > 0 ? Math.max(0, Math.min(100, Math.floor((loaded * 100) / total))) : 0;
+                return { percent, text: w.filePreparing(percent) };
+              })()
+            : null,
           said: draft.fileSaid ? fileLine(draft.fileSaid, w) : null,
         }
       : null,
