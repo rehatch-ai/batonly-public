@@ -3,9 +3,10 @@
 //! A box can reach only one loopback TCP port: this gate. It accepts HTTPS
 //! `CONNECT` tunnels to an exact allowlist of provider hostnames, port 443
 //! only, resolving names outside the box and connecting only to public
-//! unicast addresses. It never terminates TLS, never inspects HTTP paths,
-//! headers or bodies, never stores or logs sign-in material, and writes only
-//! metadata events.
+//! unicast addresses. Before forwarding any tunnel byte it checks the client's
+//! TLS `ClientHello` SNI against the exact `CONNECT` host. It never terminates
+//! TLS, never inspects HTTP paths, headers or bodies, never stores or logs
+//! sign-in material, and writes only metadata events.
 //!
 //! The production [`LocalGate`] binds `127.0.0.1` only. There is no fake
 //! backend in non-test builds and no wildcard or IP-literal fallback.
@@ -21,6 +22,7 @@ mod host;
 mod log;
 mod net;
 mod server;
+mod sni;
 pub mod x0;
 
 pub use host::{
