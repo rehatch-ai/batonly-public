@@ -1,8 +1,8 @@
 //! The boxed runtime adapter behind the existing card path: probe gate,
 //! task text and attachments in, answer and result files out, limits and
-//! stop/cancel through BoxTasks.
+//! stop/cancel through `BoxTasks`.
 
-#![allow(clippy::missing_panics_doc, clippy::too_many_lines)]
+#![allow(clippy::missing_panics_doc, clippy::too_many_lines, clippy::type_complexity)]
 
 use std::collections::HashMap;
 use std::path::Path;

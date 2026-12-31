@@ -621,7 +621,7 @@ impl DaemonTaskRunner for LiveDaemonRunner {
 fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<TaskFile>) -> Result<(), TaskError> {
         let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;

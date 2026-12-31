@@ -45,6 +45,7 @@ struct Slot {
 }
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
+type SlotView = (String, String, Option<Result<TaskRecord, String>>);
 
 /// The card-path runtime adapter over a shared [`BoxTasks`] service.
 pub struct BoxAdapter {
@@ -77,7 +78,7 @@ impl BoxAdapter {
         &self.config.box_data_dir
     }
 
-    fn slot(&self, task_id: &str) -> Option<(String, String, Option<Result<TaskRecord, String>>)> {
+    fn slot(&self, task_id: &str) -> Option<SlotView> {
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -128,7 +129,7 @@ fn safe_file_name(raw: Option<&str>, index: usize) -> String {
     }
 }
 
-fn input_attachments(files: &[RuntimeFile]) -> Result<Vec<Attachment>, AdapterError> {
+fn input_attachments(files: &[RuntimeFile]) -> Vec<Attachment> {
     let mut used = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
@@ -153,7 +154,7 @@ fn input_attachments(files: &[RuntimeFile]) -> Result<Vec<Attachment>, AdapterEr
             bytes: file.bytes.to_vec(),
         });
     }
-    Ok(out)
+    out
 }
 
 fn media_type_for(name: &str) -> String {
@@ -278,7 +279,7 @@ impl RuntimeAdapter for BoxAdapter {
         let friend_id = submission.peer.to_string();
         let task_id = submission.task_id.clone();
         let text = message_text(&submission.message);
-        let attachments = input_attachments(&submission.files)?;
+        let attachments = input_attachments(&submission.files);
         let request = TaskRequest {
             friend_id: friend_id.clone(),
             task_id: task_id.clone(),
@@ -392,7 +393,11 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     fn file_limits(&self) -> Option<FileLimits> {
-        Some(files::limits(false, 0, CARD_FILE_BYTES as usize))
+        Some(files::limits(
+            false,
+            0,
+            usize::try_from(CARD_FILE_BYTES).unwrap_or(usize::MAX),
+        ))
     }
 
     async fn stop(&self) {}
