@@ -192,6 +192,7 @@ async fn capture_command(
     let child = builder
         .spawn()
         .map_err(|error| format!("{}: {error}", program.display()))?;
+    #[cfg(unix)]
     let pid = child.id();
     let mut wait = Box::pin(child.wait_with_output());
     match tokio::time::timeout(timeout, &mut wait).await {
@@ -608,7 +609,7 @@ impl ProbeShell for CodexProbeShell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
 

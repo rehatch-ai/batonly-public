@@ -294,6 +294,8 @@ impl Workspace {
         let real_home = layout.real_home.clone();
         // Plant real-home canary files in the locations the box must deny.
         let home_secret = workspace.plant_real_secret(&real_home, "home", "home_secret")?;
+        #[cfg(not(unix))]
+        let _ = &home_secret;
         for (label, key, rel, dir) in [
             (
                 "desktop",
