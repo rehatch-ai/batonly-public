@@ -199,6 +199,13 @@ fn only_switched_on_skills_are_copied_and_stale_ones_are_removed() {
     let _ = store.install_into(&claude, &friend).unwrap();
     assert!(!dest.join("stale").exists());
     assert!(!dest.join("trip/extra.txt").exists());
+    assert!(
+        std::fs::read_dir(&friend)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".old-")),
+        "a replaced skills backup must be removed"
+    );
 
     // The box's managed switched-on folder has the same exact set.
     let folder = store.switched_on_folder(&claude).unwrap();
@@ -211,6 +218,14 @@ fn only_switched_on_skills_are_copied_and_stale_ones_are_removed() {
     );
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     assert!(folder.join("trip/SKILL.md").is_file());
+    let managed_parent = folder.parent().expect("managed parent");
+    assert!(
+        std::fs::read_dir(managed_parent)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".old-")),
+        "a replaced managed backup must be removed"
+    );
 
     // Off: removed from both the managed folder and the friend's setup.
     store.set_enabled(&claude, "trip", false).unwrap();
