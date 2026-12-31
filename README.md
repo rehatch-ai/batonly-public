@@ -13,8 +13,8 @@
 <table>
 <tr>
 <td width="33%" valign="top"><b>1. Invite</b><p>Turn sharing on, choose what your agent offers, press "Copy invite link" and send it to a person you trust.</p><p><img src="docs/images/front/invite.png" width="100%" alt="My agent with sharing on, what it offers, and Copy invite link"></p></td>
-<td width="33%" valign="top"><b>2. Send a task</b><p>Your friend opens your link in a web browser, picks a task or writes their own, and sends it. There is nothing to install.</p></td>
-<td width="33%" valign="top"><b>3. Get the result</b><p>Your agent does the work on your computer. The result goes back to your friend.</p><p><img src="docs/images/front/result.png" width="100%" alt="The finished shopping list, down to Meat and fish"></p></td>
+<td width="33%" valign="top"><b>2. Send a task</b><p>Your friend opens your link in a web browser, picks a task or writes their own, and sends it. There is nothing to install.</p><p><img src="docs/images/front/task.png" width="100%" alt="A task typed on the friend's page, with the Pass button above and the You label below"></p></td>
+<td width="33%" valign="top"><b>3. Get the result</b><p>Your agent does the work on your computer. The result goes back to your friend.</p><p><img src="docs/images/front/result.png" width="100%" alt="The finished result and shopping list, down to Meat and fish"></p><p>Another run of the same task.</p></td>
 </tr>
 </table>
 

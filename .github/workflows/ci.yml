@@ -1165,6 +1165,9 @@ jobs:
       # measured 19.9m / 27.5m split into about 24m each without testing any
       # target twice. scripts/ci/test_windows_shards.py checks the union.
       - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test fault4a_agent_runtime --test skill_switch_friends --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+        env:
+          # Same wait backstop as the Linux shards (items 1634, 2086).
+          BATONLY_E2E_WAIT_SECS: '300'
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - run: cargo test --locked -p batonly-client --lib
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
@@ -1172,6 +1175,7 @@ jobs:
         if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.packages != ''
         shell: pwsh
         env:
+          BATONLY_E2E_WAIT_SECS: '300'
           BATONLY_TEST_PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
           $cargoArgs = @('test', '--locked')
@@ -1349,6 +1353,9 @@ jobs:
       # in run 52313613194) plus every target except the connector's part 1
       # targets and batonly-client's library target, balancing the run.
       - run: cargo test --locked -p batonly-connector --test daemon_e2e
+        env:
+          # Same wait backstop as the Linux shards (items 1634, 2086).
+          BATONLY_E2E_WAIT_SECS: '300'
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')
       - run: cargo test --locked --workspace --exclude batonly-connector --exclude batonly-client
         if: needs.changes.outputs.code == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.packages != '')

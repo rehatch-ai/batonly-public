@@ -88,6 +88,13 @@ class WindowsShards(unittest.TestCase):
         self.assertNotIn("cargo clippy", self.parts["check-hosted-2"])
         self.assertNotIn("cargo", self.summary)
 
+    def test_connector_test_steps_get_the_longer_e2e_wait(self):
+        for part in PARTS:
+            for m in re.finditer(r"\n      - run: cargo test --locked -p batonly-connector [^\n]*\n((?:        [^\n]*\n)*)", self.parts[part]):
+                self.assertIn("BATONLY_E2E_WAIT_SECS: '300'", m.group(1), part)
+        pr_crates = self.parts["check-hosted-1"].split("cargo test (the PR's crates and their dependents)", 1)[1]
+        self.assertIn("BATONLY_E2E_WAIT_SECS: '300'", pr_crates.split("run: |", 1)[0])
+
     def test_the_parts_are_alike(self):
         one, two = self.parts["check-hosted-1"], self.parts["check-hosted-2"]
         for key in ("needs", "if", "runs-on", "timeout-minutes"):

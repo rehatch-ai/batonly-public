@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use batonly_client::model::TaskState;
+use batonly_client::model::{Caps, TaskState, TaskView};
 use batonly_client::requester::{Requester, RequesterError, SendTask};
 use batonly_client::store::Store;
 use batonly_connector::daemon::reverify::Stage;
@@ -125,6 +125,60 @@ const fn wait_secs(env: Option<&str>, default: u64) -> u64 {
         i += 1;
     }
     if n == 0 { default } else { n }
+}
+
+/// Whether A has B's wall-clock caps and start, from any event that carried
+/// them. The wait must not require `WORKING`: a loaded runner can delay
+/// requester sync past B's 3 s ceiling, so the first state A sees is already
+/// `FAILED`, while B's caps and the start are kept.
+fn saw_bs_wall_clock(t: &TaskView) -> bool {
+    t.b_caps.is_some() && t.wall_clock_started_at.is_some()
+}
+
+#[test]
+fn saw_bs_wall_clock_needs_caps_and_start_not_working() {
+    let view = |state: Option<TaskState>, caps: bool, start: bool| -> TaskView {
+        let mut t: TaskView = serde_json::from_value(json!({
+            "local_id": "l1", "task_id": null, "context_id": "c1",
+            "agent_key": "peer/agent", "agent_name": "agent", "peer_name": "B",
+            "skill_id": null, "mode": 1, "caps": {}, "title": "t", "prompt": "p",
+            "attachments": [], "delivery": "sending", "state": null,
+            "reason": null, "waiting_on": null, "status_message": null,
+            "resubmittable": null, "artifacts": [], "usage": null, "timeline": [],
+            "results_dir": null, "created_at": "2026-11-18T00:00:00Z",
+            "updated_at": "2026-11-18T00:00:00Z", "version": 0,
+            "status": "sending", "status_label": ""
+        }))
+        .unwrap();
+        t.state = state;
+        if caps {
+            t.b_caps = Some(Caps {
+                wall_clock_s: Some(3),
+                ..Caps::default()
+            });
+        }
+        if start {
+            t.wall_clock_started_at = Some("2026-11-18T00:00:00Z".into());
+        }
+        t
+    };
+    assert!(!saw_bs_wall_clock(&view(None, false, false)), "neither");
+    assert!(
+        !saw_bs_wall_clock(&view(Some(TaskState::Working), true, false)),
+        "no start yet"
+    );
+    assert!(
+        !saw_bs_wall_clock(&view(Some(TaskState::Working), false, true)),
+        "no caps yet"
+    );
+    assert!(
+        saw_bs_wall_clock(&view(Some(TaskState::Working), true, true)),
+        "WORKING with caps and start"
+    );
+    assert!(
+        saw_bs_wall_clock(&view(Some(TaskState::Failed), true, true)),
+        "FAILED after WORKING keeps both"
+    );
 }
 
 #[test]
@@ -4068,11 +4122,11 @@ async fn a_sees_bs_wall_clock_ceiling_under_a_grant_without_one() {
         None,
         "unknown before B answers"
     );
-    a.until("WORKING with B's caps", |r| {
+    a.until("B's wall-clock caps and start", |r| {
         r.store()
             .task(&local)
             .unwrap()
-            .is_some_and(|t| t.state == Some(TaskState::Working) && t.b_caps.is_some())
+            .is_some_and(|t| saw_bs_wall_clock(&t))
     })
     .await;
     let t = a.req.store().task(&local).unwrap().unwrap();
