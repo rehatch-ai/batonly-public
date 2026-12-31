@@ -2,7 +2,11 @@
 //! task text and attachments in, answer and result files out, limits and
 //! stop/cancel through `BoxTasks`.
 
-#![allow(clippy::missing_panics_doc, clippy::too_many_lines, clippy::type_complexity)]
+#![allow(
+    clippy::missing_panics_doc,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,9 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use batonly_connector::box_live::daemon_box_live_with_programs;
-use batonly_connector::box_runtime::{
-    BoxAgent, BoxRuntimeRequest, box_adapter_from_tasks,
-};
+use batonly_connector::box_runtime::{BoxAgent, BoxRuntimeRequest, box_adapter_from_tasks};
 use batonly_connector::clock::SystemClock;
 use batonly_connector::daemon::box_task_run::{
     Attachment, RunRequest, RunnerExit, TaskError, TaskRequest, TaskRunner, TaskState,
@@ -220,7 +222,10 @@ async fn box_adapter_runs_card_task_through_probe_and_returns_answer_and_file() 
             .await
             .unwrap();
         let done = wait_terminal(&adapter, &handle).await;
-        assert_eq!(done.state, batonly_connector::runtime::RuntimeState::Completed);
+        assert_eq!(
+            done.state,
+            batonly_connector::runtime::RuntimeState::Completed
+        );
         assert_eq!(gate.before.load(Ordering::SeqCst), 1);
         assert_eq!(done.artifacts.len(), 2);
         assert_eq!(done.artifacts[0].artifact_id, "answer");

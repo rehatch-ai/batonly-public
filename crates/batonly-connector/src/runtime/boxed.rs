@@ -16,12 +16,12 @@ use base64::Engine as _;
 use batonly_core::a2a::{Artifact, Message, Part};
 use batonly_core::types::{DeviceId, Timestamp};
 
+use super::files;
 use super::{
     AdapterCapabilities, AdapterError, CancelOutcome, CancelSupport, FileLimits, Readiness,
     RuntimeAdapter, RuntimeFile, RuntimeHandle, RuntimeInfo, RuntimeProtocol, RuntimeState,
     RuntimeSubmission, RuntimeUpdate, TaskPresence,
 };
-use super::files;
 use crate::box_task_control::{StopKind, TaskControlError};
 use crate::cards::CARD_FILE_BYTES;
 use crate::daemon::box_task_run::{Attachment, TaskRecord, TaskRequest, TaskState};
@@ -108,11 +108,7 @@ fn message_text(message: &Message) -> String {
 }
 
 fn safe_file_name(raw: Option<&str>, index: usize) -> String {
-    let base = raw
-        .unwrap_or("")
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("");
+    let base = raw.unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("");
     let mut out = String::new();
     for ch in base.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
@@ -289,10 +285,7 @@ impl RuntimeAdapter for BoxAdapter {
             timeout: crate::box_task_control::DEFAULT_MAX_TASK_DURATION,
         };
         {
-            let mut slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             slots.insert(
                 task_id.clone(),
                 Slot {
@@ -350,10 +343,7 @@ impl RuntimeAdapter for BoxAdapter {
                 runtime_may_continue: false,
             });
         }
-        match self
-            .tasks
-            .stop_with(&friend_id, &task_id, StopKind::Stop)
-        {
+        match self.tasks.stop_with(&friend_id, &task_id, StopKind::Stop) {
             Ok(_) => {}
             Err(BoxTaskError::Control(TaskControlError::TaskNotRunning(_))) => {
                 return Ok(CancelOutcome {

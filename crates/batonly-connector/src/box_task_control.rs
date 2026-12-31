@@ -873,7 +873,9 @@ impl BoxTaskControl {
             || relative.contains('\\')
             || relative.contains('\0')
         {
-            return Err(TaskControlError::UnsafePath("unsafe result path".to_owned()));
+            return Err(TaskControlError::UnsafePath(
+                "unsafe result path".to_owned(),
+            ));
         }
         let mut rel = PathBuf::new();
         for component in std::path::Path::new(relative).components() {
