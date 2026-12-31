@@ -12,14 +12,15 @@
 .card .option, .card .back, .card .add-note, .card .add-file, .card .pass { color: #000; background: #fff; border: 1px solid #000; font: inherit; }
 .card .option { border: 1px solid var(--purple-line, #c9c3fb); border-radius: 999px; color: var(--purple, #5546e8); background: #fff; padding: 0 1rem; margin: 0 .25rem .25rem 0; }
 .card .add-note, .card .add-file { border: 0; background: none; color: var(--purple, #5546e8); font-weight: 600; padding: 0; }
-/* File sending is hidden on the page for now: it comes later. The picker and its lines stay out of the page and the tab order. */
-.card .add-file, .card .file-pick, .card .file-limits, .card .file-said, .card .file-chosen { display: none; }
-
 /* The friend's file (C38): its name on the card, the line before choosing and why a file is not on it, plain grey. */
 .card .file-chosen { display: flex; align-items: center; gap: .5rem; border: 1px solid var(--line, #e4e4ec); border-radius: 12px; padding: 0 0 0 .5rem; margin: .5rem 0; }
 .card .file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
 .card .remove-file { color: #000; background: #fff; border: 0; border-left: 1px solid var(--line, #e4e4ec); font: inherit; }
 .card .file-limits, .card .file-said { font-size: 1rem; color: #595959; margin: .25rem 0 .5rem; }
+/* X12b: a chosen file being prepared (sealed) for the pass; plain text and the browser's progress bar. */
+.card .file-progress { display: flex; align-items: center; gap: .5rem; margin: .25rem 0 .5rem; font-size: 1rem; color: #595959; }
+.card .file-progress-bar { flex: 1; min-width: 0; accent-color: var(--gap-purple, #5546e8); }
+.card .file-progress-text { flex: none; }
 .card .note-slip, .back-of-card .note-slip { background: #fff8dc; border: 1px solid #f0e2a8; border-radius: 10px; padding: .5rem .625rem; margin: .5rem 0; }
 .card .note-slip textarea, .card .own-words { width: 100%; box-sizing: border-box; color: #000; background: #fff; border: 1px solid var(--purple-line, #c9c3fb); border-radius: 8px; font: inherit; }
 .card .note-slip textarea:focus-visible, .card .own-words:focus-visible, .back-of-card .note-slip textarea:focus-visible { outline: none; border-color: var(--purple, #5546e8); box-shadow: 0 0 0 3px rgba(85, 70, 232, .16); }

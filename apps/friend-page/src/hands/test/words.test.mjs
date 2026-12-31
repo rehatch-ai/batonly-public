@@ -21,7 +21,7 @@ const texts = (name) => [
 
 test('no letter stands for the owner or the friend, in any moment, slip or tab title', () => {
   for (const name of ['Sam', null]) {
-    // The article of Dee's C38 line "A text document, up to about 5 pages." is not a letter standing for a person.
+    // The article of the supported C38 line "A text document, up to about 5 pages." is not a letter standing for a person.
     for (const t of texts(name)) assert.doesNotMatch(t.replace(/^A text document,/, 'text document,'), /(^|[^\w'])[AB]([^\w'-]|$)/, t);
   }
   for (const t of [...S.TERMS_LINE.first, ...S.TERMS_LINE.changed, S.SLIDE_HINT]) assert.doesNotMatch(t, /(^|\W)[AB](\W|$)/);

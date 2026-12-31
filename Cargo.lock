@@ -641,6 +641,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "batonly-network-gate"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "batonly-proxy"
 version = "0.9.1"
 dependencies = [
