@@ -386,7 +386,9 @@ export function pageTask(rec) {
     base.since = str(rec.pending?.at) ?? str(rec.passedAt);
     if (rec.pending?.where === 'waited_too_long') return { ...base, hand: 'friend', state: 'not_done', cause: { code: 'waited_too_long' } };
     if (rec.pending?.where === 'owner_has_it') return { ...base, hand: 'agent', state: 'working' };
-    return { ...base, hand: 'friend', state: 'waiting', reason: 'owner_off' };
+    // `passWaiting`: not delivered yet (or no answer yet), so the page keeps the card on its way with no off message
+    // until a short wait settles it; a plain waiting task with reason `owner_off` is still the off state.
+    return { ...base, hand: 'friend', state: 'waiting', reason: 'owner_off', passWaiting: true };
   }
   base.startedAt = str(last.meta.wall_clock_started_at);
   base.endedAt = str(last.meta.ended_at);

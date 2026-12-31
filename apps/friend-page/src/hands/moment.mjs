@@ -113,12 +113,13 @@ function causeSlip(code, w) {
 
 /**
  * @param {object|null} task  the card's latest task, or null for a card not passed yet
- * @param {{ownerName?: string|null, paused?: boolean, pieceTitle?: string|null, refused?: {code?: string|null}|null, noAnswer?: boolean}} [ctx]
+ * @param {{ownerName?: string|null, paused?: boolean, pieceTitle?: string|null, refused?: {code?: string|null}|null, noAnswer?: boolean, passSettled?: boolean}} [ctx]
  *   `paused`: the friend is paused after a six-word check (presence, kept across a reload).
  *   `refused`: the last pass of this card was refused (`error` with its `replyTo`): the card is in the friend's hand
  *   with the cause on the pale red slip (C41; Dee, 15 Dec).
  *   `noAnswer`: the last pass of this card got no answer in time (C53, the owner's app only): the card is in the
  *   friend's hand with the slip and "Pass it again".
+ *   `passSettled`: the short pass wait is over, so a `passWaiting` task shows the off state it stood for.
  */
 export function moment(task, ctx = {}) {
   let m = momentOf(task, ctx);
@@ -137,7 +138,7 @@ export function moment(task, ctx = {}) {
 /** Whether this task is a card that has ended (the rule of `startAnother`): done, or not done and not "Still with you". */
 export const hasEnded = (task) => moment(task).startAnother === true;
 
-function momentOf(task, { ownerName = null, paused = false, pieceTitle = null, refused = null, noAnswer = false } = {}) {
+function momentOf(task, { ownerName = null, paused = false, pieceTitle = null, refused = null, noAnswer = false, passSettled = false } = {}) {
   const w = handsWords(ownerName);
   const base = {
     kind: MOMENT.IN_HAND,
@@ -175,6 +176,9 @@ function momentOf(task, { ownerName = null, paused = false, pieceTitle = null, r
     case 'awaiting_owner':
       return { ...m, kind: MOMENT.OWNER_HAS_IT, other: 'owner', heading: w.ownerHasIt, line: w.startsWhenYes, takeBack: true };
     case 'waiting': {
+      // A first pass still on its way to the owner's computer (`passWaiting`) is not an off agent yet: it is drawn as
+      // the card on its way, with no words, until the wait settles (hands-view) or the card's answer comes.
+      if (task.passWaiting === true && !passSettled) return { ...base, holder: 'agent', editable: false, takeBack: true, takeBackLabel: w.dontSend };
       const byPause = task.reason === 'paused';
       // The card has been passed and waits for the agent: it can still be taken back (task-lifecycle: cancel works in
       // every waiting state), but not a change queued after a done version (`queuedChange`: nothing can take it back
