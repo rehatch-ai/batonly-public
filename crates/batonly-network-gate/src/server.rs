@@ -4,7 +4,8 @@
 //! runtime. It binds `127.0.0.1` only, accepts only `CONNECT host:443` to an
 //! exact allowlisted host, resolves the host on the host side, refuses any
 //! non-public resolved address, connects to that numeric address on 443, and
-//! then copies raw bytes both ways without inspecting them.
+//! then requires the client's initial TLS `ClientHello` SNI to equal that exact
+//! host before copying any bytes. The copy itself is otherwise opaque.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -26,12 +27,15 @@ use crate::host::{
 };
 use crate::log::{Decision, GateEvent, GateEventKind, GateLog, Record};
 use crate::net::{Net, SystemNet, is_public_ip};
+use crate::sni::read_client_hello;
 use crate::x0::{AllowedHost, GateError, GatePort, NetworkGate};
 
 const MAX_HEADER_BYTES: usize = 16_384;
 const MAX_UPLOAD_CHUNK: usize = 4096;
 const MAX_ADDRESSES_TO_TRY: usize = 16;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CLIENT_HELLO_BYTES: usize = 65_536;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
@@ -43,6 +47,7 @@ pub(crate) struct GateConfig {
     pub port: u16,
     pub max_header_bytes: usize,
     pub header_timeout: Duration,
+    pub client_hello_timeout: Duration,
     pub resolve_timeout: Duration,
     pub connect_timeout: Duration,
     pub shutdown_grace: Duration,
@@ -54,6 +59,7 @@ impl Default for GateConfig {
             port: 0,
             max_header_bytes: MAX_HEADER_BYTES,
             header_timeout: HEADER_TIMEOUT,
+            client_hello_timeout: CLIENT_HELLO_TIMEOUT,
             resolve_timeout: RESOLVE_TIMEOUT,
             connect_timeout: CONNECT_TIMEOUT,
             shutdown_grace: SHUTDOWN_GRACE,
@@ -462,6 +468,42 @@ async fn handle(mut client: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
     if !matches!(established, Ok(Ok(()))) {
         return;
     }
+    let hello = tokio::select! {
+        () = wait_stop(&mut stop) => {
+            record_tunnel_close(&shared, &host, port, 0, 0, started, "stopped");
+            return;
+        }
+        result = tokio::time::timeout(
+            shared.config.client_hello_timeout,
+            read_client_hello(&mut client, MAX_CLIENT_HELLO_BYTES),
+        ) => result,
+    };
+    let hello = match hello {
+        Err(_) => {
+            record_post_connect_refusal(&shared, &host, port, "client_hello_timeout");
+            return;
+        }
+        Ok(Err(error)) => {
+            record_post_connect_refusal(&shared, &host, port, error.reason());
+            return;
+        }
+        Ok(Ok(hello)) if hello.server_name != host => {
+            record_post_connect_refusal(&shared, &host, port, "sni_mismatch");
+            return;
+        }
+        Ok(Ok(hello)) => hello,
+    };
+
+    let mut upstream = upstream;
+    let forwarded = tokio::time::timeout(
+        shared.config.connect_timeout,
+        upstream.write_all(&hello.raw),
+    )
+    .await;
+    if !matches!(forwarded, Ok(Ok(()))) {
+        record_post_connect_refusal(&shared, &host, port, "client_hello_write_failed");
+        return;
+    }
     shared.log.record(Record {
         event: GateEventKind::TunnelOpen,
         host: &host,
@@ -473,7 +515,8 @@ async fn handle(mut client: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
         duration_ms: None,
     });
 
-    let bytes_up = Arc::new(AtomicU64::new(0));
+    let hello_bytes = u64::try_from(hello.raw.len()).unwrap_or(u64::MAX);
+    let bytes_up = Arc::new(AtomicU64::new(hello_bytes));
     let bytes_down = Arc::new(AtomicU64::new(0));
     let mut client_metered = Metered::new(client, Arc::clone(&bytes_up));
     let mut upstream_metered = Metered::new(upstream, Arc::clone(&bytes_down));
@@ -494,6 +537,40 @@ async fn handle(mut client: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
         reason,
         bytes_up: Some(bytes_up.load(Ordering::Relaxed)),
         bytes_down: Some(bytes_down.load(Ordering::Relaxed)),
+        duration_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+    });
+}
+
+fn record_post_connect_refusal(shared: &Shared, host: &str, port: u16, reason: &'static str) {
+    shared.log.record(Record {
+        event: GateEventKind::Request,
+        host,
+        port,
+        decision: Decision::Deny,
+        reason,
+        bytes_up: None,
+        bytes_down: None,
+        duration_ms: None,
+    });
+}
+
+fn record_tunnel_close(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    bytes_up: u64,
+    bytes_down: u64,
+    started: Instant,
+    reason: &'static str,
+) {
+    shared.log.record(Record {
+        event: GateEventKind::TunnelClose,
+        host,
+        port,
+        decision: Decision::Allow,
+        reason,
+        bytes_up: Some(bytes_up),
+        bytes_down: Some(bytes_down),
         duration_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
     });
 }
@@ -889,7 +966,12 @@ mod tests {
         let head = read_response_head(&mut client);
         assert!(head.starts_with(b"HTTP/1.1 200 Connection Established\r\n"));
 
-        let payload = b"\x16\x03\x01\x00\x2aPAYLOAD-CANARY\x00\xff\x10";
+        let hello = crate::sni::test_client_hello(Some("api.anthropic.com"));
+        let payload = b"PAYLOAD-CANARY\x00\xff\x10";
+        client.write_all(&hello).unwrap();
+        let mut echoed_hello = vec![0u8; hello.len()];
+        client.read_exact(&mut echoed_hello).unwrap();
+        assert_eq!(echoed_hello, hello);
         client.write_all(payload).unwrap();
         let mut echoed = vec![0u8; payload.len()];
         client.read_exact(&mut echoed).unwrap();
@@ -912,8 +994,9 @@ mod tests {
         assert!(kinds.contains(&GateEventKind::TunnelOpen));
         assert!(kinds.contains(&GateEventKind::TunnelClose));
         assert_eq!(close.reason, "closed");
-        assert_eq!(close.bytes_up, Some(payload.len() as u64));
-        assert_eq!(close.bytes_down, Some(payload.len() as u64));
+        let total = (hello.len() + payload.len()) as u64;
+        assert_eq!(close.bytes_up, Some(total));
+        assert_eq!(close.bytes_down, Some(total));
         assert_eq!(close.host, "api.anthropic.com");
         assert_eq!(close.port, 443);
         assert!(close.duration_ms.is_some());
@@ -955,6 +1038,176 @@ mod tests {
             let mode = std::fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn fragmented_client_hello_with_matching_sni_passes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        let echo = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            loop {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => socket.write_all(&buf[..read]).unwrap(),
+                }
+            }
+        });
+        let net = FakeNet::new(
+            &[("api.anthropic.com", &["93.184.216.34"])],
+            Some(upstream_addr),
+        );
+        let log = Arc::new(GateLog::memory());
+        let running = test_running(
+            &["api.anthropic.com"],
+            Arc::clone(&log),
+            net as Arc<dyn Net>,
+            GateConfig::default(),
+        );
+        let mut client = TcpStream::connect(("127.0.0.1", running.port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .write_all(&connect_request("api.anthropic.com"))
+            .unwrap();
+        let head = read_response_head(&mut client);
+        assert!(head.starts_with(b"HTTP/1.1 200 Connection Established\r\n"));
+
+        let hello = crate::sni::test_client_hello_split_records(Some("API.Anthropic.COM."), 7);
+        for chunk in hello.chunks(3) {
+            client.write_all(chunk).unwrap();
+        }
+        let mut echoed_hello = vec![0u8; hello.len()];
+        client.read_exact(&mut echoed_hello).unwrap();
+        assert_eq!(echoed_hello, hello);
+
+        let payload = b"AFTER-HELLO-CANARY";
+        client.write_all(payload).unwrap();
+        let mut echoed = vec![0u8; payload.len()];
+        client.read_exact(&mut echoed).unwrap();
+        assert_eq!(echoed, payload);
+
+        client.shutdown(Shutdown::Both).unwrap();
+        drop(client);
+        echo.join().unwrap();
+        let close = wait_for_tunnel_close(&log);
+        running.stop().unwrap();
+        assert_eq!(close.reason, "closed");
+        let total = (hello.len() + payload.len()) as u64;
+        assert_eq!(close.bytes_up, Some(total));
+        assert_eq!(close.bytes_down, Some(total));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one matrix of every SNI refusal class
+    fn mismatched_missing_invalid_malformed_and_non_tls_hello_are_refused_without_forwarding() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        let cases_count = 5usize;
+        let received = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let received_upstream = Arc::clone(&received);
+        let upstream = thread::spawn(move || {
+            for _ in 0..cases_count {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.write_all(b"UPSTREAM-CANARY").unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 512];
+                loop {
+                    match socket.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => bytes.extend_from_slice(&buf[..read]),
+                    }
+                }
+                lock(&received_upstream).push(bytes);
+            }
+        });
+        let net = FakeNet::new(
+            &[("api.anthropic.com", &["93.184.216.34"])],
+            Some(upstream_addr),
+        );
+        let log = Arc::new(GateLog::memory());
+        let running = test_running(
+            &["api.anthropic.com"],
+            Arc::clone(&log),
+            net as Arc<dyn Net>,
+            GateConfig {
+                client_hello_timeout: Duration::from_millis(300),
+                ..GateConfig::default()
+            },
+        );
+        let valid_hello = crate::sni::test_client_hello(Some("api.anthropic.com"));
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            (
+                "mismatch",
+                crate::sni::test_client_hello(Some("other.example")),
+                "sni_mismatch",
+            ),
+            (
+                "missing",
+                crate::sni::test_client_hello(None),
+                "missing_sni",
+            ),
+            (
+                "invalid",
+                crate::sni::test_client_hello(Some("api..anthropic.com")),
+                "invalid_sni",
+            ),
+            (
+                "malformed",
+                valid_hello[..10].to_vec(),
+                "malformed_client_hello",
+            ),
+            (
+                "non-tls",
+                b"GET / HTTP/1.1\r\nHost: api.anthropic.com\r\n\r\n".to_vec(),
+                "non_tls",
+            ),
+        ];
+        for (name, hello, _) in &cases {
+            let mut client = TcpStream::connect(("127.0.0.1", running.port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            client
+                .write_all(&connect_request("api.anthropic.com"))
+                .unwrap();
+            let head = read_response_head(&mut client);
+            assert!(head.starts_with(b"HTTP/1.1 200"), "{name}: {head:?}");
+            client.write_all(hello).unwrap();
+            let _ = client.shutdown(Shutdown::Write);
+            let mut leaked = Vec::new();
+            let _ = client.read_to_end(&mut leaked);
+            assert!(leaked.is_empty(), "{name}: leaked {leaked:?}");
+        }
+        running.stop().unwrap();
+        upstream.join().unwrap();
+        let received = lock(&received);
+        assert_eq!(received.len(), cases_count);
+        for bytes in received.iter() {
+            assert!(bytes.is_empty(), "upstream received {bytes:?}");
+        }
+        drop(received);
+
+        let refusals = log.refusals();
+        for (_, _, reason) in &cases {
+            assert!(
+                refusals.iter().any(|event| event.reason == *reason),
+                "missing refusal {reason}: {refusals:?}"
+            );
+        }
+        assert!(
+            !log.events()
+                .iter()
+                .any(|event| event.event == GateEventKind::TunnelOpen)
+        );
+        let serialized = serde_json::to_string(&log.events()).unwrap();
+        assert!(!serialized.contains("other.example"));
+        assert!(!serialized.contains("UPSTREAM-CANARY"));
     }
 
     #[test]

@@ -572,10 +572,10 @@ pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
         version: None,
     };
     let path = state_dir.join(batonly_box_setup::SETUP_RECORD_FILE);
-    let Ok(meta) = fs::metadata(&path) else {
+    let Ok(meta) = fs::symlink_metadata(&path) else {
         return none;
     };
-    if !meta.is_file() || meta.len() > 64 * 1024 {
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
         return none;
     }
     let Ok(text) = fs::read_to_string(&path) else {
@@ -589,6 +589,17 @@ pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
     }
     if value.get("version").and_then(serde_json::Value::as_u64)
         != Some(u64::from(batonly_box_setup::SETUP_RECORD_VERSION))
+    {
+        return none;
+    }
+    if value
+        .get("words_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(batonly_box_setup::SHARING_STEP_WORDS_VERSION))
+        || value.get("words").and_then(serde_json::Value::as_str)
+            != Some(batonly_box_setup::SHARING_STEP_WORDS)
+        || value.get("tick").and_then(serde_json::Value::as_str)
+            != Some(batonly_box_setup::SHARING_STEP_TICK)
     {
         return none;
     }
@@ -664,6 +675,8 @@ pub async fn box_setup_state(state: State<'_, BoxSetupState>) -> Result<SetupVie
 
 /// The saved completion summary only (no finder, skills or sign-in calls):
 /// lets "My agent" know setup is complete without the OpenClaw/Hermes check.
+// Tauri commands receive owned arguments by design.
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
 pub fn box_setup_record(state: State<'_, BoxSetupState>) -> BoxSetupRecord {
     state.record()
@@ -751,21 +764,24 @@ mod tests {
     fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        assert_eq!(record_at(&root).complete, false);
+        assert!(!record_at(&root).complete);
+        let record = |completed: bool, agent: &str, words: &str| {
+            format!(
+                "{{\"version\":{},\"completed\":{},\"agent\":\"{agent}\",\"agent_version\":\"0.180.0\",\"words_version\":{},\"words\":\"{words}\",\"tick\":\"{}\"}}",
+                batonly_box_setup::SETUP_RECORD_VERSION,
+                completed,
+                batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+                batonly_box_setup::SHARING_STEP_TICK
+            )
+        };
         write_file(
             &root.join(SETUP_RECORD_FILE),
-            &format!(
-                "{{\"version\":{},\"completed\":false,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\"}}",
-                batonly_box_setup::SETUP_RECORD_VERSION
-            ),
+            &record(false, "claude-code", batonly_box_setup::SHARING_STEP_WORDS),
         );
-        assert_eq!(record_at(&root).complete, false);
+        assert!(!record_at(&root).complete);
         write_file(
             &root.join(SETUP_RECORD_FILE),
-            &format!(
-                "{{\"version\":{},\"completed\":true,\"agent\":\"codex\",\"agent_version\":\"0.180.0\"}}",
-                batonly_box_setup::SETUP_RECORD_VERSION
-            ),
+            &record(true, "codex", batonly_box_setup::SHARING_STEP_WORDS),
         );
         assert_eq!(
             record_at(&root),
@@ -777,12 +793,26 @@ mod tests {
         );
         write_file(
             &root.join(SETUP_RECORD_FILE),
-            &format!(
-                "{{\"version\":{},\"completed\":true,\"agent\":\"other\"}}",
-                batonly_box_setup::SETUP_RECORD_VERSION
-            ),
+            &record(true, "codex", "stale words"),
         );
-        assert_eq!(record_at(&root).complete, false);
+        assert!(!record_at(&root).complete);
+        write_file(
+            &root.join(SETUP_RECORD_FILE),
+            &record(true, "other", batonly_box_setup::SHARING_STEP_WORDS),
+        );
+        assert!(!record_at(&root).complete);
+        #[cfg(unix)]
+        {
+            let target = root.join("real-box-setup.json");
+            write_file(
+                &target,
+                &record(true, "codex", batonly_box_setup::SHARING_STEP_WORDS),
+            );
+            let link = root.join(SETUP_RECORD_FILE);
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(!record_at(&root).complete);
+        }
     }
 
     #[test]
