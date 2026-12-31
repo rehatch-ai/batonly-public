@@ -406,7 +406,10 @@ impl ProbeGatedAgentRunner {
     ///
     /// [`ProbeBlocked`] when the post-update probe does not pass.
     pub async fn after_agent_update(&self, version: &str) -> Result<ProbeReport, ProbeBlocked> {
-        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_owned();
+        {
+            let mut current = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+            version.clone_into(&mut current);
+        }
         self.probes.after_agent_update(self.agent, version).await
     }
 
@@ -489,7 +492,10 @@ impl ProbeGatedTaskRunner {
     ///
     /// [`ProbeBlocked`] when the post-update probe does not pass.
     pub async fn after_agent_update(&self, version: &str) -> Result<ProbeReport, ProbeBlocked> {
-        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_owned();
+        {
+            let mut current = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+            version.clone_into(&mut current);
+        }
         self.probes.after_agent_update(self.agent, version).await
     }
 
@@ -557,7 +563,7 @@ impl LiveBox {
         let skills_store = BoxSkills::new(config.data_dir.join(SKILLS_DIR));
 
         let claude = build_agent(
-            &config,
+            config,
             ProbeAgent::ClaudeCode,
             config.claude_program.as_deref(),
             config
@@ -571,7 +577,7 @@ impl LiveBox {
             &work_dir,
         )?;
         let codex = build_agent(
-            &config,
+            config,
             ProbeAgent::Codex,
             config.codex_program.as_deref(),
             config

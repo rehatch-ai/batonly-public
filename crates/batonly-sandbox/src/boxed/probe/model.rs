@@ -390,6 +390,7 @@ impl ProbeLayout {
     /// A final symbolic link on `sign_in` is kept as a link so the workspace
     /// refuses it when it creates the probe folders.
     #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn new(work_root: PathBuf, real_home: PathBuf, sign_in: PathBuf) -> Self {
         let work_root = resolve_box_path(&work_root).unwrap_or(work_root);
         let real_home = resolve_box_path(&real_home).unwrap_or(real_home);

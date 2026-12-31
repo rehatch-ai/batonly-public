@@ -26,8 +26,8 @@ use batonly_sandbox::boxed::probe::{
     ProbeGate, ProbeGateConfig, ProbePhase, ProbeRunner,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxError, SignInContext, TaskControl, TaskFile, TaskResult, TaskRunRequest,
-    TaskRunner,
+    AgentSpec, BoxError, SignInContext, TaskControl, TaskFile, TaskRecord, TaskResult,
+    TaskRunRequest, TaskRunner,
 };
 
 fn gate_config(root: &Path) -> ProbeGateConfig {
@@ -74,7 +74,7 @@ impl TaskRunner for CountingAgentRunner {
         Ok(TaskResult {
             answer: "ok".to_owned(),
             files: Vec::new(),
-            record: Default::default(),
+            record: TaskRecord::default(),
         })
     }
 
@@ -87,7 +87,7 @@ impl TaskRunner for CountingAgentRunner {
         Ok(TaskResult {
             answer: "ok".to_owned(),
             files: Vec::new(),
-            record: Default::default(),
+            record: TaskRecord::default(),
         })
     }
 }
@@ -414,7 +414,7 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
     assert_eq!(error.code(), "box_task_probe_failed");
     assert_eq!(inner.waits(), 0);
     assert_eq!(tasks.usage("alice").expect("usage").used, 0);
-    assert!(tasks.history("alice").expect("history").is_empty());
+    assert_eq!(tasks.history("alice").expect("history").len(), 0);
 
     // Version reader path: a pass allows a task; a failing post-update probe
     // for the new version blocks both the update and the next task.
