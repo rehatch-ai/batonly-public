@@ -313,10 +313,7 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
         "read the attached note and answer"
     );
     let expected_cwd = fs::canonicalize(&fixture.friend).expect("canonical friend folder");
-    assert_eq!(
-        fixture.log_text("cwd.txt"),
-        expected_cwd.to_string_lossy()
-    );
+    assert_eq!(fixture.log_text("cwd.txt"), expected_cwd.to_string_lossy());
     assert_eq!(fixture.log_text("auth_seen.txt"), "yes");
     assert!(fixture.auth_file_is_linked());
 
