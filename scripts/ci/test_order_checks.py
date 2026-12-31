@@ -359,7 +359,8 @@ class Workflow(unittest.TestCase):
         job = "\n" + text.split("\n  release-scripts:\n", 1)[1]
         job = re.split(r"\n  [a-z0-9-]+:\n", job, maxsplit=1)[0]
         self.assertIn("\n    name: release scripts (channels)\n", job)
-        self.assertNotIn("\n    if:", job)  # every pull request, docs only included
+        # every pull request, docs only included, except the macOS-skip PR base
+        self.assertIn("\n    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}\n", job)
         self.assertIn("\n    permissions:\n      contents: read\n", job)
         step = ("\n      - name: order and sorted-list checks (no build)\n"
                 "        run: python3 -I scripts/ci/order-checks.py\n")
