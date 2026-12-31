@@ -776,6 +776,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "batonly-core",
+ "batonly-network-gate",
  "batonly-winpipe",
  "getrandom 0.4.3",
  "if-addrs",
