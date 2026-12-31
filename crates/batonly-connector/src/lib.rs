@@ -57,6 +57,7 @@ pub mod approval_view;
 pub mod audit;
 pub mod blob;
 pub mod box_skills;
+pub mod box_task_control;
 pub mod cards;
 pub mod clock;
 pub mod config_backup;
