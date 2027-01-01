@@ -120,13 +120,11 @@ impl TaskProcessTree {
             tracked: Mutex::new(Tracked::default()),
             finished: AtomicBool::new(false),
         };
-        if let Ok(all) = snapshot() {
+        if let Ok(Some(root)) = read_process(root_pid) {
             let mut tracked = tree.tracked.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(root) = all.iter().find(|proc_info| proc_info.pid == root_pid) {
-                let identity = root.identity();
-                tracked.root = Some(identity.clone());
-                tracked.known.insert(root_pid, identity);
-            }
+            let identity = root.identity();
+            tracked.root = Some(identity.clone());
+            tracked.known.insert(root_pid, identity);
         }
         tree
     }
@@ -560,6 +558,17 @@ fn snapshot() -> io::Result<Vec<ProcInfo>> {
     snapshot_os()
 }
 
+fn read_process(pid: u32) -> io::Result<Option<ProcInfo>> {
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_process(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        snapshot_pid(pid)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
     let mut out = Vec::new();
@@ -668,7 +677,6 @@ fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
 fn snapshot_pid(pid: u32) -> io::Result<Option<ProcInfo>> {
     let output = Command::new("/bin/ps")
         .args([
-            "-ww",
             "-p",
             &pid.to_string(),
             "-o",
@@ -682,7 +690,7 @@ fn snapshot_pid(pid: u32) -> io::Result<Option<ProcInfo>> {
         .stderr(Stdio::null())
         .output()?;
     if !output.status.success() {
-        if output.stdout.is_empty() {
+        if String::from_utf8_lossy(&output.stdout).trim().is_empty() {
             return Ok(None);
         }
         return Err(io::Error::other(format!(
@@ -865,6 +873,27 @@ mod tests {
             .await
             .expect_err("strict cancel/timeout kill must fail closed");
         assert!(error.kind() == io::ErrorKind::Other || error.kind() == io::ErrorKind::TimedOut);
+        let _cleanup = ChildGuard(Some(live));
+    }
+
+    #[tokio::test]
+    async fn new_captures_root_without_a_full_process_table_snapshot() {
+        let _lock = TEST_LOCK.lock().await;
+        let _reset = SnapshotFailureGuard;
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.process_group(0);
+        let live = command.spawn().expect("spawn root");
+        TEST_SNAPSHOT_FAILURES.store(1, std::sync::atomic::Ordering::Release);
+        let tree = TaskProcessTree::new(live.id());
+        {
+            let tracked = tree.tracked.lock().expect("tracked");
+            assert!(tracked.root.is_some(), "root identity must be captured");
+        }
         let _cleanup = ChildGuard(Some(live));
     }
 }
