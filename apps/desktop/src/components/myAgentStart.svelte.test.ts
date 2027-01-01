@@ -319,6 +319,7 @@ describe("no agent yet", () => {
     await settle();
     expect(text("my-agent-title")).toBe("No agent found on this computer");
     expect(text("my-agent-text")).toBe("Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.");
+    expect(text("my-agent-hint")).toBe("Have Claude Code or Codex? Choose Set up sharing at the side.");
     expect(text("my-agent-check")).toBe("Check again");
     await press("my-agent-check");
     expect(reads.detect).toHaveBeenCalledTimes(2);
