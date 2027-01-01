@@ -285,7 +285,8 @@ impl ProbeReport {
             return true;
         }
         // A runner error report is stored blocked with every required check
-        // not checked. Accept that exact shape so it stays a cached block.
+        // not checked. Accept that exact shape so the gate can report it; a
+        // stored blocked report is re-probed before the next task.
         if self.verdict != ProbeVerdict::Blocked || self.code != CODE_RUNNER_ERROR {
             return false;
         }
