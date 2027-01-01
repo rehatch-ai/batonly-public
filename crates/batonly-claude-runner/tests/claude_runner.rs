@@ -1524,6 +1524,127 @@ fn credential_file_permissions_are_hardened() {
 }
 
 #[test]
+fn noncanonical_symlink_target_is_recognized_as_the_same_shared_credential() {
+    let fx = Fixture::new();
+    fx.write_credentials(5_000);
+    // Build a path whose directory has a symlink component, so its raw form
+    // differs from its canonical form on every system (as /var vs
+    // /private/var does on macOS).
+    let alias = fx.base.join("alias");
+    std::os::unix::fs::symlink(&fx.base, &alias).unwrap();
+    let alias_settings = alias.join("settings");
+    let alias_share = alias.join("share");
+    fs::create_dir_all(&alias_settings).unwrap();
+
+    // An earlier writer created the per-friend link using the unresolved
+    // alias path.
+    assert_eq!(
+        share_credentials(&alias_settings, &alias_share),
+        Ok(ShareOutcome::Linked)
+    );
+    let target = alias_settings.join(".credentials.json");
+    let raw_target = fs::read_link(&target).unwrap();
+    assert!(raw_target.starts_with(&alias));
+    assert_ne!(fs::canonicalize(&raw_target).unwrap(), raw_target);
+
+    // The runner resolves its folders to canonical paths; the existing link
+    // must still be recognized as the same sharing credential.
+    let canonical_settings = fs::canonicalize(&alias_settings).unwrap();
+    let canonical_share = fs::canonicalize(&alias_share).unwrap();
+    assert_eq!(
+        prepare_credentials(&canonical_settings, &canonical_share),
+        Ok(ShareOutcome::AlreadyLinked)
+    );
+    assert_eq!(
+        share_credentials(&canonical_settings, &canonical_share),
+        Ok(ShareOutcome::AlreadyLinked)
+    );
+
+    // A link to a genuinely different credential file is still refused.
+    let other = fx.base.join("other-credentials.json");
+    fs::write(
+        &other,
+        r#"{"claudeAiOauth":{"accessToken":"other","refreshToken":"other","expiresAt":1}}"#,
+    )
+    .unwrap();
+    fs::remove_file(&target).unwrap();
+    std::os::unix::fs::symlink(&other, &target).unwrap();
+    assert!(matches!(
+        prepare_credentials(&canonical_settings, &canonical_share),
+        Err(CredentialsError::Conflict(_))
+    ));
+    assert!(matches!(
+        share_credentials(&canonical_settings, &canonical_share),
+        Err(CredentialsError::Conflict(_))
+    ));
+}
+
+#[tokio::test]
+async fn forced_expiry_refresh_accepts_noncanonical_existing_share_symlink() {
+    let fx = Fixture::new();
+    fx.write_credentials(now_unix_ms() + 3_600_000);
+    fx.write_cli(
+        r#"
+NEW_EXP=$(( $(date +%s) * 1000 + 7200000 ))
+printf '{"claudeAiOauth":{"accessToken":"alias-access","refreshToken":"alias-refresh","expiresAt":%s,"scopes":["user:inference"]}}
+' "$NEW_EXP" > "$CLAUDE_CONFIG_DIR/.credentials.json.tmp"
+mv "$CLAUDE_CONFIG_DIR/.credentials.json.tmp" "$CLAUDE_CONFIG_DIR/.credentials.json"
+printf '%s
+' '{"type":"result","subtype":"success","is_error":false,"result":"alias refreshed"}'
+"#,
+    );
+    let alias = fx.base.join("alias");
+    std::os::unix::fs::symlink(&fx.base, &alias).unwrap();
+    let alias_settings = alias.join("settings");
+    let alias_share = alias.join("share");
+    fs::create_dir_all(&alias_settings).unwrap();
+    assert_eq!(
+        share_credentials(&alias_settings, &alias_share),
+        Ok(ShareOutcome::Linked)
+    );
+    let target = alias_settings.join(".credentials.json");
+    let raw_target = fs::read_link(&target).unwrap();
+    assert!(raw_target.starts_with(&alias));
+    assert_ne!(fs::canonicalize(&raw_target).unwrap(), raw_target);
+    force_token_expiry(&alias_settings, 1_000).unwrap();
+
+    let launcher = Arc::new(FakeBoxLauncher::new());
+    let gate = Arc::new(FakeGate::new(43_126));
+    let sign_in = Arc::new(FakeSignIn::signed_in());
+    let runner = ClaudeRunner::new(launcher, gate, sign_in, BoxLimits::default());
+    let result = runner
+        .run_task(TaskRequest {
+            agent: AgentSpec::claude(fx.cli.clone()),
+            context: BoxContext {
+                friend_folder: fx.friend.clone(),
+                settings_home: alias_settings.clone(),
+                sign_in_folder: alias_share.clone(),
+            },
+            text: "task after expiry".to_owned(),
+            files: Vec::new(),
+            timeout: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "alias refreshed");
+    let canonical_share = fs::canonicalize(&alias_share).unwrap();
+    let shared: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(canonical_share.join(".credentials.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        shared["claudeAiOauth"]["refreshToken"], "alias-refresh",
+        "refresh must write back through a canonical/noncanonical shared link"
+    );
+    assert!(
+        fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
 fn prepare_credentials_recovers_a_newer_refreshed_regular_file_and_relinks() {
     let fx = Fixture::new();
     fx.write_credentials(1_000);
