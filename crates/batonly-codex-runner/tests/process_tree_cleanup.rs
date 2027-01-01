@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -197,17 +198,29 @@ fn process_tree_helper() {
             fs::write(log.join("child.pid"), std::process::id().to_string())
                 .expect("write child pid");
             spawn_role("grandchild");
+            exec_term_ignoring_shell();
         }
         "grandchild" => {
             rustix::process::setsid().expect("grandchild setsid");
             fs::write(log.join("grandchild.pid"), std::process::id().to_string())
                 .expect("write grandchild pid");
+            exec_term_ignoring_shell();
         }
         other => panic!("unknown helper role {other}"),
     }
     loop {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn exec_term_ignoring_shell() -> ! {
+    let error = Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; while :; do /bin/sleep 1; done"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .exec();
+    panic!("exec term-ignoring shell: {error}");
 }
 
 #[tokio::test]
@@ -327,4 +340,54 @@ async fn normal_exit_cleanup_kills_leftover_children_and_keeps_success() {
         process_alive(unrelated.pid()),
         "unrelated process was killed"
     );
+}
+
+#[tokio::test]
+async fn normal_exit_kills_reparented_own_session_child_and_grandchild() {
+    let fixture = Fixture::new();
+    let unrelated = Unrelated::spawn();
+    let cap = fixture.capture.to_str().expect("capture path");
+    let cap_q = sh_quote(cap);
+    let exe_q = sh_quote(
+        std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("exe path"),
+    );
+    fixture.write_raw_cli(&format!(
+        "OUT=\"\"\nprev=\"\"\n\
+         for a in \"$@\"; do if [ \"$prev\" = \"--output-last-message\" ]; then OUT=\"$a\"; fi; prev=\"$a\"; done\n\
+         printf '%s' \"$$\" > {cap_q}/root.pid\n\
+         /usr/bin/env BATONLY_PROCESS_TREE_ROLE=child BATONLY_PROCESS_TREE_LOG={cap_q} {exe_q} process_tree_helper --exact --nocapture >/dev/null 2>&1 &\n\
+         while [ ! -s {cap_q}/child.pid ]; do /bin/sleep 0.02; done\n\
+         while [ ! -s {cap_q}/grandchild.pid ]; do /bin/sleep 0.02; done\n\
+         /bin/sleep 1\n\
+         printf 'normal exit answer\\n' > \"$OUT\"\n\
+         exit 0"
+    ));
+    let runner = fixture.runner(Duration::from_secs(30));
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        runner.run_task(fixture.task(), RunControl::new()),
+    )
+    .await
+    .expect("normal exit did not hang")
+    .expect("normal exit succeeds");
+    assert_eq!(
+        result.record.outcome,
+        batonly_codex_runner::RunOutcome::Completed
+    );
+    let root_pid = read_pid(&fixture.capture.join("root.pid"));
+    let child_pid = read_pid(&fixture.capture.join("child.pid"));
+    let grandchild_pid = read_pid(&fixture.capture.join("grandchild.pid"));
+    assert!(!process_alive(root_pid), "root {root_pid} still running");
+    assert!(
+        !process_alive(child_pid),
+        "own-session child {child_pid} survived parent exit"
+    );
+    assert!(
+        !process_alive(grandchild_pid),
+        "own-session grandchild {grandchild_pid} survived parent exit"
+    );
+    assert!(process_alive(unrelated.pid()), "unrelated killed");
 }

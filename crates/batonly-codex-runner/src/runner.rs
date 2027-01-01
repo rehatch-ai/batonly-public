@@ -35,7 +35,9 @@ use batonly_sandbox::boxed::{
     SignInState, Skills,
 };
 #[cfg(unix)]
-use batonly_sandbox::process_tree::TaskProcessTree;
+use batonly_sandbox::process_tree::{
+    TRACK_FAST_WINDOW, TRACK_INTERVAL_FAST, TRACK_INTERVAL_SLOW, TaskProcessTree,
+};
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
 
@@ -614,10 +616,23 @@ impl CodexRunner {
         let stop_rx = control.subscribe();
         let deadline = tokio::time::sleep(self.limits.wall_clock);
         tokio::pin!(deadline);
-        let outcome = tokio::select! {
-            status = child.wait() => Wait::Exited(status),
-            () = &mut deadline => Wait::TimedOut,
-            () = wait_for_stop(stop_rx) => Wait::Cancelled,
+        let started_waiting = Instant::now();
+        let outcome = loop {
+            let track_wait = if started_waiting.elapsed() < TRACK_FAST_WINDOW {
+                TRACK_INTERVAL_FAST
+            } else {
+                TRACK_INTERVAL_SLOW
+            };
+            let track_sleep = tokio::time::sleep(track_wait);
+            tokio::pin!(track_sleep);
+            tokio::select! {
+                status = child.wait() => break Wait::Exited(status),
+                () = &mut deadline => break Wait::TimedOut,
+                () = wait_for_stop(stop_rx.clone()) => break Wait::Cancelled,
+                () = &mut track_sleep => {
+                    let _ = tree.track();
+                }
+            }
         };
 
         let (status, timed_out, stopped) = match outcome {
@@ -1453,6 +1468,13 @@ impl TreeGuard {
         Ok(())
     }
 
+    fn track(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.track();
+        }
+        Ok(())
+    }
+
     fn kill_blocking(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill_blocking();
@@ -1466,6 +1488,11 @@ impl TreeGuard {
     fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
         let _ = self;
         std::future::ready(NoCleanup)
+    }
+
+    fn track(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
     }
 
     fn kill_blocking(&self) -> CleanupResult {
