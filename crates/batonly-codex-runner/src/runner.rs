@@ -616,23 +616,32 @@ impl CodexRunner {
         let stop_rx = control.subscribe();
         let deadline = tokio::time::sleep(self.limits.wall_clock);
         tokio::pin!(deadline);
-        let started_waiting = Instant::now();
-        let outcome = loop {
-            let track_wait = if started_waiting.elapsed() < TRACK_FAST_WINDOW {
-                TRACK_INTERVAL_FAST
-            } else {
-                TRACK_INTERVAL_SLOW
-            };
-            let track_sleep = tokio::time::sleep(track_wait);
-            tokio::pin!(track_sleep);
-            tokio::select! {
-                status = child.wait() => break Wait::Exited(status),
-                () = &mut deadline => break Wait::TimedOut,
-                () = wait_for_stop(stop_rx.clone()) => break Wait::Cancelled,
-                () = &mut track_sleep => {
-                    let _ = tree.track();
+        #[cfg(unix)]
+        let outcome = {
+            let started_waiting = Instant::now();
+            loop {
+                let track_sleep =
+                    tokio::time::sleep(if started_waiting.elapsed() < TRACK_FAST_WINDOW {
+                        TRACK_INTERVAL_FAST
+                    } else {
+                        TRACK_INTERVAL_SLOW
+                    });
+                tokio::pin!(track_sleep);
+                tokio::select! {
+                    status = child.wait() => break Wait::Exited(status),
+                    () = &mut deadline => break Wait::TimedOut,
+                    () = wait_for_stop(stop_rx.clone()) => break Wait::Cancelled,
+                    () = &mut track_sleep => {
+                        let _ = tree.track();
+                    }
                 }
             }
+        };
+        #[cfg(not(unix))]
+        let outcome = tokio::select! {
+            status = child.wait() => Wait::Exited(status),
+            () = &mut deadline => Wait::TimedOut,
+            () = wait_for_stop(stop_rx) => Wait::Cancelled,
         };
 
         let (status, timed_out, stopped) = match outcome {
@@ -1488,11 +1497,6 @@ impl TreeGuard {
     fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
         let _ = self;
         std::future::ready(NoCleanup)
-    }
-
-    fn track(&self) -> CleanupResult {
-        let _ = self;
-        NoCleanup
     }
 
     fn kill_blocking(&self) -> CleanupResult {

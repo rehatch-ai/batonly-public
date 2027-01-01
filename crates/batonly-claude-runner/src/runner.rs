@@ -1564,25 +1564,36 @@ async fn wait_for_child(
     }
     let deadline = tokio::time::sleep(*timeout);
     tokio::pin!(deadline);
-    let started = Instant::now();
-    let outcome = loop {
-        let track_wait = if started.elapsed() < TRACK_FAST_WINDOW {
-            TRACK_INTERVAL_FAST
-        } else {
-            TRACK_INTERVAL_SLOW
-        };
-        let track_sleep = tokio::time::sleep(track_wait);
-        tokio::pin!(track_sleep);
-        tokio::select! {
-            result = child.wait() => break WaitOutcome::Exited(result),
-            () = &mut deadline => break WaitOutcome::TimedOut,
-            _ = stop_rx.changed() => {
-                let reason = *stop_rx.borrow();
-                break WaitOutcome::Stopped(reason.unwrap_or(StopReason::Cancel));
+    #[cfg(unix)]
+    let outcome = {
+        let started = Instant::now();
+        loop {
+            let track_sleep = tokio::time::sleep(if started.elapsed() < TRACK_FAST_WINDOW {
+                TRACK_INTERVAL_FAST
+            } else {
+                TRACK_INTERVAL_SLOW
+            });
+            tokio::pin!(track_sleep);
+            tokio::select! {
+                result = child.wait() => break WaitOutcome::Exited(result),
+                () = &mut deadline => break WaitOutcome::TimedOut,
+                _ = stop_rx.changed() => {
+                    let reason = *stop_rx.borrow();
+                    break WaitOutcome::Stopped(reason.unwrap_or(StopReason::Cancel));
+                }
+                () = &mut track_sleep => {
+                    let _ = guard.track();
+                }
             }
-            () = &mut track_sleep => {
-                let _ = guard.track();
-            }
+        }
+    };
+    #[cfg(not(unix))]
+    let outcome = tokio::select! {
+        result = child.wait() => WaitOutcome::Exited(result),
+        () = &mut deadline => WaitOutcome::TimedOut,
+        _ = stop_rx.changed() => {
+            let reason = *stop_rx.borrow();
+            WaitOutcome::Stopped(reason.unwrap_or(StopReason::Cancel))
         }
     };
     match outcome {
@@ -1712,11 +1723,6 @@ impl ChildGuard {
     fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
         let _ = self;
         std::future::ready(NoCleanup)
-    }
-
-    fn track(&self) -> CleanupResult {
-        let _ = self;
-        NoCleanup
     }
 
     fn kill_blocking(&self) -> CleanupResult {
