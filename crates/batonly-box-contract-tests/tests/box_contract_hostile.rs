@@ -688,13 +688,18 @@ mod signin {
     }
 
     fn acquire_test_lock(file: &fs::File) {
-        for _ in 0..400 {
-            if file.try_lock().is_ok() {
-                return;
+        // A forked child from a parallel test can inherit this open file
+        // description until exec closes it; retry briefly instead of racing.
+        for _ in 0..200 {
+            match file.try_lock() {
+                Ok(()) => return,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("test lock failed: {error:?}"),
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("test lock stayed busy");
+        panic!("fresh test lock stayed busy");
     }
 
     #[test]
@@ -714,41 +719,8 @@ mod signin {
         let lease_path = manager.folder().control().join("refresh.lease");
         let _ = fs::remove_file(&lease_path);
 
-        // A parallel child forked while the lock was held can keep the
-        // inherited lock descriptor briefly after the owner removed its lease.
-        // That transient holder must not surface as Busy to the next caller.
-        // Release the transient lock from this thread only after the caller
-        // starts, rather than on a wall-clock sleep in a separate thread: on
-        // a loaded runner that thread can be scheduled after the lock's short
-        // no-lease grace has already passed, which would make this a test
-        // timing race instead of testing the retry.
-        let transient = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .unwrap();
-        acquire_test_lock(&transient);
-        let refused = std::thread::scope(|scope| {
-            let (started, waiting) = std::sync::mpsc::channel();
-            let manager = &manager;
-            let caller = scope.spawn(move || {
-                let _ = started.send(());
-                manager.start_sign_in()
-            });
-            waiting.recv().expect("caller thread started");
-            std::thread::sleep(Duration::from_millis(20));
-            drop(transient);
-            caller.join().expect("caller thread")
-        });
-        let refused = refused.unwrap_err();
-        assert!(
-            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
-            "{refused:?}"
-        );
-
-        // A real writer holds both the OS lock and its lease record: Busy.
+        // A real writer holds both the OS lock and its lease record: Busy
+        // immediately, with no wait.
         let real_lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -768,7 +740,35 @@ mod signin {
         .unwrap();
         let busy = manager.start_sign_in().unwrap_err();
         assert!(matches!(busy, SignInError::Busy), "{busy:?}");
+
+        // When that writer exits (lease removed, then lock released) the next
+        // caller must not stay Busy. No sleeps or thread ordering here: the
+        // deterministic retry-while-held check lives in the sign-in crate's
+        // lock unit tests, which release the transient holder synchronously.
+        fs::remove_file(&lease_path).unwrap();
         drop(real_lock);
+        let refused = manager.start_sign_in().unwrap_err();
+        assert!(
+            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
+            "{refused:?}"
+        );
+
+        // A lock with no lease from a transient holder that has already gone
+        // also leaves no Busy behind for the next caller.
+        let transient = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        acquire_test_lock(&transient);
+        drop(transient);
+        let refused = manager.start_sign_in().unwrap_err();
+        assert!(
+            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
+            "{refused:?}"
+        );
     }
 
     #[cfg(unix)]

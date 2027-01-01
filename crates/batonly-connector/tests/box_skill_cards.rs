@@ -143,7 +143,7 @@ fn grant() -> Grant {
 fn a_box_switched_on_skill_is_an_offered_card_in_offer_and_friend_payload() {
     let f = fixture(true);
     let resolved = box_data_dir_in(&f.provider, None, Some(&f.home)).unwrap();
-    assert_eq!(resolved, f.box_root);
+    assert_eq!(resolved, std::fs::canonicalize(&f.box_root).unwrap());
     let mut cfg = config(&f);
     let setup = owner_skills_at_start_with_box(&mut cfg, &f.cdir, Some(&resolved))
         .expect("boxed runtime has owner skills");
