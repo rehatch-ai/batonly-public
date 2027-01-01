@@ -233,11 +233,83 @@ describe("what comes before a link (C16, C17)", () => {
     expect(d.make).not.toHaveBeenCalled();
   });
 
-  it("with the key just saved in that box, copies at once with no new decision", async () => {
+  it("with the key just saved in that box, reads facts and copies once sharing is on", async () => {
     const d = deps();
     start(d, { copyAtOnce: true });
     await settle();
-    expect(d.facts).not.toHaveBeenCalled();
+    expect(d.facts).toHaveBeenCalledTimes(1);
+    expect(d.make).toHaveBeenCalledTimes(1);
+    expect(d.write).toHaveBeenCalledWith(LINK);
+  });
+
+  it("with the key just saved, waits for the restarted connector before making the link", async () => {
+    let reads = 0;
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: ++reads === 1 ? "starting" : "on" })),
+      times: { everyMs: 100, forMs: 500 },
+    });
+    start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    expect(d.make).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(d.make).toHaveBeenCalledTimes(1);
+    expect(d.write).toHaveBeenCalledWith(LINK);
+    expect(text("offer-copy-line")).toBe(ON_AND_COPIED);
+  });
+
+  it("with the key just saved, a wait that runs out copies nothing and says so", async () => {
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: "starting" })),
+      times: { everyMs: 30, forMs: 60 },
+    });
+    start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(text("offer-copy-line")).toBe(TOOK_TOO_LONG);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved, sharing not working says so and copies nothing", async () => {
+    const d = deps({ facts: vi.fn(async () => facts({ sharing: "not_working" })) });
+    start(d, { copyAtOnce: true });
+    await settle();
+    expect(text("offer-copy-not-working")).toBe(`${NOT_WORKING} ${SEE_WHY}`);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved, a window closed during the wait copies nothing", async () => {
+    let reads = 0;
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: ++reads === 1 ? "starting" : "on" })),
+      times: { everyMs: 100, forMs: 500 },
+    });
+    const c = start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    void unmount(c);
+    mounted = [];
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(d.facts).toHaveBeenCalledTimes(1);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved on Windows while someone has access, still copies instead of the lent box", async () => {
+    const holder = { typedName: "Maya", kind: null };
+    const d = deps({
+      facts: vi.fn(async () => facts({ windows: true, keySaved: true, someoneHasAccess: true, holder })),
+    });
+    start(d, { copyAtOnce: true });
+    await settle();
+    expect(d.onLent).not.toHaveBeenCalled();
+    expect(d.make).toHaveBeenCalledTimes(1);
     expect(d.write).toHaveBeenCalledWith(LINK);
   });
 });
