@@ -1561,7 +1561,7 @@ async fn wait_for_child(
     };
     match outcome {
         WaitOutcome::Exited(result) => guard
-            .kill_async()
+            .cleanup_after_exit()
             .await
             .after_cleanup(WaitOutcome::Exited(result)),
         WaitOutcome::TimedOut => stop_and_reap(child, guard, StopReason::Cancel)
@@ -1649,6 +1649,13 @@ impl ChildGuard {
         Ok(())
     }
 
+    async fn cleanup_after_exit(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.cleanup_after_exit().await;
+        }
+        Ok(())
+    }
+
     fn kill_blocking(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill_blocking();
@@ -1665,6 +1672,11 @@ impl ChildGuard {
     }
 
     fn kill_async(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
         let _ = self;
         std::future::ready(NoCleanup)
     }

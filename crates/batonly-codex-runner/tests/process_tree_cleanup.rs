@@ -109,6 +109,12 @@ impl Fixture {
         }
     }
 
+    fn write_raw_cli(&self, body: &str) {
+        let script = format!("#!/bin/sh\n{body}\n");
+        fs::write(&self.cli, script).expect("write raw fake cli");
+        fs::set_permissions(&self.cli, fs::Permissions::from_mode(0o755)).expect("cli mode");
+    }
+
     fn runner(&self, wall_clock: Duration) -> CodexRunner {
         let skills = Arc::new(FakeSkills::new(vec![], Some(self.skills.clone())));
         CodexRunner::new(
@@ -271,6 +277,51 @@ async fn timeout_kills_setsid_descendants_and_leaves_unrelated_process() {
     assert!(
         !process_alive(grandchild_pid),
         "grandchild {grandchild_pid} survived timeout"
+    );
+    assert!(
+        process_alive(unrelated.pid()),
+        "unrelated process was killed"
+    );
+}
+
+#[tokio::test]
+async fn normal_exit_cleanup_kills_leftover_children_and_keeps_success() {
+    let fixture = Fixture::new();
+    let unrelated = Unrelated::spawn();
+    let cap = sh_quote(fixture.capture.to_str().expect("capture path"));
+    fixture.write_raw_cli(&format!(
+        "OUT=\"\"\nprev=\"\"\n\
+         for a in \"$@\"; do if [ \"$prev\" = \"--output-last-message\" ]; then OUT=\"$a\"; fi; prev=\"$a\"; done\n\
+         printf '%s' \"$$\" > {cap}/root.pid\n\
+         ( ( trap '' TERM; sleep 300 ) & printf '%s' \"$!\" > {cap}/grandchild.pid; wait ) &\n\
+         printf '%s' \"$!\" > {cap}/child.pid\n\
+         while [ ! -s {cap}/grandchild.pid ]; do sleep 0.02; done\n\
+         printf 'normal exit answer\n' > \"$OUT\"\n\
+         exit 0"
+    ));
+    let runner = fixture.runner(Duration::from_secs(30));
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.run_task(fixture.task(), RunControl::new()),
+    )
+    .await
+    .expect("normal exit did not hang")
+    .expect("normal exit succeeds");
+    assert_eq!(
+        result.record.outcome,
+        batonly_codex_runner::RunOutcome::Completed
+    );
+    let root_pid = read_pid(&fixture.capture.join("root.pid"));
+    let child_pid = read_pid(&fixture.capture.join("child.pid"));
+    let grandchild_pid = read_pid(&fixture.capture.join("grandchild.pid"));
+    assert!(!process_alive(root_pid), "root {root_pid} still running");
+    assert!(
+        !process_alive(child_pid),
+        "leftover child {child_pid} survived normal exit"
+    );
+    assert!(
+        !process_alive(grandchild_pid),
+        "leftover grandchild {grandchild_pid} survived normal exit"
     );
     assert!(
         process_alive(unrelated.pid()),

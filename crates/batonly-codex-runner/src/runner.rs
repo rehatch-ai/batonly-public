@@ -624,14 +624,14 @@ impl CodexRunner {
             Wait::Exited(Ok(status)) => {
                 // The leader is reaped, but a command it left in its process
                 // group or tree must not outlive the task.
-                if let Some(error) = tree.kill().await.cleanup_error() {
+                if let Some(error) = tree.cleanup_after_exit().await.cleanup_error() {
                     drain_tasks(&mut out_task, &mut err_task).await;
                     return Err(RunnerError::io("cleaning up agent process tree", error));
                 }
                 (Some(status), false, false)
             }
             Wait::Exited(Err(e)) => {
-                let cleanup_error = tree.kill().await.cleanup_error();
+                let cleanup_error = tree.cleanup_after_exit().await.cleanup_error();
                 drain_tasks(&mut out_task, &mut err_task).await;
                 if let Some(error) = cleanup_error {
                     return Err(RunnerError::io("cleaning up agent process tree", error));
@@ -1470,6 +1470,13 @@ impl TreeGuard {
         Ok(())
     }
 
+    async fn cleanup_after_exit(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.cleanup_after_exit().await;
+        }
+        Ok(())
+    }
+
     fn kill_blocking(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill_blocking();
@@ -1480,7 +1487,7 @@ impl TreeGuard {
 
 #[cfg(not(unix))]
 impl TreeGuard {
-    fn kill(&self) -> std::future::Ready<CleanupResult> {
+    fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
         let _ = self;
         std::future::ready(NoCleanup)
     }

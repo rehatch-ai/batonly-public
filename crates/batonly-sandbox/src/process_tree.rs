@@ -31,8 +31,14 @@ use std::process::{Command, Stdio};
 use rustix::process::{Pid, Signal};
 
 const FREEZE_WAIT: Duration = Duration::from_secs(5);
+const NORMAL_FREEZE_WAIT: Duration = Duration::from_millis(500);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const NORMAL_LOOKUP_RETRIES: usize = 3;
+
+#[cfg(test)]
+static TEST_SNAPSHOT_FAILURES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// One process as seen in an OS process-table snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,10 +241,98 @@ impl TaskProcessTree {
         }
     }
 
+    /// Best-effort cleanup after the root process already exited normally.
+    ///
+    /// Any discovered task descendants are still killed and confirmed gone
+    /// when the process table can be read. A transient process-table lookup
+    /// or signal error for a process that is not confirmed live does not turn
+    /// a completed task into an error; [`Self::kill`] keeps the strict
+    /// fail-closed behaviour for cancel and timeout.
+    ///
+    /// # Errors
+    ///
+    /// A known live task descendant remains running after the cleanup wait,
+    /// or signalling it failed.
+    pub async fn cleanup_after_exit(&self) -> io::Result<()> {
+        if self.finished.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut last_error = None;
+        if let Err(error) = self.freeze_for(NORMAL_FREEZE_WAIT) {
+            last_error = Some(error);
+        }
+        let deadline = Instant::now() + KILL_WAIT;
+        let mut lookup_failures = 0_usize;
+        loop {
+            match self.active() {
+                Ok(active) if active.is_empty() => {
+                    self.finished.store(true, Ordering::Release);
+                    if let Some(error) = last_error {
+                        tracing::warn!(
+                            target: "batonly_sandbox::process_tree",
+                            code = "cleanup_after_exit_degraded",
+                            "normal-exit task tree cleanup completed without a clean freeze: {error}"
+                        );
+                    }
+                    return Ok(());
+                }
+                Ok(active) => {
+                    lookup_failures = 0;
+                    let live_pids: Vec<u32> =
+                        active.iter().map(|proc_info| proc_info.pid).collect();
+                    for proc_info in &active {
+                        if proc_info.is_zombie() {
+                            continue;
+                        }
+                        if let Err(error) =
+                            self.signal_identity(&proc_info.identity(), Signal::KILL)
+                        {
+                            last_error = Some(error);
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        let detail = last_error
+                            .as_ref()
+                            .map_or_else(String::new, |error| format!("; last error: {error}"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            format!(
+                                "known task descendants still running after normal exit (pids {live_pids:?}){detail}"
+                            ),
+                        ));
+                    }
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+                Err(error) => {
+                    lookup_failures += 1;
+                    if last_error.is_none() {
+                        last_error = Some(error);
+                    }
+                    if lookup_failures >= NORMAL_LOOKUP_RETRIES || Instant::now() >= deadline {
+                        self.finished.store(true, Ordering::Release);
+                        if let Some(error) = last_error {
+                            tracing::warn!(
+                                target: "batonly_sandbox::process_tree",
+                                code = "cleanup_after_exit_lookup_failed",
+                                "normal-exit task tree cleanup could not read the process table; completed task kept: {error}"
+                            );
+                        }
+                        return Ok(());
+                    }
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+            }
+        }
+    }
+
     /// Freezes the complete current descendant tree so no member can fork or
     /// exit while the tree is stopped, and returns the stopped members.
     fn freeze(&self) -> io::Result<Vec<ProcInfo>> {
-        let deadline = Instant::now() + FREEZE_WAIT;
+        self.freeze_for(FREEZE_WAIT)
+    }
+
+    fn freeze_for(&self, limit: Duration) -> io::Result<Vec<ProcInfo>> {
+        let deadline = Instant::now() + limit;
         let mut previous: HashSet<Identity> = HashSet::new();
         loop {
             let all = snapshot()?;
@@ -453,8 +547,21 @@ impl TaskProcessTree {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn snapshot() -> io::Result<Vec<ProcInfo>> {
+    #[cfg(test)]
+    if TEST_SNAPSHOT_FAILURES
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+            remaining.checked_sub(1)
+        })
+        .is_ok()
+    {
+        return Err(io::Error::other("injected process-table snapshot failure"));
+    }
+    snapshot_os()
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
     let mut out = Vec::new();
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
@@ -525,9 +632,9 @@ fn parse_linux_stat(pid: u32, uid: u32, stat: &str) -> io::Result<Option<ProcInf
 }
 
 #[cfg(not(target_os = "linux"))]
-fn snapshot() -> io::Result<Vec<ProcInfo>> {
+fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
     let output = Command::new("/bin/ps")
-        .args(["-ww", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="])
+        .args(["-axww", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="])
         .env_clear()
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
@@ -545,7 +652,12 @@ fn snapshot() -> io::Result<Vec<ProcInfo>> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "/bin/ps output is not UTF-8"))?;
     let mut out = Vec::new();
     for line in text.lines() {
-        if let Some(info) = parse_ps_line(line)? {
+        if line
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| first.bytes().all(|byte| byte.is_ascii_digit()))
+            && let Some(info) = parse_ps_line(line)?
+        {
             out.push(info);
         }
     }
@@ -608,4 +720,151 @@ fn parse_ps_line(line: &str) -> io::Result<Option<ProcInfo>> {
         state: fields[4].to_owned(),
         start: fields[5..].join(" "),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::os::unix::process::CommandExt as _;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::{TEST_SNAPSHOT_FAILURES, TaskProcessTree};
+
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct SnapshotFailureGuard;
+
+    impl Drop for SnapshotFailureGuard {
+        fn drop(&mut self) {
+            TEST_SNAPSHOT_FAILURES.store(0, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    struct ChildGuard(Option<Child>);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(child) = &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn sh_quote(text: &str) -> String {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+
+    fn wait_for_file(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if path.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("pid file was not written: {}", path.display());
+    }
+
+    fn wait_gone(pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!process_alive(pid), "process {pid} survived cleanup");
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        let Some(pid) = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return false;
+        };
+        if rustix::process::test_kill_process(pid).is_err() {
+            return false;
+        }
+        let state = Command::new("/bin/ps")
+            .args(["-p", &pid.as_raw_nonzero().get().to_string(), "-o", "stat="])
+            .output();
+        state.is_ok_and(|output| {
+            !String::from_utf8_lossy(&output.stdout)
+                .trim_start()
+                .starts_with('Z')
+        })
+    }
+
+    #[tokio::test]
+    async fn normal_exit_cleanup_retries_transient_snapshot_and_kills_leftover() {
+        let _lock = TEST_LOCK.lock().await;
+        let _reset = SnapshotFailureGuard;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_path = dir.path().join("child.pid");
+        let script = format!(
+            "sleep 60 & echo $! > {}; exit 0",
+            sh_quote(pid_path.to_str().unwrap())
+        );
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.process_group(0);
+        let mut root = command.spawn().expect("spawn root");
+        let root_pid = root.id();
+        let tree = TaskProcessTree::new(root_pid);
+        let status = root.wait().expect("wait root");
+        assert!(status.success());
+        wait_for_file(&pid_path);
+        let child_pid: u32 = std::fs::read_to_string(&pid_path)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        assert!(process_alive(child_pid));
+        TEST_SNAPSHOT_FAILURES.store(1, std::sync::atomic::Ordering::Release);
+        tree.cleanup_after_exit().await.expect("normal cleanup");
+        wait_gone(child_pid);
+    }
+
+    #[tokio::test]
+    async fn normal_exit_cleanup_tolerates_persistent_lookup_failure_but_strict_kill_fails() {
+        let _lock = TEST_LOCK.lock().await;
+        let _reset = SnapshotFailureGuard;
+        let mut root_command = Command::new("/bin/sh");
+        root_command
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        root_command.process_group(0);
+        let mut root = root_command.spawn().expect("spawn exited root");
+        let tree = TaskProcessTree::new(root.id());
+        assert!(root.wait().expect("wait root").success());
+        TEST_SNAPSHOT_FAILURES.store(100, std::sync::atomic::Ordering::Release);
+        assert!(
+            tree.cleanup_after_exit().await.is_ok(),
+            "normal exit must not fail when the process table cannot be read"
+        );
+
+        let mut live_command = Command::new("/bin/sleep");
+        live_command
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        live_command.process_group(0);
+        let live = live_command.spawn().expect("spawn live root");
+        let live_tree = TaskProcessTree::new(live.id());
+        TEST_SNAPSHOT_FAILURES.store(100, std::sync::atomic::Ordering::Release);
+        let error = live_tree
+            .kill()
+            .await
+            .expect_err("strict cancel/timeout kill must fail closed");
+        assert!(error.kind() == io::ErrorKind::Other || error.kind() == io::ErrorKind::TimedOut);
+        let _cleanup = ChildGuard(Some(live));
+    }
 }
