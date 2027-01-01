@@ -1453,15 +1453,6 @@ pub fn box_app_data_dir(
     crate::box_paths::resolve_box_root(connector_data_dir)
 }
 
-#[cfg(test)]
-fn box_app_data_dir_in(
-    connector_data_dir: &Path,
-    data_dir_env: Option<std::ffi::OsString>,
-    home: Option<&Path>,
-) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
-    crate::box_paths::box_data_dir_in(connector_data_dir, data_dir_env, home)
-}
-
 /// Builds the live daemon box wiring for `data_dir`, discovering both
 /// installed agent programs through the real finder.
 ///
@@ -1549,6 +1540,14 @@ pub fn daemon_box_live_with_programs(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    fn box_app_data_dir_in(
+        connector_data_dir: &Path,
+        data_dir_env: Option<std::ffi::OsString>,
+        home: Option<&Path>,
+    ) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
+        crate::box_paths::box_data_dir_in(connector_data_dir, data_dir_env, home)
+    }
 
     fn owner_only(root: &Path) {
         use std::os::unix::fs::PermissionsExt as _;
