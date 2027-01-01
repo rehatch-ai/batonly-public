@@ -113,6 +113,15 @@ describe("where My agent stands", () => {
   it("says no agent when no program is found", async () => {
     expect(await readMyAgent(reads({}))).toEqual({ at: "none" });
   });
+  it("shows finish-setup for a legacy box setup record, never OpenClaw/Hermes", async () => {
+    const r = reads({ off: true, found: view([ready("openclaw")]) });
+    r.boxNeedsFinish = vi.fn(async () => true);
+    r.boxReady = vi.fn(async () => false);
+    expect(await readMyAgent(r)).toEqual({ at: "box_finish" });
+    expect(r.boxNeedsFinish).toHaveBeenCalledTimes(1);
+    expect(r.boxReady).not.toHaveBeenCalled();
+    expect(r.detect).not.toHaveBeenCalled();
+  });
   it("treats a completed box setup as ready to share without checking OpenClaw or Hermes", async () => {
     const r = reads({});
     r.boxReady = vi.fn(async () => true);

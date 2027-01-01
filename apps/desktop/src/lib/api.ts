@@ -906,6 +906,8 @@ export const api = {
   /** C15, `sharing` window only: the switch's state. */
   /** C44 part 2 (`sharing` only): "See why": the main window on Settings, Sharing, which says the cause. */
   sharingSeeWhy: () => invoke<void>("sharing_see_why"),
+  /** Legacy box setup prompt, `sharing` window only: "Continue": `main` opens on the box setup screen. */
+  sharingShowBoxSetup: () => invoke<void>("sharing_show_box_setup"),
   /** Item 895, `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
   sharingShowCheck: () => invoke<void>("sharing_show_check"),
   sharingSixWords: () => invoke<{ on: boolean }>("sharing_six_words"),

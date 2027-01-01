@@ -113,9 +113,11 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
             .get("openclaw")
             .is_some_and(|o| o.get("program") == Some(&Value::Bool(true)) && ok(o)),
         RuntimeChoice::Hermes => detected.get("hermes").is_some_and(ok),
-        RuntimeChoice::Boxed => detected
-            .get("boxed")
-            .is_some_and(|b| b.is_object() && b.get("agent").is_some_and(Value::is_string)),
+        RuntimeChoice::Boxed => detected.get("boxed").is_some_and(|b| {
+            b.is_object()
+                && b.get("agent").is_some_and(Value::is_string)
+                && b.get("needs_finish") != Some(&Value::Bool(true))
+        }),
     }
 }
 
@@ -123,6 +125,11 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
 /// one in the fixed order, OpenClaw then Hermes (as `PROGRAM_ORDER` and
 /// `canShare` in the app).
 pub(crate) fn pick(detected: &Value) -> Option<RuntimeChoice> {
+    // A legacy box setup record needs finishing first: never fall back to
+    // OpenClaw/Hermes while it exists.
+    if boxed_needs_finish(detected) {
+        return None;
+    }
     [
         RuntimeChoice::Boxed,
         RuntimeChoice::Openclaw,
@@ -130,6 +137,14 @@ pub(crate) fn pick(detected: &Value) -> Option<RuntimeChoice> {
     ]
     .into_iter()
     .find(|r| ready(detected, *r))
+}
+
+/// Whether `share_detect` reported a readable legacy box setup record that
+/// needs finishing before the boxed runtime can start.
+fn boxed_needs_finish(detected: &Value) -> bool {
+    detected
+        .get("boxed")
+        .is_some_and(|b| b.get("needs_finish") == Some(&Value::Bool(true)))
 }
 
 /// The program a first turn-on sets up (C44 part 2b, Steerer's ruling B):
@@ -142,6 +157,9 @@ pub(crate) fn pick_for(
     detected: &Value,
     chosen: Option<RuntimeChoice>,
 ) -> Result<RuntimeChoice, DecideError> {
+    if boxed_needs_finish(detected) {
+        return Err(nothing_ready(detected));
+    }
     match chosen {
         None => pick(detected).ok_or_else(|| nothing_ready(detected)),
         Some(c) if ready(detected, c) => Ok(c),
@@ -477,7 +495,9 @@ async fn openclaw_taken(place: &Place) -> Taken {
 pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
     let mut e = DecideError::code(NOTHING_READY);
     let found = |k: &str| detected.get(k).is_some_and(|v| !v.is_null());
-    let runtime = if found("openclaw") {
+    let runtime = if boxed_needs_finish(detected) {
+        Some("boxed")
+    } else if found("openclaw") {
         Some("openclaw")
     } else if found("hermes") {
         Some("hermes")
@@ -514,6 +534,24 @@ pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
 pub fn sharing_show_check<R: tauri::Runtime>(webview: tauri::Webview<R>) -> Result<(), IpcError> {
     windows::require(&webview, Window::Sharing)?;
     crate::background::open(webview.app_handle(), crate::notices::Target::ShareCheck);
+    Ok(())
+}
+
+/// "Continue" on the box setup prompt ("Set up sharing once"): the main
+/// window opens on the setup screen so the owner can finish a legacy setup
+/// record. `sharing` only; opens a page and changes nothing.
+///
+/// # Errors
+///
+/// `wrong_window`.
+// Tauri commands receive owned arguments by design.
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn sharing_show_box_setup<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+) -> Result<(), IpcError> {
+    windows::require(&webview, Window::Sharing)?;
+    crate::background::open(webview.app_handle(), crate::notices::Target::BoxSetup);
     Ok(())
 }
 

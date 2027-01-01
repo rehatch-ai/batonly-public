@@ -989,7 +989,9 @@ export type OpenTarget =
   | { kind: "inbox" }
   | { kind: "sharing_settings" }
   /** Item 895: "Is everything ready?" (`ShareAgain` at its check); only from the `sharing` window's "Show these settings". */
-  | { kind: "share_check" };
+  | { kind: "share_check" }
+  /** The box setup screen, for finishing a legacy setup record; only from the `sharing` window's "Continue". */
+  | { kind: "box_setup" };
 
 /** Something about the tray for the window to say (or, with `ready`, to stop saying). */
 export interface BackgroundNote {

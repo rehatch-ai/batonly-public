@@ -437,6 +437,9 @@
         // Item 895: "Show these settings" in the sharing window. "Is everything ready?" with its check, never over another
         // dialog or a share screen (then the window is only in front).
         if (share === null && !showSettings && document.querySelector("dialog[open]") === null) share = "again";
+      } else if (opened.open === "box_setup") {
+        // A legacy box setup record: "Continue" opens the setup screen, never over another dialog or share screen.
+        if (share === null && !showSettings && document.querySelector("dialog[open]") === null) view = "box-setup";
       }
     } catch {
       // The window is in front; the inbox shows the task.
@@ -845,12 +848,13 @@
 
   <!-- C44 part 3a: the one way in to sharing ("My agent", C46's emptyAgent until C46 builds its page), shown with or
        without a task selected. Read again each time a share screen or Settings closes. -->
-  {#if share === null && !showSettings}
+  {#if share === null && !showSettings && view !== "box-setup"}
     <MyAgentStart
       platform={platformOf(navigator.userAgent)}
       backend={info?.backend}
       hasCards={!allEmpty(owner) || !!handLine}
-      onHandOver={handOver} />
+      onHandOver={handOver}
+      openBoxSetup={() => (view = "box-setup")} />
   {/if}
   <main class="body">
     <SideList {view} {people} onView={(v) => (view = v)} onSettings={() => (showSettings = true)} />

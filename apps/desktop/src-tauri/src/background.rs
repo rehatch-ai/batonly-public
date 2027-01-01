@@ -1149,7 +1149,10 @@ fn show_quietly<R: Runtime>(app: &AppHandle<R>) {
 /// open for [`QUESTION_LOOK_FOR`]. Settings, Sharing (#1316) and "Is
 /// everything ready?" (`Target::ShareCheck`, item 895).
 pub(crate) fn held_back_by_a_question(target: Option<&Target>) -> bool {
-    matches!(target, Some(Target::SharingSettings | Target::ShareCheck))
+    matches!(
+        target,
+        Some(Target::SharingSettings | Target::ShareCheck | Target::BoxSetup)
+    )
 }
 
 /// What [`Background::take_target_unless_asking`] gave.

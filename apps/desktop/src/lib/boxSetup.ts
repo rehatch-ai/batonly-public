@@ -44,6 +44,8 @@ export type BoxSetupRecord = {
   complete: boolean;
   agent: "claude-code" | "codex" | null;
   version: string | null;
+  /** A readable legacy/incomplete completed record that needs finishing first. */
+  needs_finish: boolean;
 };
 
 export type BoxSetupView = {

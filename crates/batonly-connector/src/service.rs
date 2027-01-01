@@ -55,7 +55,9 @@ const FALLBACK_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// Variables copied into the unit from the installing shell when set: they
 /// choose which OpenClaw the connector fronts, as in a terminal run.
 const COPIED_VARS: &[&str] = &["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "HERMES_HOME"];
-/// Variables the unit sets itself; `--env` may not name them.
+/// Variables the service manages itself; `--env` may not name them. The
+/// data directory is passed with `--data-dir` (never through
+/// `BATONLY_DATA_DIR`, which can also name the box data folder).
 const SET_VARS: &[&str] = &["BATONLY_DATA_DIR", "PATH"];
 /// How long to wait for a booted-out job to go before loading it again:
 /// past `ExitTimeOut`.
@@ -284,13 +286,16 @@ pub struct ServiceSpec {
     pub exe: PathBuf,
     /// The data directory, absolute.
     pub data_dir: PathBuf,
-    /// Environment, sorted by name; `BATONLY_DATA_DIR` and `PATH` included.
+    /// Environment, sorted by name; `PATH` and copied variables included.
+    /// `BATONLY_DATA_DIR` is never written: the data directory is passed by
+    /// `--data-dir`, so an installed unit cannot collide with the box root.
     pub env: Vec<(String, String)>,
 }
 
 impl ServiceSpec {
     /// Check and complete: absolute paths, no control characters, and the
-    /// environment with `BATONLY_DATA_DIR` set to the data directory.
+    /// environment without `BATONLY_DATA_DIR` (the data directory is passed
+    /// with `--data-dir`).
     ///
     /// # Errors
     ///
@@ -307,10 +312,6 @@ impl ServiceSpec {
             text_of(p)?;
         }
         env.retain(|(k, _)| k != "BATONLY_DATA_DIR");
-        env.push((
-            "BATONLY_DATA_DIR".to_owned(),
-            text_of(&data_dir)?.to_owned(),
-        ));
         for (k, v) in &env {
             check_env_name(k)?;
             if has_control(v) {
@@ -3792,10 +3793,15 @@ pub fn spec_for(
     for k in vars {
         check_env_name(k)?;
         if SET_VARS.contains(&k.as_str()) || COPIED_VARS.contains(&k.as_str()) {
+            let why = if k == "BATONLY_DATA_DIR" {
+                "the service passes the data directory itself; leave it out"
+            } else {
+                "the service sets it itself; leave it out"
+            };
             return Err(ServiceError::bad_env(
                 k,
                 "set_by_service",
-                format!("--env {k}: the service sets {k} itself; leave it out"),
+                format!("--env {k}: {why}"),
             ));
         }
         let v = std::env::var(k)

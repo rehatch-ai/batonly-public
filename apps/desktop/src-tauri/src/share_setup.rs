@@ -942,6 +942,14 @@ async fn detect_with(
             "agent": agent.id(),
             "version": info.version,
         }),
+        // A completed legacy record without a usable program (for example
+        // one written before `program` existed) is readable, but not ready:
+        // the UI shows it needs finishing, never the OpenClaw/Hermes fallback.
+        (true, Some(agent), None) => json!({
+            "agent": agent.id(),
+            "version": info.version,
+            "needs_finish": true,
+        }),
         _ => Value::Null,
     };
     // #1490: whether the folder is set up already, by the same test

@@ -15,6 +15,7 @@
   import { shareFlowApi } from "../lib/shareFlowApi";
   import { shareSetupApi } from "../lib/shareSetupApi";
   import { rereadLater } from "../lib/rereadLater";
+  import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "../lib/boxSetup";
   import {
     CHECK_AGAIN,
     LOOKING,
@@ -37,11 +38,13 @@
     platform,
     backend,
     onHandOver,
+    openBoxSetup = () => {},
     hasCards = false,
     reads = {
       running: shareFlowApi.showsSharing,
       setUpOff: shareFlowApi.canSetUpAgain,
-      boxReady: () => api.boxSetupRecord().then((r) => r.complete === true),
+      boxReady: () => api.boxSetupRecord().then((r) => r?.complete === true),
+      boxNeedsFinish: () => api.boxSetupRecord().then((r) => r?.needs_finish === true),
       detect: shareSetupApi.detect,
     },
     anybody = async () => {
@@ -61,6 +64,8 @@
      * running, "What your agent offers" opens the `sharing` window on the offer screen (C44 part 2, Dee's rule).
      */
     onHandOver: (to: "where" | "again") => void;
+    /** Opens the main window's box setup screen to finish a legacy setup record. */
+    openBoxSetup?: () => void;
     /** A card is in any of the three groups (C89): the "No cards right now" line goes. */
     hasCards?: boolean;
     reads?: MyAgentReads;
@@ -235,6 +240,9 @@
         onclick={() => void (now?.at !== "ready" ? offers(openTurnOn) : offers())}
         data-testid="my-agent-offers">{OFFERS}</button>
       {#if openFailed}<FailureBox failure={openFailed} onFix={() => void offers(retry)} testid="my-agent-open-failed" />{/if}
+    {:else if now.at === "box_finish"}
+      <h2 data-testid="my-agent-title">{BOX_SETUP_TITLE}</h2>
+      <button class="primary" onclick={() => openBoxSetup()} data-testid="my-agent-box-setup">{BOX_SETUP_CONTINUE}</button>
     {:else if now.at === "off"}
       <!-- C52: the one switch: "Sharing is off. …" and "Turn sharing on" (today's "Turn sharing on" screen). -->
       <div data-testid="my-agent-off"><SharingSwitch onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} /></div>
