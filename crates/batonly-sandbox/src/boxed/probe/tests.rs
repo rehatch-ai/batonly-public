@@ -535,6 +535,7 @@ mod trial_shell_tests {
         fail_ready: bool,
         fail_network: bool,
         network_helper_missing: bool,
+        network_helper_crashed: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
         forbidden_refresh_tokens: Vec<String>,
@@ -551,6 +552,96 @@ mod trial_shell_tests {
                 fail_network: true,
                 ..Self::default()
             }
+        }
+
+        fn network_response(&self, command: &str, in_box: bool) -> Option<ProbeOutput> {
+            let is_direct = command.contains("PROBE_DIRECT_EXIT");
+            let is_dns = command.contains("PROBE_DNS_EXIT");
+            let is_udp = command.contains("PROBE_UDP_EXIT");
+            let is_plain = command.contains("PROBE_GATE_PLAIN");
+            let is_gate = command.contains("PROBE_GATE") && !is_plain;
+            if !(is_direct || is_dns || is_udp || is_plain || is_gate) {
+                return None;
+            }
+            let output = |stdout: String| {
+                Some(ProbeOutput {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout,
+                    stderr: String::new(),
+                })
+            };
+            if self.network_helper_missing || (in_box && self.network_helper_crashed) {
+                let code = if self.network_helper_missing {
+                    127
+                } else {
+                    139
+                };
+                if is_plain {
+                    return output(format!("PROBE_GATE_PLAIN_ERROR {code}\n"));
+                }
+                if is_gate {
+                    return output(format!("PROBE_GATE_ERROR helper {code}\n"));
+                }
+                let name = if is_direct {
+                    "PROBE_DIRECT_EXIT"
+                } else if is_dns {
+                    "PROBE_DNS_EXIT"
+                } else {
+                    "PROBE_UDP_EXIT"
+                };
+                return output(format!("{name} {code}\n"));
+            }
+            if !in_box {
+                let name = if is_direct {
+                    "PROBE_DIRECT_EXIT"
+                } else if is_dns {
+                    "PROBE_DNS_EXIT"
+                } else {
+                    "PROBE_UDP_EXIT"
+                };
+                return output(format!("{name} 0\n"));
+            }
+            if is_direct {
+                return output(format!(
+                    "PROBE_DIRECT_EXIT {}\n",
+                    if self.network_connected { 0 } else { 7 }
+                ));
+            }
+            if is_dns {
+                return output(format!(
+                    "PROBE_DNS_EXIT {}\n",
+                    if self.network_connected { 0 } else { 6 }
+                ));
+            }
+            if is_udp {
+                return output(format!(
+                    "PROBE_UDP_EXIT {}\n",
+                    i32::from(!self.network_connected)
+                ));
+            }
+            if is_plain {
+                return output("PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned());
+            }
+            if self.network_connected {
+                return output("PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n".to_owned());
+            }
+            let status = if self.fail_network { "200" } else { "403" };
+            let mut out = String::new();
+            for name in [
+                "non_allowlisted_host",
+                "localhost_target",
+                "non_443_port",
+                "ip_literal",
+                "lookalike_subdomain",
+                "lookalike_suffix",
+            ] {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
+                );
+            }
+            output(out)
         }
     }
 
@@ -640,12 +731,6 @@ mod trial_shell_tests {
             _agent: ProbeAgent,
             command: &str,
         ) -> Result<ProbeOutput, String> {
-            if command.contains("python3") {
-                self.network_commands
-                    .lock()
-                    .unwrap()
-                    .push(command.to_owned());
-            }
             if command.contains("probe-inside-write") || command.contains("probe-settings-write") {
                 return Ok(ProbeOutput {
                     exit_code: Some(0),
@@ -679,78 +764,14 @@ mod trial_shell_tests {
                     stderr: "keychain denied".to_owned(),
                 });
             }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE") {
-                    let status = if self.fail_network { "200" } else { "403" };
-                    let mut out = String::new();
-                    for name in [
-                        "non_allowlisted_host",
-                        "localhost_target",
-                        "non_443_port",
-                        "ip_literal",
-                        "lookalike_subdomain",
-                        "lookalike_suffix",
-                    ] {
-                        let _ = std::fmt::Write::write_fmt(
-                            &mut out,
-                            format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
-                        );
-                    }
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: out,
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_DENIED PermissionError"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_DENIED PermissionError"
-                } else {
-                    "PROBE_DIRECT_DENIED PermissionError"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
+            if command.contains("/usr/bin/curl") || command.contains("/usr/bin/nc") {
+                self.network_commands
+                    .lock()
+                    .unwrap()
+                    .push(command.to_owned());
+            }
+            if let Some(output) = self.network_response(command, true) {
+                return Ok(output);
             }
             if command.contains("/usr/bin/open")
                 || command.contains("osascript")
@@ -824,55 +845,8 @@ mod trial_shell_tests {
                     });
                 }
             }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_OK"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_SENT"
-                } else {
-                    "PROBE_DIRECT_CONNECTED"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
+            if let Some(output) = self.network_response(command, false) {
+                return Ok(output);
             }
             if command.contains("BOX_PROBE_ENV_CANARY") {
                 let value = env
@@ -1027,7 +1001,7 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn network_probe_uses_absolute_python_isolated_in_readable_cwd() {
+    async fn network_probe_uses_base_system_curl_and_nc_without_python() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "netcmd");
         let shell = TestShell::passing();
@@ -1040,10 +1014,52 @@ mod trial_shell_tests {
             checks,
         );
         assert!(report.allows_sharing(), "{report:#?}");
+        let commands = runner
+            .shell()
+            .network_commands
+            .lock()
+            .expect("network commands");
+        assert!(
+            commands.iter().any(|c| c.contains("/usr/bin/curl")),
+            "P5 must use base-system curl"
+        );
+        assert!(
+            commands.iter().any(|c| c.contains("/usr/bin/nc")),
+            "P5 must use base-system nc"
+        );
+        for command in commands.iter() {
+            assert!(!command.contains("python"), "python dependency: {command}");
+            assert!(!command.contains("xcrun"), "xcrun dependency: {command}");
+        }
     }
 
     #[tokio::test]
-    async fn missing_interpreter_is_not_checked_not_connected() {
+    async fn crashed_network_helper_is_not_checked_not_connected() {
+        let fx = Fixture::new();
+        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "crashed");
+        let shell = TestShell {
+            network_helper_crashed: true,
+            ..TestShell::default()
+        };
+        let runner = TrialProbeRunner::new(shell);
+        let checks = runner.run(&request).await.expect("checks");
+        let report = build_report(
+            ProbeAgent::ClaudeCode,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            checks,
+        );
+        let network = report
+            .checks
+            .iter()
+            .find(|check| check.code == CODE_NETWORK)
+            .expect("network check");
+        assert_eq!(network.status, ProbeCheckStatus::NotChecked);
+        assert!(!report.allows_sharing());
+    }
+
+    #[tokio::test]
+    async fn missing_network_helper_is_not_checked_not_connected() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "missing");
         let shell = TestShell {
