@@ -6,7 +6,7 @@
 //! process-group runner implements; tests use a fake that records process
 //! group termination.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{OwnedMutexGuard, RwLock, watch};
 
 /// The default grace period between a graceful stop and a forced kill, and
 /// between a forced kill and giving up on the runner's exit notification.
@@ -197,12 +197,40 @@ pub struct BoxTaskRun {
     inner: Arc<Inner>,
 }
 
+#[derive(Default)]
+struct RunCoord {
+    stops: HashMap<TaskKey, watch::Sender<Option<StopMode>>>,
+    erasing: HashSet<String>,
+}
+
 struct Inner {
     root: PathBuf,
     runner: Arc<dyn TaskRunner>,
     stop_grace: Duration,
     limits: TaskLimits,
-    stops: Mutex<HashMap<TaskKey, watch::Sender<Option<StopMode>>>>,
+    coord: Mutex<RunCoord>,
+    friend_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
+    erase_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// Holds a friend's erase mark until the erase finishes or fails, so a task
+/// started at the same time either stops before its folder is removed or
+/// starts after the erase. Also serialises concurrent erases of one friend.
+pub(crate) struct EraseGuard {
+    inner: Arc<Inner>,
+    friend_id: String,
+    _erase_lock: OwnedMutexGuard<()>,
+}
+
+impl Drop for EraseGuard {
+    fn drop(&mut self) {
+        self.inner
+            .coord
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .erasing
+            .remove(&self.friend_id);
+    }
 }
 
 impl BoxTaskRun {
@@ -247,9 +275,100 @@ impl BoxTaskRun {
                 runner,
                 stop_grace,
                 limits,
-                stops: Mutex::new(HashMap::new()),
+                coord: Mutex::new(RunCoord::default()),
+                friend_locks: Mutex::new(HashMap::new()),
+                erase_locks: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    fn friend_lock(&self, friend_id: &str) -> Arc<RwLock<()>> {
+        self.inner
+            .friend_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(friend_id.to_owned())
+            .or_insert_with(|| Arc::new(RwLock::new(())))
+            .clone()
+    }
+
+    fn erase_lock(&self, friend_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner
+            .erase_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(friend_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Mark `friend_id` as being erased, block new runs and stop the ones
+    /// already running. The returned guard clears the mark when dropped.
+    ///
+    /// # Errors
+    ///
+    /// The friend id is unsafe, or another erase is already in progress.
+    pub(crate) async fn begin_erase_friend(
+        &self,
+        friend_id: &str,
+    ) -> Result<EraseGuard, TaskError> {
+        validate_component(friend_id).map_err(|()| {
+            TaskError::InvalidName(format!("friend id {friend_id:?} is not a safe folder name"))
+        })?;
+        let erase_lock = self.erase_lock(friend_id);
+        let erase_guard = erase_lock.lock_owned().await;
+        let mut coord = self
+            .inner
+            .coord
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !coord.erasing.insert(friend_id.to_owned()) {
+            return Err(TaskError::AlreadyRunning(format!(
+                "the friend {friend_id:?} is already being erased"
+            )));
+        }
+        for ((friend, _task), sender) in &coord.stops {
+            if friend == friend_id {
+                sender.send_replace(Some(StopMode::Kill));
+            }
+        }
+        drop(coord);
+        Ok(EraseGuard {
+            inner: Arc::clone(&self.inner),
+            friend_id: friend_id.to_owned(),
+            _erase_lock: erase_guard,
+        })
+    }
+
+    /// Finish an erase begun by [`Self::begin_erase_friend`]: wait for every
+    /// running task of the friend to end, then remove the friend's whole task
+    /// folder (records, results and work folders).
+    ///
+    /// # Errors
+    ///
+    /// Another running task service still holds a live task for the friend,
+    /// or removing the folder fails.
+    pub(crate) async fn finish_erase_friend(&self, guard: EraseGuard) -> Result<(), TaskError> {
+        let friend_id = guard.friend_id.clone();
+        let lock = self.friend_lock(&friend_id);
+        let _write = lock.write().await;
+        let friend = self.friend_dir(&friend_id)?;
+        verify_no_live_task_locks(&friend)?;
+        remove_friend_dir(&friend)?;
+        drop(guard);
+        Ok(())
+    }
+
+    /// Erase all box task data for `friend_id`: stop and wait for any active
+    /// task of theirs, then remove `run/friends/<friend_id>`.
+    ///
+    /// # Errors
+    ///
+    /// The friend id is unsafe, another running task service has a live task
+    /// for the friend, or removing the folder fails.
+    pub async fn erase_friend(&self, friend_id: &str) -> Result<(), TaskError> {
+        let guard = self.begin_erase_friend(friend_id).await?;
+        self.finish_erase_friend(guard).await
     }
 
     /// The friend's isolated folder.
@@ -297,12 +416,12 @@ impl BoxTaskRun {
     /// The friend and task are not currently registered as running.
     pub fn stop(&self, friend_id: &str, task_id: &str, mode: StopMode) -> Result<(), TaskError> {
         let key: TaskKey = (friend_id.to_string(), task_id.to_string());
-        let stops = self
+        let coord = self
             .inner
-            .stops
+            .coord
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(sender) = stops.get(&key) else {
+        let Some(sender) = coord.stops.get(&key) else {
             return Err(TaskError::TaskNotFound(format!("{friend_id}/{task_id}")));
         };
         sender.send_replace(Some(mode));
@@ -334,6 +453,20 @@ impl BoxTaskRun {
         validate_component(&task_id).map_err(|()| {
             TaskError::InvalidName(format!("task id {task_id:?} is not a safe folder name"))
         })?;
+        let friend_lock = self.friend_lock(&friend_id);
+        let _friend_guard = friend_lock.read().await;
+        if self
+            .inner
+            .coord
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .erasing
+            .contains(&friend_id)
+        {
+            return Err(TaskError::AlreadyRunning(format!(
+                "the friend {friend_id:?} is being erased"
+            )));
+        }
 
         if raw_attachments.len() > self.inner.limits.max_attachment_files {
             return Err(TaskError::LimitExceeded(format!(
@@ -394,8 +527,13 @@ impl BoxTaskRun {
             }
             Err(err) => return Err(err),
         };
-        drop(lock_file);
-        let _reservation = Reservation { path: lock_path };
+        if lock_file.try_lock().is_err() {
+            return Err(TaskError::TaskExists(task_id));
+        }
+        let _reservation = Reservation {
+            path: lock_path,
+            file: Some(lock_file),
+        };
         if record_path.exists() {
             return Err(TaskError::TaskExists(task_id));
         }
@@ -450,23 +588,27 @@ impl BoxTaskRun {
         }
 
         let key: TaskKey = (friend_id.clone(), task_id.clone());
-        if self
-            .inner
-            .stops
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&key)
-        {
-            let _ = remove_dir_all_if_exists(&task_root);
-            return Err(TaskError::AlreadyRunning(format!("{friend_id}/{task_id}")));
-        }
-
         let (stop_tx, mut stop_rx) = watch::channel(None);
-        self.inner
-            .stops
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), stop_tx);
+        {
+            let mut coord = self
+                .inner
+                .coord
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if coord.erasing.contains(&friend_id) {
+                drop(coord);
+                let _ = remove_dir_all_if_exists(&task_root);
+                return Err(TaskError::AlreadyRunning(format!(
+                    "the friend {friend_id:?} is being erased"
+                )));
+            }
+            if coord.stops.contains_key(&key) {
+                drop(coord);
+                let _ = remove_dir_all_if_exists(&task_root);
+                return Err(TaskError::AlreadyRunning(format!("{friend_id}/{task_id}")));
+            }
+            coord.stops.insert(key.clone(), stop_tx);
+        }
         let _registration = StopRegistration {
             inner: &self.inner,
             key,
@@ -640,21 +782,75 @@ struct StopRegistration<'a> {
 impl Drop for StopRegistration<'_> {
     fn drop(&mut self) {
         self.inner
-            .stops
+            .coord
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .stops
             .remove(&self.key);
     }
 }
 
 struct Reservation {
     path: PathBuf,
+    file: Option<std::fs::File>,
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        drop(self.file.take());
         let _ = remove_file_if_exists(&self.path);
     }
+}
+
+/// Refuse to remove a friend folder while another task service still holds a
+/// live task lock inside it.
+fn verify_no_live_task_locks(friend: &Path) -> Result<(), TaskError> {
+    let records = friend.join("records");
+    let entries = match std::fs::read_dir(&records) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(TaskError::Io(err)),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().ends_with(".lock") {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(TaskError::UnsafePath(format!(
+                "task lock is not a regular file: {}",
+                path.display()
+            )));
+        }
+        if batonly_relay_client::device_dir::is_locked(&path) {
+            return Err(TaskError::AlreadyRunning(
+                "a task of this friend is still running".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn remove_friend_dir(friend: &Path) -> Result<(), TaskError> {
+    let meta = match std::fs::symlink_metadata(friend) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(TaskError::Io(err)),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(TaskError::UnsafePath(format!(
+            "friend folder is not a plain folder: {}",
+            friend.display()
+        )));
+    }
+    remove_dir_all_if_exists(friend)?;
+    if let Some(parent) = friend.parent() {
+        sync_directory(parent)?;
+    }
+    Ok(())
 }
 
 fn validate_component(component: &str) -> Result<(), ()> {
