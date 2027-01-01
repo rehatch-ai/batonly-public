@@ -27,6 +27,8 @@ use batonly_sandbox::boxed::{
     NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, PreparedBox, SignIn, SignInContext,
     SignInState, Skills,
 };
+#[cfg(unix)]
+use batonly_sandbox::process_tree::TaskProcessTree;
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
@@ -305,8 +307,8 @@ impl RunningTask {
 }
 
 struct RunningInner {
-    child: Option<Child>,
     guard: ChildGuard,
+    child: Option<Child>,
     writer: Option<JoinHandle<()>>,
     stdout: Option<JoinHandle<Capture>>,
     stderr: Option<JoinHandle<Capture>>,
@@ -330,8 +332,9 @@ impl Drop for RunningInner {
         if let Some(mut gate) = self.gate.take() {
             let _ = gate.release();
         }
-        // `guard` drops after this and kills the process group; `child` has
-        // kill_on_drop, so the direct child goes too.
+        // Fields drop in declaration order: `guard` drops first, while
+        // `child` is still alive, and kills the whole task process tree;
+        // `child` has kill_on_drop as a backstop for the direct child.
     }
 }
 
@@ -1392,6 +1395,9 @@ async fn wait_inner(
         WaitOutcome::Exited(Err(error)) => Err(RunnerError::Io(format!(
             "waiting for claude failed: {error}"
         ))),
+        WaitOutcome::CleanupFailed(error) => Err(RunnerError::Io(format!(
+            "cleaning up claude process tree failed: {error}"
+        ))),
         WaitOutcome::TimedOut => {
             let message = format!(
                 "claude timed out after {} ms",
@@ -1494,6 +1500,7 @@ fn best_effort_parse(stdout: &str, truncated: bool) -> Option<ParsedOutput> {
 
 enum WaitOutcome {
     Exited(io::Result<std::process::ExitStatus>),
+    CleanupFailed(io::Error),
     TimedOut,
     Stopped(StopReason),
 }
@@ -1506,8 +1513,10 @@ async fn wait_for_child(
 ) -> WaitOutcome {
     let initial_stop = *stop_rx.borrow();
     if let Some(reason) = initial_stop {
-        stop_and_reap(child, guard, reason).await;
-        return WaitOutcome::Stopped(reason);
+        return match stop_and_reap(child, guard, reason).await {
+            Ok(()) => WaitOutcome::Stopped(reason),
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        };
     }
     let deadline = tokio::time::sleep(*timeout);
     tokio::pin!(deadline);
@@ -1520,24 +1529,29 @@ async fn wait_for_child(
         }
     };
     match outcome {
-        WaitOutcome::Exited(result) => {
-            guard.kill();
-            WaitOutcome::Exited(result)
-        }
-        WaitOutcome::TimedOut => {
-            stop_and_reap(child, guard, StopReason::Cancel).await;
-            WaitOutcome::TimedOut
-        }
-        WaitOutcome::Stopped(reason) => {
-            stop_and_reap(child, guard, reason).await;
-            WaitOutcome::Stopped(reason)
-        }
+        WaitOutcome::Exited(result) => match guard.kill_async().await {
+            Ok(()) => WaitOutcome::Exited(result),
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        },
+        WaitOutcome::TimedOut => match stop_and_reap(child, guard, StopReason::Cancel).await {
+            Ok(()) => WaitOutcome::TimedOut,
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        },
+        WaitOutcome::Stopped(reason) => match stop_and_reap(child, guard, reason).await {
+            Ok(()) => WaitOutcome::Stopped(reason),
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        },
+        WaitOutcome::CleanupFailed(error) => WaitOutcome::CleanupFailed(error),
     }
 }
 
-async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason) {
+async fn stop_and_reap(
+    child: &mut Child,
+    guard: &ChildGuard,
+    reason: StopReason,
+) -> io::Result<()> {
     if reason == StopReason::Stop {
-        guard.terminate();
+        let _ = guard.terminate();
         let sleep = tokio::time::sleep(STOP_GRACE);
         tokio::pin!(sleep);
         let mut reaped = false;
@@ -1547,17 +1561,18 @@ async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason
             }
             () = &mut sleep => {}
         }
-        guard.kill();
+        let cleanup = guard.kill_async().await;
         if !reaped {
             let _ = child.start_kill();
             let _ = child.wait().await;
         }
+        cleanup
     } else {
-        guard.kill();
+        let cleanup = guard.kill_async().await;
         let _ = child.start_kill();
         let _ = child.wait().await;
+        cleanup
     }
-    guard.kill();
 }
 
 async fn join_or_abort<T>(mut handle: JoinHandle<T>, wait: Duration) -> Option<T> {
@@ -1573,17 +1588,16 @@ async fn join_or_abort<T>(mut handle: JoinHandle<T>, wait: Duration) -> Option<T
 
 struct ChildGuard {
     #[cfg(unix)]
-    pgid: Option<rustix::process::Pid>,
+    tree: Option<TaskProcessTree>,
 }
 
 impl ChildGuard {
     fn new(process_id: Option<u32>) -> Self {
         #[cfg(unix)]
         {
-            let pgid = process_id
-                .and_then(|raw| i32::try_from(raw).ok())
-                .and_then(rustix::process::Pid::from_raw);
-            Self { pgid }
+            Self {
+                tree: process_id.map(TaskProcessTree::new),
+            }
         }
         #[cfg(not(unix))]
         {
@@ -1592,28 +1606,34 @@ impl ChildGuard {
         }
     }
 
-    fn terminate(&self) {
+    fn terminate(&self) -> io::Result<()> {
         #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
+        if let Some(tree) = &self.tree {
+            return tree.request_stop();
         }
-        #[cfg(not(unix))]
-        let _ = self;
+        Ok(())
     }
 
-    fn kill(&self) {
+    async fn kill_async(&self) -> io::Result<()> {
         #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+        if let Some(tree) = &self.tree {
+            return tree.kill().await;
         }
-        #[cfg(not(unix))]
-        let _ = self;
+        Ok(())
+    }
+
+    fn kill_blocking(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(tree) = &self.tree {
+            return tree.kill_blocking();
+        }
+        Ok(())
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        self.kill();
+        let _ = self.kill_blocking();
     }
 }
 

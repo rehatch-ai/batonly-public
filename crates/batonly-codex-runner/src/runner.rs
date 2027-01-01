@@ -34,6 +34,8 @@ use batonly_sandbox::boxed::{
     NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, NoRealBoxSkills, SignIn, SignInContext,
     SignInState, Skills,
 };
+#[cfg(unix)]
+use batonly_sandbox::process_tree::TaskProcessTree;
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
 
@@ -584,6 +586,7 @@ impl CodexRunner {
             RunnerError::Spawn(format!("{}: {e}", prepared.command.program.display()))
         })?;
         let pid = child.id();
+        let tree = TreeGuard::new(pid);
 
         if let Some(mut stdin) = child.stdin.take() {
             let prompt = task.text.clone().into_bytes();
@@ -620,22 +623,39 @@ impl CodexRunner {
         let (status, timed_out, stopped) = match outcome {
             Wait::Exited(Ok(status)) => {
                 // The leader is reaped, but a command it left in its process
-                // group must not outlive the task. If the group is already
-                // empty this is a harmless ESRCH.
-                stop_group(pid);
+                // group or tree must not outlive the task.
+                if let Err(error) = tree.kill().await {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io("cleaning up agent process tree", error));
+                }
                 (Some(status), false, false)
             }
             Wait::Exited(Err(e)) => {
-                stop_group(pid);
+                let cleanup = tree.kill().await;
                 drain_tasks(&mut out_task, &mut err_task).await;
+                if let Err(error) = cleanup {
+                    return Err(RunnerError::io("cleaning up agent process tree", error));
+                }
                 return Err(RunnerError::io("waiting for agent", e));
             }
             Wait::TimedOut => {
-                terminate_group(pid, &mut child, self.kill_grace).await;
+                if let Err(error) = terminate_tree(&tree, &mut child, self.kill_grace).await {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io(
+                        "cleaning up timed-out agent process tree",
+                        error,
+                    ));
+                }
                 (None, true, false)
             }
             Wait::Cancelled => {
-                terminate_group(pid, &mut child, self.kill_grace).await;
+                if let Err(error) = terminate_tree(&tree, &mut child, self.kill_grace).await {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io(
+                        "cleaning up cancelled agent process tree",
+                        error,
+                    ));
+                }
                 (None, false, true)
             }
         };
@@ -1380,41 +1400,70 @@ async fn wait_for_stop(mut receiver: watch::Receiver<bool>) {
     }
 }
 
-async fn terminate_group(pid: Option<u32>, child: &mut tokio::process::Child, grace: Duration) {
+struct TreeGuard {
     #[cfg(unix)]
-    {
-        signal_group(pid, rustix::process::Signal::TERM);
-        let exited = wait_until_exit(child, grace).await;
-        signal_group(pid, rustix::process::Signal::KILL);
-        if !exited {
-            let _ = child.start_kill();
-            let _ = wait_until_exit(child, Duration::from_secs(2)).await;
+    tree: Option<TaskProcessTree>,
+}
+
+impl TreeGuard {
+    fn new(process_id: Option<u32>) -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                tree: process_id.map(TaskProcessTree::new),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = process_id;
+            Self {}
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        let _ = grace;
+
+    fn request_stop(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(tree) = &self.tree {
+            return tree.request_stop();
+        }
+        Ok(())
+    }
+
+    async fn kill(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(tree) = &self.tree {
+            return tree.kill().await;
+        }
+        Ok(())
+    }
+
+    fn kill_blocking(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(tree) = &self.tree {
+            return tree.kill_blocking();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        let _ = self.kill_blocking();
+    }
+}
+
+async fn terminate_tree(
+    tree: &TreeGuard,
+    child: &mut tokio::process::Child,
+    grace: Duration,
+) -> io::Result<()> {
+    let _ = tree.request_stop();
+    let exited = wait_until_exit(child, grace).await;
+    let cleanup = tree.kill().await;
+    if !exited {
         let _ = child.start_kill();
         let _ = wait_until_exit(child, Duration::from_secs(2)).await;
     }
-}
-
-fn stop_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    signal_group(pid, rustix::process::Signal::KILL);
-    #[cfg(not(unix))]
-    let _ = pid;
-}
-
-#[cfg(unix)]
-fn signal_group(pid: Option<u32>, signal: rustix::process::Signal) {
-    if let Some(pid) = pid
-        .and_then(|p| i32::try_from(p).ok())
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(pid, signal);
-    }
+    cleanup
 }
 
 async fn wait_until_exit(child: &mut tokio::process::Child, timeout: Duration) -> bool {
