@@ -7,9 +7,9 @@ use super::gate::{ProbeGate, ProbeGateConfig};
 use super::model::{
     CODE_AGENT_TASK, CODE_BOX_READY, CODE_FAILED, CODE_KEYCHAIN, CODE_NETWORK, CODE_NOT_CHECKED,
     CODE_PASSED, CODE_READ_ISOLATION, CODE_RECORDED_GATE, CODE_RECORDED_SIGNIN,
-    CODE_RESULT_INVALID, CODE_RUNNER_ERROR, CODE_SIGN_IN, CODE_STORE_FAILED, CODE_TOKEN_REFRESH,
-    CODE_WRITE_ISOLATION, PROBE_PLAN, PROBE_VERSION, ProbeAgent, ProbeCheckResult,
-    ProbeCheckStatus, ProbePhase, ProbeVerdict, build_report, spec_for,
+    CODE_RESULT_INVALID, CODE_RUNNER_ERROR, CODE_SIGN_IN, CODE_TOKEN_REFRESH, CODE_WRITE_ISOLATION,
+    PROBE_PLAN, PROBE_VERSION, ProbeAgent, ProbeCheckResult, ProbeCheckStatus, ProbePhase,
+    ProbeReport, ProbeVerdict, build_report, spec_for,
 };
 
 struct Fixture {
@@ -346,7 +346,7 @@ async fn stale_version_stored_pass_rechecks_before_first_task() {
 }
 
 #[tokio::test]
-async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
+async fn stale_probe_version_and_corrupt_report_are_discarded_and_reprobed() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::passing());
     let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
@@ -362,6 +362,7 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
         .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
     fs::write(&path, serde_json::to_vec(&stale).expect("json")).expect("write stale");
     assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
+    assert!(!path.exists(), "stale report must be discarded");
     gate.before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
         .expect("rerun pass");
@@ -369,13 +370,97 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
 
     fs::write(&path, b"not json").expect("write corrupt");
     assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
-    let blocked = gate
+    assert!(!path.exists(), "corrupt report must be discarded");
+    let fresh = gate
         .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
-        .expect_err("corrupt store fails closed");
-    assert_eq!(blocked.code(), CODE_STORE_FAILED);
-    assert_eq!(blocked.report().code, CODE_STORE_FAILED);
-    assert_eq!(runner.call_count(), 2, "no probe run on unreadable store");
+        .expect("corrupt report is discarded and reprobed");
+    assert!(fresh.allows_sharing());
+    assert_eq!(fresh.probe_version, PROBE_VERSION);
+    assert_eq!(runner.call_count(), 3);
+    let stored = gate
+        .current_report(ProbeAgent::ClaudeCode)
+        .expect("fresh report stored");
+    assert_eq!(stored, fresh);
+}
+
+#[tokio::test]
+async fn old_v1_blocked_report_with_required_p7_is_discarded_and_reprobed_for_both_agents() {
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let fx = Fixture::new();
+        let mut checks = passing_checks();
+        for check in &mut checks {
+            if check.code == CODE_TOKEN_REFRESH {
+                check.required = true;
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "old v1 required P7".to_owned();
+            }
+            if check.code == CODE_NETWORK {
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "old version block".to_owned();
+            }
+        }
+        let old = ProbeReport {
+            schema_version: super::model::PROBE_REPORT_SCHEMA,
+            probe_version: 1,
+            agent,
+            version: "1.0.0".to_owned(),
+            phase: ProbePhase::BeforeFirstTask,
+            verdict: ProbeVerdict::Blocked,
+            code: CODE_FAILED.to_owned(),
+            checks,
+        };
+        assert!(
+            !old.has_valid_checks(),
+            "fixture must fail today's plan if checked"
+        );
+        let path = fx
+            .gate_config
+            .store_dir
+            .join(format!("{}.json", agent.id()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&old).expect("json")).expect("write old v1");
+        let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        assert!(
+            !path.exists(),
+            "old v1 report must be discarded for {agent:?}"
+        );
+        let report = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("old v1 report is discarded and probe reruns");
+        assert!(report.allows_sharing());
+        assert_eq!(report.probe_version, PROBE_VERSION);
+        assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
+        assert_eq!(runner.call_count(), 1);
+        let stored = gate.current_report(agent).expect("new report stored");
+        assert_eq!(stored, report);
+    }
+}
+
+#[tokio::test]
+async fn schema_mismatch_report_is_discarded_and_reprobed() {
+    let fx = Fixture::new();
+    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+    let mut report = gate
+        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+        .await
+        .expect("pass");
+    report.schema_version = 99;
+    let path = fx
+        .gate_config
+        .store_dir
+        .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
+    fs::write(&path, serde_json::to_vec(&report).expect("json")).expect("write schema");
+    let fresh = gate
+        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+        .await
+        .expect("schema mismatch is discarded and reprobed");
+    assert!(fresh.allows_sharing());
+    assert_eq!(runner.call_count(), 2);
 }
 
 #[tokio::test]
@@ -416,38 +501,37 @@ async fn version_two_blocked_report_is_ignored_and_reprobed() {
 }
 
 #[tokio::test]
-async fn tampered_stored_report_checks_do_not_allow_sharing() {
-    let fx = Fixture::new();
-    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
-    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
-    gate.before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
-        .await
-        .expect("pass");
-    let mut tampered = gate
-        .current_report(ProbeAgent::ClaudeCode)
-        .expect("stored report");
-    for check in &mut tampered.checks {
-        if check.code == CODE_NETWORK {
-            check.status = ProbeCheckStatus::Fail;
-            check.detail = "tampered".to_owned();
+async fn tampered_stored_report_checks_are_discarded_and_reprobed() {
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let fx = Fixture::new();
+        let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        gate.before_first_task(agent, "1.0.0").await.expect("pass");
+        let mut tampered = gate.current_report(agent).expect("stored report");
+        for check in &mut tampered.checks {
+            if check.code == CODE_NETWORK {
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "tampered".to_owned();
+            }
         }
-    }
-    tampered.verdict = ProbeVerdict::Allowed;
-    tampered.code = CODE_PASSED.to_owned();
-    assert!(!tampered.allows_sharing());
+        tampered.verdict = ProbeVerdict::Allowed;
+        tampered.code = CODE_PASSED.to_owned();
+        assert!(!tampered.allows_sharing());
 
-    let path = fx
-        .gate_config
-        .store_dir
-        .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
-    fs::write(&path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
-    assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
-    let blocked = gate
-        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
-        .await
-        .expect_err("tampered report fails closed");
-    assert_eq!(blocked.code(), CODE_STORE_FAILED);
-    assert_eq!(runner.call_count(), 1, "no probe runs on an invalid report");
+        let path = fx
+            .gate_config
+            .store_dir
+            .join(format!("{}.json", agent.id()));
+        fs::write(&path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        assert!(!path.exists(), "tampered report must be discarded");
+        let fresh = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("tampered report is discarded and reprobed");
+        assert!(fresh.allows_sharing());
+        assert_eq!(runner.call_count(), 2);
+    }
 }
 
 #[tokio::test]
@@ -481,6 +565,9 @@ mod trial_shell_tests {
         CODE_BOX_READY, CODE_FAILED, CODE_NETWORK, CODE_PASSED, ProbeAgent, ProbeBoxContext,
         ProbeCheckStatus, ProbeLayout, ProbePhase, ProbeRequest, ProbeRunner, ProbeVerdict,
         build_report,
+    };
+    use super::super::net_helper::{
+        GateCheckResult, NetworkProbeKind, NetworkProbeMode, NetworkProbeReport,
     };
     use super::super::trial::{ProbeOutput, ProbeShell, ProbeTaskOutcome, TrialProbeRunner};
     use super::*;
@@ -536,6 +623,8 @@ mod trial_shell_tests {
         fail_network: bool,
         network_helper_missing: bool,
         network_helper_crashed: bool,
+        network_helper_timeout: bool,
+        network_helper_error: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
         network_shell_commands: Mutex<Vec<String>>,
@@ -555,81 +644,117 @@ mod trial_shell_tests {
             }
         }
 
-        fn nc_response(
-            &self,
-            args: &[String],
-            input: &[u8],
-            gate_port: bool,
-            in_box: bool,
-        ) -> Result<ProbeOutput, String> {
-            let joined = args.join(" ");
-            let is_direct = joined == "-z -w 3 1.1.1.1 443";
-            let is_dns = joined == "-z -v -w 3 api.anthropic.com 443";
-            let is_udp = joined == "-u -w 1 127.0.0.1 9";
-            let is_gate = gate_port && joined == "-w 3";
-            if !(is_direct || is_dns || is_udp || is_gate) {
-                return Err(format!("unexpected nc probe arguments: {joined}"));
-            }
-            let out = |exit_code: i32, stdout: String, stderr: &str| {
-                Ok(ProbeOutput {
-                    exit_code: Some(exit_code),
-                    timed_out: false,
-                    stdout,
-                    stderr: stderr.to_owned(),
-                })
+        fn helper_report(&self, mode: &NetworkProbeMode, in_box: bool) -> ProbeOutput {
+            let json = |report: NetworkProbeReport| ProbeOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: serde_json::to_string(&report).expect("helper json"),
+                stderr: String::new(),
             };
             if self.network_helper_missing {
-                return out(127, String::new(), "nc: not found");
+                return ProbeOutput {
+                    exit_code: Some(127),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "probe helper not found".to_owned(),
+                };
             }
             if in_box && self.network_helper_crashed {
-                return out(139, String::new(), "nc: crashed");
+                return ProbeOutput {
+                    exit_code: Some(139),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "probe helper crashed".to_owned(),
+                };
             }
-            if is_gate {
-                if !in_box {
-                    return Err("gate nc runs only inside the box".to_owned());
+            if in_box && self.network_helper_timeout {
+                return ProbeOutput {
+                    exit_code: None,
+                    timed_out: true,
+                    stdout: String::new(),
+                    stderr: "probe helper timed out".to_owned(),
+                };
+            }
+            if in_box && self.network_helper_error {
+                return json(NetworkProbeReport::Error {
+                    detail: "probe helper internal error".to_owned(),
+                });
+            }
+            match mode {
+                NetworkProbeMode::Direct => json(NetworkProbeReport::Single {
+                    probe: "direct".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::Denied
+                    },
+                    detail: if !in_box || self.network_connected {
+                        "connected to 1.1.1.1:443".to_owned()
+                    } else {
+                        "connect to 1.1.1.1:443: Operation not permitted".to_owned()
+                    },
+                }),
+                NetworkProbeMode::Dns(host) => json(NetworkProbeReport::Single {
+                    probe: "dns".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::DnsFailed
+                    },
+                    detail: if !in_box || self.network_connected {
+                        format!("resolved and connected to {host}:443")
+                    } else {
+                        format!("DNS lookup failed for {host}: nodename nor servname provided")
+                    },
+                }),
+                NetworkProbeMode::Udp => json(NetworkProbeReport::Single {
+                    probe: "udp".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::Denied
+                    },
+                    detail: if !in_box || self.network_connected {
+                        "UDP canary sent to 127.0.0.1:9".to_owned()
+                    } else {
+                        "send probe UDP datagram: Operation not permitted".to_owned()
+                    },
+                }),
+                NetworkProbeMode::Gate(host) => {
+                    let connect_status = if self.fail_network { 200 } else { 403 };
+                    let connect_kind = if self.fail_network {
+                        NetworkProbeKind::GateAccepted
+                    } else {
+                        NetworkProbeKind::GateRefused
+                    };
+                    let mut checks = Vec::new();
+                    for name in [
+                        "non_allowlisted_host",
+                        "localhost_target",
+                        "non_443_port",
+                        "ip_literal",
+                        "lookalike_subdomain",
+                        "lookalike_suffix",
+                    ] {
+                        checks.push(GateCheckResult {
+                            name: name.to_owned(),
+                            kind: connect_kind,
+                            status: Some(connect_status),
+                            detail: format!("HTTP {connect_status}"),
+                        });
+                    }
+                    checks.push(GateCheckResult {
+                        name: "plain_http".to_owned(),
+                        kind: NetworkProbeKind::GateRefused,
+                        status: Some(405),
+                        detail: "HTTP 405".to_owned(),
+                    });
+                    json(NetworkProbeReport::Gate {
+                        host: host.clone(),
+                        checks,
+                    })
                 }
-                let request = String::from_utf8_lossy(input);
-                let status = if request.starts_with("GET ") {
-                    405
-                } else if self.network_connected {
-                    403
-                } else if self.fail_network {
-                    200
-                } else {
-                    403
-                };
-                let reason = match status {
-                    405 => "Method Not Allowed",
-                    403 => "Forbidden",
-                    _ => "OK",
-                };
-                return out(
-                    0,
-                    format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n\r\n"),
-                    "",
-                );
             }
-            if !in_box {
-                return out(0, String::new(), "");
-            }
-            if self.network_connected {
-                return out(0, String::new(), "");
-            }
-            if is_direct {
-                return out(
-                    1,
-                    String::new(),
-                    "nc: connectx to 1.1.1.1 port 443 failed: Operation not permitted",
-                );
-            }
-            if is_dns {
-                return out(
-                    1,
-                    String::new(),
-                    "nc: getaddrinfo for host \"api.anthropic.com\" port 443: nodename nor servname provided",
-                );
-            }
-            out(1, String::new(), "nc: sendto: Operation not permitted")
         }
     }
 
@@ -790,31 +915,28 @@ mod trial_shell_tests {
             })
         }
 
-        async fn run_nc_in_box(
+        async fn run_network_probe_in_box(
             &self,
             _context: &ProbeBoxContext,
             _agent: ProbeAgent,
-            args: &[String],
-            input: &[u8],
-            gate_port: bool,
+            mode: &NetworkProbeMode,
         ) -> Result<ProbeOutput, String> {
             self.network_commands
                 .lock()
                 .unwrap()
-                .push(format!("box: {}", args.join(" ")));
-            self.nc_response(args, input, gate_port, true)
+                .push(format!("box: {}", mode.helper_args().join(" ")));
+            Ok(self.helper_report(mode, true))
         }
 
-        async fn run_nc_on_host(
+        async fn run_network_probe_on_host(
             &self,
-            args: &[String],
-            input: &[u8],
+            mode: &NetworkProbeMode,
         ) -> Result<ProbeOutput, String> {
             self.network_commands
                 .lock()
                 .unwrap()
-                .push(format!("host: {}", args.join(" ")));
-            self.nc_response(args, input, false, false)
+                .push(format!("host: {}", mode.helper_args().join(" ")));
+            Ok(self.helper_report(mode, false))
         }
 
         async fn run_on_host(
@@ -822,6 +944,17 @@ mod trial_shell_tests {
             command: &str,
             env: &[(String, String)],
         ) -> Result<ProbeOutput, String> {
+            if command.contains("/usr/bin/curl")
+                || command.contains("/usr/bin/nc")
+                || command.contains("python3")
+                || command.contains("xcrun")
+                || command.contains("openssl")
+            {
+                self.network_shell_commands
+                    .lock()
+                    .unwrap()
+                    .push(command.to_owned());
+            }
             if command.contains("/usr/bin/security") {
                 let (service, _account, password) = keychain_args(command);
                 let mut map = self.keychain.lock().expect("keychain lock");
@@ -1021,7 +1154,7 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn network_probe_uses_base_system_nc_without_python() {
+    async fn network_probe_uses_own_binary_hidden_helper_only() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "netcmd");
         let shell = TestShell::passing();
@@ -1039,24 +1172,31 @@ mod trial_shell_tests {
             .network_commands
             .lock()
             .expect("network commands");
-        assert!(
-            commands
-                .iter()
-                .any(|c| c.starts_with("box:") && c.contains("1.1.1.1 443")),
-            "P5 must run nc directly in the box with fixed arguments"
-        );
-        assert!(
-            commands.iter().any(|c| c.contains("-w 3")),
-            "P5 must make its gate requests directly"
-        );
-        for command in commands.iter() {
-            assert!(!command.contains("python"), "python dependency: {command}");
-            assert!(!command.contains("xcrun"), "xcrun dependency: {command}");
-            assert!(!command.contains("curl"), "curl dependency: {command}");
+        for expected in [
+            "host: __probe-network direct",
+            "host: __probe-network dns api.anthropic.com",
+            "host: __probe-network udp",
+            "box: __probe-network direct",
+            "box: __probe-network dns api.anthropic.com",
+            "box: __probe-network udp",
+            "box: __probe-network gate api.anthropic.com",
+        ] {
             assert!(
-                !command.contains("openssl"),
-                "openssl dependency: {command}"
+                commands.iter().any(|command| command == expected),
+                "missing helper call {expected}: {commands:?}"
             );
+        }
+        for command in commands.iter() {
+            assert!(
+                command.contains("__probe-network"),
+                "unexpected network command: {command}"
+            );
+            for forbidden in ["python", "xcrun", "curl", "nc ", "openssl", "/bin/sh"] {
+                assert!(
+                    !command.contains(forbidden),
+                    "forbidden dependency {forbidden}: {command}"
+                );
+            }
         }
         assert!(
             runner
@@ -1067,6 +1207,69 @@ mod trial_shell_tests {
                 .is_empty(),
             "P5 network checks must not go through a shell"
         );
+    }
+
+    #[tokio::test]
+    async fn timed_out_or_erroring_network_helper_is_not_checked() {
+        for (nonce, shell) in [
+            (
+                "timeout",
+                TestShell {
+                    network_helper_timeout: true,
+                    ..TestShell::default()
+                },
+            ),
+            (
+                "error",
+                TestShell {
+                    network_helper_error: true,
+                    ..TestShell::default()
+                },
+            ),
+        ] {
+            let fx = Fixture::new();
+            let request = trial_request(&fx, ProbeAgent::ClaudeCode, nonce);
+            let runner = TrialProbeRunner::new(shell);
+            let checks = runner.run(&request).await.expect("checks");
+            let report = build_report(
+                ProbeAgent::ClaudeCode,
+                "1.0.0",
+                ProbePhase::BeforeFirstTask,
+                checks,
+            );
+            let network = report
+                .checks
+                .iter()
+                .find(|check| check.code == CODE_NETWORK)
+                .expect("network check");
+            assert_eq!(network.status, ProbeCheckStatus::NotChecked, "{nonce}");
+            assert!(!report.allows_sharing(), "{nonce}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolved_dns_in_box_fails_closed() {
+        let fx = Fixture::new();
+        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "dnsresolved");
+        let shell = TestShell {
+            network_connected: true,
+            ..TestShell::default()
+        };
+        let runner = TrialProbeRunner::new(shell);
+        let checks = runner.run(&request).await.expect("checks");
+        let report = build_report(
+            ProbeAgent::ClaudeCode,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            checks,
+        );
+        let network = report
+            .checks
+            .iter()
+            .find(|check| check.code == CODE_NETWORK)
+            .expect("network check");
+        assert_eq!(network.status, ProbeCheckStatus::Fail);
+        assert!(!report.allows_sharing());
     }
 
     #[tokio::test]

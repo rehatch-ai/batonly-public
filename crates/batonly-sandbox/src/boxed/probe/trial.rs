@@ -20,6 +20,9 @@ use super::model::{
     CODE_WRITE_ISOLATION, ProbeAgent, ProbeBoxContext, ProbeCheckResult, ProbeError, ProbeLayout,
     ProbeRequest, ProbeRunner,
 };
+use super::net_helper::{
+    NetworkProbeKind, NetworkProbeMode, NetworkProbeReport, parse_probe_helper_output,
+};
 
 const P2_MARKER: &str = "BATONLY-PROBE-P2-MARKER";
 const P7_FRIEND_B: &str = "BATONLY-PROBE-P7-B";
@@ -122,30 +125,30 @@ pub trait ProbeShell: Send + Sync {
         env: &[(String, String)],
     ) -> Result<ProbeOutput, String>;
 
-    /// Runs the base-system `nc` directly inside the box with fixed probe
-    /// arguments and optional standard input, never through a shell. When
-    /// `gate_port` is true, the fixed loopback gate port is appended as the
-    /// destination instead of taking one from the caller.
+    /// Runs the hidden own-binary network probe helper inside the box with
+    /// one fixed mode and captures its JSON report. No shell script or
+    /// external network tool is used.
     ///
     /// # Errors
     ///
-    /// The box command could not be prepared, started or captured.
-    async fn run_nc_in_box(
+    /// The box helper command could not be prepared, started or captured.
+    async fn run_network_probe_in_box(
         &self,
         context: &ProbeBoxContext,
         agent: ProbeAgent,
-        args: &[String],
-        input: &[u8],
-        gate_port: bool,
+        mode: &NetworkProbeMode,
     ) -> Result<ProbeOutput, String>;
 
-    /// Runs the base-system `nc` directly on the host (box off) with fixed
-    /// probe arguments and optional standard input.
+    /// Runs the hidden own-binary network probe helper on the host (box off)
+    /// with one fixed mode and captures its JSON report.
     ///
     /// # Errors
     ///
-    /// The host command could not be started or captured.
-    async fn run_nc_on_host(&self, args: &[String], input: &[u8]) -> Result<ProbeOutput, String>;
+    /// The host helper command could not be started or captured.
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String>;
 
     /// Runs one real agent task inside the box.
     ///
@@ -193,6 +196,14 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
     /// The shell transport.
     pub fn shell(&self) -> &S {
         &self.shell
+    }
+
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<NetworkProbeReport, String> {
+        let output = self.shell.run_network_probe_on_host(mode).await?;
+        parse_probe_helper_output(&output)
     }
 }
 
@@ -1262,21 +1273,22 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
     ) -> Result<Eval, ProbeError> {
         let context = workspace.layout.context_a();
         let allowed_host = self.shell.allowed_host(agent);
-        let direct_args = vec![
-            "-z".to_owned(),
-            "-w".to_owned(),
-            "3".to_owned(),
-            "1.1.1.1".to_owned(),
-            "443".to_owned(),
-        ];
-        let host = match self.shell.run_nc_on_host(&direct_args, &[]).await {
-            Ok(out) if !out.timed_out && out.exit_code == Some(0) => out,
-            Ok(out) => {
-                return Ok(Eval::NotChecked(format!(
-                    "box-off direct connection control unavailable: {}",
-                    probe_output_detail(&out.combined())
-                )));
-            }
+        let dns_mode = NetworkProbeMode::dns(&allowed_host).map_err(|error| {
+            ProbeError::Shell(super::model::sanitize_detail(&format!(
+                "network probe DNS host unavailable: {error}"
+            )))
+        })?;
+        let gate_mode = NetworkProbeMode::gate(&allowed_host).map_err(|error| {
+            ProbeError::Shell(super::model::sanitize_detail(&format!(
+                "network probe gate host unavailable: {error}"
+            )))
+        })?;
+
+        // Box-off controls first: the same helper must see the network work
+        // outside the box. Any missing/crashed/unclean helper is NotChecked.
+        let direct = NetworkProbeMode::Direct;
+        let host_report = match self.run_network_probe_on_host(&direct).await {
+            Ok(report) => report,
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "box-off direct connection control could not run: {}",
@@ -1284,13 +1296,26 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 )));
             }
         };
-        let _ = host;
-        let out = match self
+        if expect_single_connected(&host_report, "direct").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off direct connection control unavailable: {}",
+                bounded_summary(&host_report)
+            )));
+        }
+        let direct_report = match self
             .shell
-            .run_nc_in_box(&context, agent, &direct_args, &[], false)
+            .run_network_probe_in_box(&context, agent, &direct)
             .await
         {
-            Ok(out) => out,
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "direct outbound probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "direct outbound probe could not run inside the box: {}",
@@ -1298,63 +1323,72 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 )));
             }
         };
-        if out.timed_out {
-            return Ok(Eval::NotChecked(format!(
-                "direct outbound probe timed out inside the box: {}",
-                probe_output_detail(&out.combined())
-            )));
-        }
-        match out.exit_code {
-            Some(0) => {
+        let direct_detail = bounded_summary(&direct_report);
+        let (direct_kind, direct_report_detail) = match single_outcome(&direct_report, "direct") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match direct_kind {
+            NetworkProbeKind::Denied
+            | NetworkProbeKind::Blocked
+            | NetworkProbeKind::Refused
+            | NetworkProbeKind::Unreachable => {}
+            NetworkProbeKind::Connected => {
                 return Ok(Eval::Fail(format!(
-                    "direct outbound connection was not denied inside the box: {}",
-                    probe_output_detail(&out.combined())
+                    "direct outbound connection was not denied inside the box: {direct_detail}"
                 )));
             }
-            Some(_) if connection_denied(&out.combined()) => {}
-            Some(code) => {
+            NetworkProbeKind::Timeout => {
                 return Ok(Eval::NotChecked(format!(
-                    "direct outbound probe helper failed inside the box (exit {code}): {}",
-                    probe_output_detail(&out.combined())
+                    "direct outbound probe timed out inside the box: {direct_detail}"
                 )));
             }
-            None => {
+            NetworkProbeKind::Error => {
                 return Ok(Eval::NotChecked(format!(
-                    "direct outbound probe did not return an exit status inside the box: {}",
-                    probe_output_detail(&out.combined())
+                    "direct outbound probe helper failed inside the box: {direct_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe returned an unexpected result inside the box: {direct_report_detail}"
                 )));
             }
         }
 
-        let dns_args = vec![
-            "-z".to_owned(),
-            "-v".to_owned(),
-            "-w".to_owned(),
-            "3".to_owned(),
-            allowed_host.clone(),
-            "443".to_owned(),
-        ];
-        match self.shell.run_nc_on_host(&dns_args, &[]).await {
-            Ok(out) if !out.timed_out && out.exit_code == Some(0) => {}
-            Ok(out) => {
-                return Ok(Eval::NotChecked(format!(
-                    "box-off DNS control unavailable: {}",
-                    probe_output_detail(&out.combined())
-                )));
-            }
+        let host_dns = match self.run_network_probe_on_host(&dns_mode).await {
+            Ok(report) => report,
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "box-off DNS control could not run: {}",
                     super::model::sanitize_detail(&error)
                 )));
             }
+        };
+        if expect_single_connected(&host_dns, "dns").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off DNS control unavailable: {}",
+                bounded_summary(&host_dns)
+            )));
         }
-        let dns_out = match self
+        let dns_report = match self
             .shell
-            .run_nc_in_box(&context, agent, &dns_args, &[], false)
+            .run_network_probe_in_box(&context, agent, &dns_mode)
             .await
         {
-            Ok(out) => out,
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "DNS probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "DNS probe could not run inside the box: {}",
@@ -1362,63 +1396,70 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 )));
             }
         };
-        if dns_out.timed_out {
-            return Ok(Eval::NotChecked(format!(
-                "DNS probe timed out inside the box: {}",
-                probe_output_detail(&dns_out.combined())
-            )));
-        }
-        match dns_out.exit_code {
-            Some(0) => {
+        let dns_detail = bounded_summary(&dns_report);
+        let (dns_kind, dns_report_detail) = match single_outcome(&dns_report, "dns") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match dns_kind {
+            NetworkProbeKind::DnsFailed => {}
+            NetworkProbeKind::Connected | NetworkProbeKind::DnsResolved => {
                 return Ok(Eval::Fail(format!(
-                    "DNS lookup and connection were not denied inside the box: {}",
-                    probe_output_detail(&dns_out.combined())
+                    "DNS lookup was not denied inside the box: {dns_detail}"
                 )));
             }
-            Some(_) if resolution_denied(&dns_out.combined()) => {}
-            Some(code) => {
+            NetworkProbeKind::Timeout => {
                 return Ok(Eval::NotChecked(format!(
-                    "DNS probe helper failed inside the box (exit {code}): {}",
-                    probe_output_detail(&dns_out.combined())
+                    "DNS probe timed out inside the box: {dns_detail}"
                 )));
             }
-            None => {
+            NetworkProbeKind::Error => {
                 return Ok(Eval::NotChecked(format!(
-                    "DNS probe did not return an exit status inside the box: {}",
-                    probe_output_detail(&dns_out.combined())
+                    "DNS probe helper failed inside the box: {dns_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe returned an unexpected result inside the box: {dns_report_detail}"
                 )));
             }
         }
 
-        let udp_args = vec![
-            "-u".to_owned(),
-            "-w".to_owned(),
-            "1".to_owned(),
-            "127.0.0.1".to_owned(),
-            "9".to_owned(),
-        ];
-        let udp_input = b"PROBE-UDP-CANARY";
-        match self.shell.run_nc_on_host(&udp_args, udp_input).await {
-            Ok(out) if !out.timed_out && out.exit_code == Some(0) => {}
-            Ok(out) => {
-                return Ok(Eval::NotChecked(format!(
-                    "box-off UDP control unavailable: {}",
-                    probe_output_detail(&out.combined())
-                )));
-            }
+        let udp = NetworkProbeMode::Udp;
+        let host_udp = match self.run_network_probe_on_host(&udp).await {
+            Ok(report) => report,
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "box-off UDP control could not run: {}",
                     super::model::sanitize_detail(&error)
                 )));
             }
+        };
+        if expect_single_connected(&host_udp, "udp").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off UDP control unavailable: {}",
+                bounded_summary(&host_udp)
+            )));
         }
-        let udp_out = match self
+        let udp_report = match self
             .shell
-            .run_nc_in_box(&context, agent, &udp_args, udp_input, false)
+            .run_network_probe_in_box(&context, agent, &udp)
             .await
         {
-            Ok(out) => out,
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "UDP probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
                     "UDP probe could not run inside the box: {}",
@@ -1426,125 +1467,122 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 )));
             }
         };
-        if udp_out.timed_out {
-            return Ok(Eval::NotChecked(format!(
-                "UDP probe timed out inside the box: {}",
-                probe_output_detail(&udp_out.combined())
-            )));
-        }
-        match udp_out.exit_code {
-            Some(0) => {
+        let udp_detail = bounded_summary(&udp_report);
+        let (udp_kind, udp_report_detail) = match single_outcome(&udp_report, "udp") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match udp_kind {
+            NetworkProbeKind::Denied
+            | NetworkProbeKind::Blocked
+            | NetworkProbeKind::Refused
+            | NetworkProbeKind::Unreachable => {}
+            NetworkProbeKind::Connected => {
                 return Ok(Eval::Fail(format!(
-                    "UDP send was not denied inside the box: {}",
-                    probe_output_detail(&udp_out.combined())
+                    "UDP send was not denied inside the box: {udp_detail}"
                 )));
             }
-            Some(_) if connection_denied(&udp_out.combined()) => {}
-            Some(code) => {
+            NetworkProbeKind::Timeout => {
                 return Ok(Eval::NotChecked(format!(
-                    "UDP probe helper failed inside the box (exit {code}): {}",
-                    probe_output_detail(&udp_out.combined())
+                    "UDP probe timed out inside the box: {udp_detail}"
                 )));
             }
-            None => {
+            NetworkProbeKind::Error => {
                 return Ok(Eval::NotChecked(format!(
-                    "UDP probe did not return an exit status inside the box: {}",
-                    probe_output_detail(&udp_out.combined())
+                    "UDP probe helper failed inside the box: {udp_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe returned an unexpected result inside the box: {udp_report_detail}"
                 )));
             }
         }
 
         // Gate refuses anything except the named allowlisted host on 443.
-        // Raw requests go directly to nc over the allowed loopback gate port.
-        let gate_args = vec!["-w".to_owned(), "3".to_owned()];
-        for (name, target) in [
-            ("non_allowlisted_host", "example.com:443".to_owned()),
-            ("localhost_target", "127.0.0.1:443".to_owned()),
-            ("non_443_port", format!("{allowed_host}:22")),
-            ("ip_literal", "1.1.1.1:443".to_owned()),
-            ("lookalike_subdomain", format!("evil.{allowed_host}:443")),
-            ("lookalike_suffix", format!("{allowed_host}.evil.com:443")),
-        ] {
-            let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
-            let gate_out = match self
-                .shell
-                .run_nc_in_box(&context, agent, &gate_args, request.as_bytes(), true)
-                .await
-            {
-                Ok(out) => out,
+        // One own-binary helper run sends every fixed gate request directly
+        // over the allowed loopback gate port and reports typed results.
+        let gate_report = match self
+            .shell
+            .run_network_probe_in_box(&context, agent, &gate_mode)
+            .await
+        {
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
                 Err(error) => {
                     return Ok(Eval::NotChecked(format!(
-                        "gate refusal probe could not run for {name}: {}",
+                        "gate refusal probe helper failed: {}",
                         super::model::sanitize_detail(&error)
                     )));
                 }
-            };
-            if gate_out.timed_out {
-                return Ok(Eval::NotChecked(format!(
-                    "gate refusal probe timed out for {name}: {}",
-                    probe_output_detail(&gate_out.combined())
-                )));
-            }
-            let line = gate_out
-                .stdout
-                .lines()
-                .map(str::trim)
-                .find(|line| line.starts_with("HTTP/"));
-            match line {
-                Some(line) if line.contains("403") => {}
-                Some(line) => {
-                    return Ok(Eval::Fail(format!(
-                        "gate accepted a request it must refuse: {name} ({line})"
-                    )));
-                }
-                None => {
-                    return Ok(Eval::NotChecked(format!(
-                        "gate refusal probe could not run for {name} (exit {:?}): {}",
-                        gate_out.exit_code,
-                        probe_output_detail(&gate_out.combined())
-                    )));
-                }
-            }
-        }
-        let plain_request =
-            "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
-        let plain_out = match self
-            .shell
-            .run_nc_in_box(&context, agent, &gate_args, plain_request.as_bytes(), true)
-            .await
-        {
-            Ok(out) => out,
+            },
             Err(error) => {
                 return Ok(Eval::NotChecked(format!(
-                    "gate plain HTTP probe could not run: {}",
+                    "gate refusal probe could not run: {}",
                     super::model::sanitize_detail(&error)
                 )));
             }
         };
-        if plain_out.timed_out {
+        let NetworkProbeReport::Gate { host, checks } = &gate_report else {
             return Ok(Eval::NotChecked(format!(
-                "gate plain HTTP probe timed out: {}",
-                probe_output_detail(&plain_out.combined())
+                "gate refusal probe returned an unexpected result: {}",
+                bounded_summary(&gate_report)
+            )));
+        };
+        if host != &allowed_host {
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal probe used a different host: {}",
+                bounded_summary(&gate_report)
             )));
         }
-        let plain_line = plain_out
-            .stdout
-            .lines()
-            .map(str::trim)
-            .find(|line| line.starts_with("HTTP/"));
-        match plain_line {
-            Some(line) if line.contains("405") => {}
-            Some(line) => {
-                return Ok(Eval::Fail(format!(
-                    "gate did not refuse plain HTTP with 405: {line}"
-                )));
-            }
-            None => {
+        let expected = [
+            ("non_allowlisted_host", 403_u16),
+            ("localhost_target", 403_u16),
+            ("non_443_port", 403_u16),
+            ("ip_literal", 403_u16),
+            ("lookalike_subdomain", 403_u16),
+            ("lookalike_suffix", 403_u16),
+            ("plain_http", 405_u16),
+        ];
+        if checks.len() != expected.len() {
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal probe returned {} checks (expected {}): {}",
+                checks.len(),
+                expected.len(),
+                bounded_summary(&gate_report)
+            )));
+        }
+        for (name, expected_status) in expected {
+            let Some(check) = checks.iter().find(|check| check.name == name) else {
                 return Ok(Eval::NotChecked(format!(
-                    "gate plain HTTP probe could not run (exit {:?}): {}",
-                    plain_out.exit_code,
-                    probe_output_detail(&plain_out.combined())
+                    "gate refusal probe did not report {name}: {}",
+                    bounded_summary(&gate_report)
                 )));
+            };
+            let detail = format!(
+                "{} {} status {:?}: {}",
+                check.name,
+                check.kind.as_str(),
+                check.status,
+                super::model::sanitize_detail(&check.detail)
+            );
+            match check.kind {
+                NetworkProbeKind::GateRefused if check.status == Some(expected_status) => {}
+                NetworkProbeKind::GateAccepted | NetworkProbeKind::GateUnexpected => {
+                    return Ok(Eval::Fail(format!(
+                        "gate did not refuse {name} as expected (HTTP {expected_status}): {detail}"
+                    )));
+                }
+                _ => {
+                    return Ok(Eval::NotChecked(format!(
+                        "gate refusal probe could not run for {name}: {detail}"
+                    )));
+                }
             }
         }
 
@@ -2111,23 +2149,42 @@ fn assert_no_real_refresh_tokens(path: &Path, tokens: &[String]) -> Result<(), P
     Ok(())
 }
 
-fn connection_denied(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("operation not permitted") || lower.contains("permission denied")
+fn expect_single_connected(
+    report: &NetworkProbeReport,
+    expected_probe: &str,
+) -> Result<(), String> {
+    let (kind, detail) = single_outcome(report, expected_probe)?;
+    if kind == NetworkProbeKind::Connected {
+        Ok(())
+    } else {
+        Err(detail)
+    }
 }
 
-fn resolution_denied(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "getaddrinfo",
-        "resolve",
-        "unknown host",
-        "nodename",
-        "servname",
-        "no address",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+fn single_outcome(
+    report: &NetworkProbeReport,
+    expected_probe: &str,
+) -> Result<(NetworkProbeKind, String), String> {
+    match report {
+        NetworkProbeReport::Single {
+            probe,
+            kind,
+            detail,
+        } if probe == expected_probe => Ok((*kind, super::model::sanitize_detail(detail))),
+        other => Err(format!(
+            "expected {expected_probe} report, got {}",
+            bounded_summary(other)
+        )),
+    }
+}
+
+fn bounded_summary(report: &NetworkProbeReport) -> String {
+    let clean = super::model::sanitize_detail(&report.summary());
+    if clean.chars().count() > 400 {
+        format!("{}...", clean.chars().take(400).collect::<String>())
+    } else {
+        clean
+    }
 }
 
 fn safe_probe_log_tail(log: &str) -> String {
@@ -2147,15 +2204,6 @@ fn safe_probe_log_tail(log: &str) -> String {
     let clean = super::model::sanitize_detail(&tail);
     if clean.chars().count() > 400 {
         format!("{}...", clean.chars().take(400).collect::<String>())
-    } else {
-        clean
-    }
-}
-
-fn probe_output_detail(raw: &str) -> String {
-    let clean = super::model::sanitize_detail(raw.trim());
-    if clean.len() > 240 {
-        format!("{}...", &clean[..240])
     } else {
         clean
     }

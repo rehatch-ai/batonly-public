@@ -60,11 +60,6 @@ pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
 /// and the connector probe adapter so both name the same path.
 pub const PROBE_SHELL_PROGRAM: &str = "/bin/sh";
 
-/// The base-system `nc` program the built-in product probe may run inside a
-/// box for its network checks, with only the fixed argument forms below.
-/// Ordinary friend tasks still accept only the boxed agent program.
-pub const PROBE_NC_PROGRAM: &str = "/usr/bin/nc";
-
 /// Provider hosts Codex may reach through the gate.
 ///
 /// The exact hosts from the box allowlist; no wildcards. Add a host only
@@ -396,14 +391,17 @@ pub trait BoxLauncher: Send + Sync {
         Err(BoxError::NoRealBox)
     }
 
-    /// Wrap a built-in product probe shell command in the box for `request`.
+    /// Wrap a built-in product probe shell command or the probe's hidden
+    /// own-binary network helper in the box for `request`.
     ///
     /// This is the narrow probe-only path: implementations must accept only
-    /// the exact [`PROBE_SHELL_PROGRAM`] with the `-c` command form under the
-    /// same profile, folders and limits as [`Self::prepare`], and must refuse
-    /// any other program. Friend tasks and other callers always use
-    /// [`Self::prepare`], which keeps the boxed agent program restriction.
-    /// The default refuses fail closed.
+    /// the exact [`PROBE_SHELL_PROGRAM`] with the `-c` command form, or the
+    /// exact configured own shipped binary in one of the fixed hidden helper
+    /// modes, under the same folders and limits as [`Self::prepare`]. Any
+    /// other program or helper argument is refused. Friend tasks and other
+    /// callers always use [`Self::prepare`], which keeps the boxed agent
+    /// program restriction and never allows the helper program. The default
+    /// refuses fail closed.
     ///
     /// # Errors
     ///

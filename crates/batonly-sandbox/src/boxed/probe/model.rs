@@ -10,7 +10,7 @@ use crate::boxed::resolve_box_path;
 
 /// Version of the probe plan and result semantics. A stored verdict with a
 /// different probe version is stale and re-run before sharing.
-pub const PROBE_VERSION: u32 = 5;
+pub const PROBE_VERSION: u32 = 6;
 
 /// Version of the on-disk report format.
 pub const PROBE_REPORT_SCHEMA: u32 = 1;

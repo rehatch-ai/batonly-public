@@ -175,6 +175,11 @@ pub struct BoxLiveConfig {
     pub claude_home: Option<PathBuf>,
     /// Codex's owner settings home (defaults to `<real_home>/.codex`).
     pub codex_home: Option<PathBuf>,
+    /// Exact own shipped binary used for the hidden network-probe helper.
+    /// `None` resolves this process's own executable (the bundled `batonly`
+    /// or `batonly-connector` program); tests can point it at the built
+    /// binary explicitly.
+    pub probe_helper_program: Option<PathBuf>,
 }
 
 impl BoxLiveConfig {
@@ -1027,6 +1032,7 @@ fn build_daemon_probe_gate(data_dir: &Path) -> Result<ProductProbeGate, BoxLiveE
         codex_program: None,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = LiveBox::new(&config)?;
     let scratch = data_dir.join(PROBE_DIR).join("version");
@@ -1076,6 +1082,12 @@ impl LiveBox {
             ..config.clone()
         };
         let config = &resolved;
+        let probe_helper_program = match &config.probe_helper_program {
+            Some(path) => Some(resolve_box_path(path).map_err(BoxError::Io)?),
+            None => std::env::current_exe()
+                .ok()
+                .and_then(|path| resolve_box_path(&path).ok()),
+        };
         let probe_root = config.data_dir.join(PROBE_DIR);
         let store_dir = probe_root.join("reports");
         let work_dir = probe_root.join("work");
@@ -1096,6 +1108,7 @@ impl LiveBox {
             &sessions,
             &store_dir,
             &work_dir,
+            probe_helper_program.as_deref(),
         )?;
         let codex = build_agent(
             config,
@@ -1110,6 +1123,7 @@ impl LiveBox {
             &sessions,
             &store_dir,
             &work_dir,
+            probe_helper_program.as_deref(),
         )?;
 
         let claude_runner: Arc<dyn TaskRunner> = Arc::new(
@@ -1302,13 +1316,21 @@ fn build_agent(
     sessions: &Path,
     store_dir: &Path,
     work_dir: &Path,
+    probe_helper_program: Option<&Path>,
 ) -> Result<AgentWiring, BoxLiveError> {
     let kind = match agent {
         ProbeAgent::ClaudeCode => AgentKind::ClaudeCode,
         ProbeAgent::Codex => AgentKind::Codex,
     };
     let managed_skills = skills_store.managed_folder(kind);
-    let launcher = build_launcher(config, agent, program, &managed_skills, sessions);
+    let launcher = build_launcher(
+        config,
+        agent,
+        program,
+        &managed_skills,
+        sessions,
+        probe_helper_program,
+    );
     let gate: Arc<dyn NetworkGate> = Arc::new(LocalGate::new());
     let provider: Arc<dyn SignInProvider> = Arc::new(provider_for(agent, &config.real_home)?);
     let upstream = Arc::new(BoxedUpstream::new(
@@ -1342,23 +1364,29 @@ fn build_agent(
     };
     let probe_gate = match agent {
         ProbeAgent::ClaudeCode => {
-            let shell = ClaudeProbeShell::new(
+            let mut shell = ClaudeProbeShell::new(
                 Arc::clone(&launcher),
                 Arc::clone(&gate),
                 Arc::clone(&sign_in),
                 shell_program,
             )
             .with_skills(Arc::clone(&skills));
+            if let Some(helper) = probe_helper_program {
+                shell = shell.with_probe_helper(helper);
+            }
             ProbeGate::new(probe_config, Arc::new(TrialProbeRunner::new(shell)))
         }
         ProbeAgent::Codex => {
-            let shell = CodexProbeShell::new(
+            let mut shell = CodexProbeShell::new(
                 Arc::clone(&launcher),
                 Arc::clone(&gate),
                 Arc::clone(&sign_in),
                 Arc::clone(&skills),
                 shell_program,
             );
+            if let Some(helper) = probe_helper_program {
+                shell = shell.with_probe_helper(helper);
+            }
             ProbeGate::new(probe_config, Arc::new(TrialProbeRunner::new(shell)))
         }
     };
@@ -1408,6 +1436,7 @@ fn build_launcher(
     program: Option<&Path>,
     managed_skills: &Path,
     sessions: &Path,
+    probe_helper_program: Option<&Path>,
 ) -> Arc<dyn BoxLauncher> {
     #[cfg(target_os = "macos")]
     if let Some(program) = program {
@@ -1430,17 +1459,27 @@ fn build_launcher(
             real_home: config.real_home.clone(),
             agent_program: program.to_path_buf(),
             skills_folder: managed_skills.to_path_buf(),
+            probe_helper_program: None,
             codex_program_dir,
             sign_in_flow: false,
         };
         let session_root = sessions.join(agent.id());
-        return Arc::new(
-            MacBoxLauncher::new(template)
-                .with_session_root(session_root)
-                .with_session_root_beside_settings(),
-        );
+        let mut launcher = MacBoxLauncher::new(template)
+            .with_session_root(session_root)
+            .with_session_root_beside_settings();
+        if let Some(helper) = probe_helper_program {
+            launcher = launcher.with_probe_helper_program(helper);
+        }
+        return Arc::new(launcher);
     }
-    let _ = (config, program, managed_skills, sessions, agent);
+    let _ = (
+        config,
+        program,
+        managed_skills,
+        sessions,
+        agent,
+        probe_helper_program,
+    );
     Arc::new(NoRealBoxLauncher)
 }
 
@@ -1548,6 +1587,7 @@ pub fn daemon_box_live_with_programs(
         codex_program,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = LiveBox::new(&config)?;
     Ok(DaemonBoxLive {

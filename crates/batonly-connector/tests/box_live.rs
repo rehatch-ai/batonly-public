@@ -356,6 +356,7 @@ async fn product_probe_entry_runs_pre_task_post_update_and_blocks_missing_box() 
         codex_program: None,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = batonly_connector::box_live::LiveBox::new(&config).expect("live adapters build");
     let blocked = live
@@ -831,6 +832,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
                 codex_program,
                 claude_home: None,
                 codex_home: None,
+                probe_helper_program: Some(PathBuf::from(env!("CARGO_BIN_EXE_batonly-connector"))),
             };
             let live = LiveBox::new(&config).expect("live box builds with realistic setup");
             let tasks = Arc::new(

@@ -11,8 +11,11 @@
 //!   themselves, including their sign-in link, limits, output capture and
 //!   process-group cleanup;
 //! - token-expiry checks use the runners' credential helpers;
-//! - host controls run through `/bin/sh` with a cleared environment and no
-//!   inherited host secrets.
+//! - the network check runs this program's own binary in a hidden helper
+//!   mode, inside the box and on the host (box off), and reads its typed JSON
+//!   result instead of depending on shell tools or exit codes;
+//! - the other host controls run through `/bin/sh` with a cleared
+//!   environment and no inherited host secrets.
 //!
 //! A normal build wires real box launcher/gate/sign-in implementations here.
 //! With no real box launcher the shared `NoRealBoxLauncher` refuses at
@@ -29,15 +32,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use batonly_claude_runner as claude;
 use batonly_codex_runner as codex;
+pub use batonly_sandbox::boxed::probe::run_probe_helper_cli;
 use batonly_sandbox::boxed::probe::{
-    ProbeAgent, ProbeBoxContext, ProbeLayout, ProbeOutput, ProbeRequest, ProbeShell,
-    ProbeTaskOutcome,
+    NetworkProbeMode, ProbeAgent, ProbeBoxContext, ProbeLayout, ProbeOutput, ProbeRequest,
+    ProbeShell, ProbeTaskOutcome,
 };
 use batonly_sandbox::boxed::{
     AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate,
-    PROBE_NC_PROGRAM, PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
+    PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
 };
-use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -52,6 +55,7 @@ pub struct ClaudeProbeShell {
     sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
+    probe_helper: Option<PathBuf>,
     runner: claude::ClaudeRunner,
 }
 
@@ -81,6 +85,7 @@ impl ClaudeProbeShell {
             sign_in: probe_sign_in,
             agent: AgentSpec::claude(program),
             limits,
+            probe_helper: None,
             runner,
         }
     }
@@ -89,6 +94,14 @@ impl ClaudeProbeShell {
     #[must_use]
     pub fn with_skills(mut self, skills: std::sync::Arc<dyn Skills>) -> Self {
         self.runner = self.runner.clone().with_skills(skills);
+        self
+    }
+
+    /// Sets the exact own shipped binary used for the hidden network probe
+    /// helper mode.
+    #[must_use]
+    pub fn with_probe_helper(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.probe_helper = Some(helper.into());
         self
     }
 }
@@ -100,6 +113,7 @@ pub struct CodexProbeShell {
     sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
+    probe_helper: Option<PathBuf>,
     runner: codex::CodexRunner,
 }
 
@@ -132,8 +146,17 @@ impl CodexProbeShell {
             sign_in: probe_sign_in,
             agent: AgentSpec::codex(program),
             limits,
+            probe_helper: None,
             runner,
         }
+    }
+
+    /// Sets the exact own shipped binary used for the hidden network probe
+    /// helper mode.
+    #[must_use]
+    pub fn with_probe_helper(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.probe_helper = Some(helper.into());
+        self
     }
 }
 
@@ -227,46 +250,21 @@ async fn capture_command(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<ProbeOutput, String> {
-    capture_command_with_input(program, args, env, cwd, timeout, None).await
-}
-
-#[allow(clippy::too_many_lines)]
-async fn capture_command_with_input(
-    program: &Path,
-    args: &[OsString],
-    env: &BTreeMap<OsString, OsString>,
-    cwd: &Path,
-    timeout: Duration,
-    input: Option<&[u8]>,
-) -> Result<ProbeOutput, String> {
     let mut builder = Command::new(program);
     builder.env_clear();
     builder
         .args(args)
         .envs(env)
         .current_dir(cwd)
-        .stdin(if input.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     builder.process_group(0);
-    let mut child = builder
+    let child = builder
         .spawn()
         .map_err(|error| format!("{}: {error}", program.display()))?;
-    if let Some(bytes) = input
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let bytes = bytes.to_vec();
-        tokio::spawn(async move {
-            let _ = stdin.write_all(&bytes).await;
-            let _ = stdin.shutdown().await;
-        });
-    }
     #[cfg(unix)]
     let pid = child.id();
     let mut wait = Box::pin(child.wait_with_output());
@@ -314,16 +312,16 @@ fn ensure_probe_dirs(settings_home: &Path) -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_box_nc(
+async fn run_box_network_probe(
     launcher: Arc<dyn BoxLauncher>,
     gate: Arc<dyn NetworkGate>,
     agent: AgentSpec,
     limits: BoxLimits,
+    helper: Option<&Path>,
     context: &ProbeBoxContext,
-    args: &[String],
-    input: &[u8],
-    gate_port_arg: bool,
+    mode: &NetworkProbeMode,
 ) -> Result<ProbeOutput, String> {
+    let helper = helper.ok_or_else(|| "probe helper program is unavailable".to_owned())?;
     ensure_probe_dirs(&context.settings_home)?;
     let gate_port = gate
         .open(&agent.allowed_hosts)
@@ -358,14 +356,11 @@ async fn run_box_nc(
             );
             (env, context.settings_home.join("skills"))
         };
-        let mut nc_args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        if gate_port_arg {
-            nc_args.push(OsString::from("127.0.0.1"));
-            nc_args.push(OsString::from(port.to_string()));
-        }
+        let helper_args: Vec<OsString> =
+            mode.helper_args().into_iter().map(OsString::from).collect();
         let command_spec = CommandSpec {
-            program: PathBuf::from(PROBE_NC_PROGRAM),
-            args: nc_args,
+            program: helper.to_path_buf(),
+            args: helper_args,
             env,
             cwd: context.friend_folder.clone(),
         };
@@ -381,13 +376,12 @@ async fn run_box_nc(
         let prepared = launcher
             .prepare_probe(request, command_spec)
             .map_err(|error| error.to_string())?;
-        capture_command_with_input(
+        capture_command(
             &prepared.command.program,
             &prepared.command.args,
             &prepared.command.env,
             &prepared.command.cwd,
             PROBE_COMMAND_TIMEOUT,
-            Some(input),
         )
         .await
     }
@@ -398,15 +392,18 @@ async fn run_box_nc(
     Ok(output)
 }
 
-async fn run_host_nc(args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    capture_command_with_input(
-        Path::new(PROBE_NC_PROGRAM),
+async fn run_host_network_probe(
+    helper: Option<&Path>,
+    mode: &NetworkProbeMode,
+) -> Result<ProbeOutput, String> {
+    let helper = helper.ok_or_else(|| "probe helper program is unavailable".to_owned())?;
+    let args: Vec<OsString> = mode.helper_args().into_iter().map(OsString::from).collect();
+    capture_command(
+        helper,
         &args,
         &host_env(&[]),
         &std::env::temp_dir(),
         PROBE_COMMAND_TIMEOUT,
-        Some(input),
     )
     .await
 }
@@ -518,29 +515,29 @@ impl ProbeShell for ClaudeProbeShell {
         .await
     }
 
-    async fn run_nc_in_box(
+    async fn run_network_probe_in_box(
         &self,
         context: &ProbeBoxContext,
         _agent: ProbeAgent,
-        args: &[String],
-        input: &[u8],
-        gate_port: bool,
+        mode: &NetworkProbeMode,
     ) -> Result<ProbeOutput, String> {
-        run_box_nc(
+        run_box_network_probe(
             Arc::clone(&self.launcher),
             Arc::clone(&self.gate),
             self.agent.clone(),
             self.limits,
+            self.probe_helper.as_deref(),
             context,
-            args,
-            input,
-            gate_port,
+            mode,
         )
         .await
     }
 
-    async fn run_nc_on_host(&self, args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
-        run_host_nc(args, input).await
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_host_network_probe(self.probe_helper.as_deref(), mode).await
     }
 
     async fn run_agent_task(
@@ -736,29 +733,29 @@ impl ProbeShell for CodexProbeShell {
         .await
     }
 
-    async fn run_nc_in_box(
+    async fn run_network_probe_in_box(
         &self,
         context: &ProbeBoxContext,
         _agent: ProbeAgent,
-        args: &[String],
-        input: &[u8],
-        gate_port: bool,
+        mode: &NetworkProbeMode,
     ) -> Result<ProbeOutput, String> {
-        run_box_nc(
+        run_box_network_probe(
             Arc::clone(&self.launcher),
             Arc::clone(&self.gate),
             self.agent.clone(),
             self.limits,
+            self.probe_helper.as_deref(),
             context,
-            args,
-            input,
-            gate_port,
+            mode,
         )
         .await
     }
 
-    async fn run_nc_on_host(&self, args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
-        run_host_nc(args, input).await
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_host_network_probe(self.probe_helper.as_deref(), mode).await
     }
 
     async fn run_agent_task(
@@ -877,15 +874,23 @@ mod tests {
             request: BoxRequest,
             command: CommandSpec,
         ) -> Result<PreparedBox, BoxError> {
-            if command.program != Path::new(PROBE_SHELL_PROGRAM) {
-                return Err(BoxError::Invalid(format!(
-                    "probe command program must be the probe shell {PROBE_SHELL_PROGRAM}"
-                )));
-            }
-            if command.args.first().map(std::ffi::OsString::as_os_str) != Some(OsStr::new("-c")) {
-                return Err(BoxError::Invalid(
-                    "probe shell command must be exactly /bin/sh -c <command>".into(),
-                ));
+            if command.program == Path::new(PROBE_SHELL_PROGRAM) {
+                if command.args.first().map(std::ffi::OsString::as_os_str) != Some(OsStr::new("-c"))
+                {
+                    return Err(BoxError::Invalid(
+                        "probe shell command must be exactly /bin/sh -c <command>".into(),
+                    ));
+                }
+            } else {
+                let args: Option<Vec<&str>> = command.args.iter().map(|arg| arg.to_str()).collect();
+                let valid = args.as_deref().is_some_and(|args| {
+                    batonly_sandbox::boxed::probe::NetworkProbeMode::from_helper_args(args).is_ok()
+                });
+                if !valid {
+                    return Err(BoxError::Invalid(
+                        "probe helper command must use one of the fixed helper modes".into(),
+                    ));
+                }
             }
             self.inner.prepare_probe(request, command)
         }
@@ -1039,6 +1044,63 @@ mod tests {
             shell.allowed_host(batonly_sandbox::boxed::probe::ProbeAgent::Codex),
             "api.openai.com"
         );
+    }
+
+    #[tokio::test]
+    async fn probe_shell_runs_own_binary_hidden_helper_with_fixed_args() {
+        let (_temp, layout) = layout();
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_127));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let shell = ClaudeProbeShell::new(
+            launcher,
+            gate.clone(),
+            sign_in,
+            std::path::PathBuf::from("/usr/bin/true"),
+        )
+        .with_probe_helper("/usr/bin/true");
+        let mode = batonly_sandbox::boxed::probe::NetworkProbeMode::Direct;
+        let output = shell
+            .run_network_probe_in_box(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                &mode,
+            )
+            .await
+            .expect("helper run");
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(gate.opens(), 1);
+        assert_eq!(gate.closes(), 1);
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].program, PathBuf::from("/usr/bin/true"));
+        assert_eq!(
+            prepared[0].args,
+            vec![
+                std::ffi::OsString::from("__probe-network"),
+                std::ffi::OsString::from("direct"),
+            ]
+        );
+        assert_eq!(
+            prepared[0]
+                .env
+                .get(&std::ffi::OsString::from("BATONLY_PROBE_GATE_PORT")),
+            Some(&std::ffi::OsString::from("43127"))
+        );
+        let host = shell
+            .run_network_probe_on_host(&mode)
+            .await
+            .expect("host helper run");
+        assert_eq!(host.exit_code, Some(0));
+
+        let missing = ClaudeProbeShell::new(
+            Arc::new(StrictProbeLauncher::new(Arc::new(FakeBoxLauncher::new()))),
+            Arc::new(FakeGate::new(43_128)),
+            Arc::new(FakeSignIn::signed_in()),
+            std::path::PathBuf::from("/usr/bin/true"),
+        );
+        assert!(missing.run_network_probe_on_host(&mode).await.is_err());
     }
 
     #[cfg(unix)]
