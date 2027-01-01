@@ -1177,6 +1177,32 @@ async fn refreshed_credential_is_written_back_and_relinked() {
 }
 
 #[tokio::test]
+async fn empty_refreshed_auth_never_overwrites_the_sharing_sign_in() {
+    let fixture = Fixture::new();
+    fixture.write_cli(
+        "printf '' > \"$CODEX_HOME/auth.json.tmp\"\n\
+         mv \"$CODEX_HOME/auth.json.tmp\" \"$CODEX_HOME/auth.json\"\n\
+         printf 'answer\\n' > \"$OUT\"\n",
+    );
+    let (runner, _launcher, _gate, _sign_in, _skills) = default_runner(&fixture);
+    let before = fs::read(&fixture.auth).unwrap();
+    let error = run(&runner, fixture.task("task a", Vec::new()))
+        .await
+        .expect_err("empty refresh must fail");
+    assert!(
+        error.to_string().contains("empty")
+            || error.to_string().contains("valid JSON")
+            || error.to_string().contains("credential"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read(&fixture.auth).unwrap(),
+        before,
+        "a failed refresh must leave the real sharing sign-in byte-identical"
+    );
+}
+
+#[tokio::test]
 async fn forced_expiry_refresh_writes_back_and_second_friend_reads_it() {
     let fixture = Fixture::new();
     fixture.write_cli(

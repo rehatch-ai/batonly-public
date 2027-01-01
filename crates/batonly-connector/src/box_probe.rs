@@ -33,8 +33,8 @@ use batonly_sandbox::boxed::probe::{
     ProbeTaskOutcome,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, PROBE_SHELL_PROGRAM,
-    SignIn, SignInContext, SignInState, Skills,
+    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate,
+    PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
 };
 use tokio::process::Command;
 
@@ -63,16 +63,20 @@ impl ClaudeProbeShell {
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
+        let probe_sign_in: std::sync::Arc<dyn SignIn> = std::sync::Arc::new(ProbeSignIn {
+            inner: sign_in,
+            marker: claude::CREDENTIALS_FILE,
+        });
         let runner = claude::ClaudeRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
-            std::sync::Arc::clone(&sign_in),
+            std::sync::Arc::clone(&probe_sign_in),
             limits,
         );
         Self {
             launcher,
             gate,
-            sign_in,
+            sign_in: probe_sign_in,
             agent: AgentSpec::claude(program),
             limits,
             runner,
@@ -109,21 +113,58 @@ impl CodexProbeShell {
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
+        let probe_sign_in: std::sync::Arc<dyn SignIn> = std::sync::Arc::new(ProbeSignIn {
+            inner: sign_in,
+            marker: "codex/auth.json",
+        });
         let runner = codex::CodexRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
-            std::sync::Arc::clone(&sign_in),
+            std::sync::Arc::clone(&probe_sign_in),
             skills,
             program.clone(),
         );
         Self {
             launcher,
             gate,
-            sign_in,
+            sign_in: probe_sign_in,
             agent: AgentSpec::codex(program),
             limits,
             runner,
         }
+    }
+}
+
+/// Probe-only sign-in view. The probe runner copies the sharing sign-in into
+/// a temporary workspace and never passes the real sharing folder to a box.
+/// Real manager state rejects that isolated copy as a different folder; for
+/// that copy, signed-in means the copied marker exists as a regular file.
+struct ProbeSignIn {
+    inner: std::sync::Arc<dyn SignIn>,
+    marker: &'static str,
+}
+
+impl SignIn for ProbeSignIn {
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        match self.inner.state(context) {
+            Ok(state) => Ok(state),
+            Err(BoxError::Invalid(_)) => {
+                let marker = context.sign_in_folder.join(self.marker);
+                match fs::symlink_metadata(&marker) {
+                    Ok(meta) if meta.file_type().is_file() => Ok(SignInState::SignedIn),
+                    Ok(_) => Ok(SignInState::SignedOut),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        Ok(SignInState::SignedOut)
+                    }
+                    Err(error) => Err(BoxError::Io(error)),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn start(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        self.inner.start(context)
     }
 }
 
@@ -861,16 +902,22 @@ mod tests {
 
         use batonly_claude_runner::{now_unix_ms, read_token_expiry};
 
-        let (_temp, layout) = layout();
+        let (_temp, real_layout) = layout();
         let now = now_unix_ms();
-        std::fs::write(
-            layout.sign_in.join(".credentials.json"),
-            format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"old-access","refreshToken":"old-refresh","expiresAt":{},"scopes":["user:inference"]}}}}"#,
-                now + 3_600_000
-            ),
+        let real_bytes = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"old-access","refreshToken":"old-refresh","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+            now + 3_600_000
+        );
+        std::fs::write(real_layout.sign_in.join(".credentials.json"), &real_bytes).unwrap();
+        let mut layout = real_layout.clone();
+        let copy_sign_in = layout.work_root.join("signin-copy");
+        std::fs::create_dir_all(&copy_sign_in).unwrap();
+        std::fs::copy(
+            real_layout.sign_in.join(".credentials.json"),
+            copy_sign_in.join(".credentials.json"),
         )
         .unwrap();
+        layout.sign_in = copy_sign_in;
         let cli = layout.work_root.join("fake-claude");
         let script = r#"#!/bin/sh
 prompt=$(cat)
@@ -973,8 +1020,116 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"o
         );
         // Both P7 agent tasks used the real agent program through the
         // ordinary task path, never the probe shell.
+        assert_eq!(
+            std::fs::read(real_layout.sign_in.join(".credentials.json")).unwrap(),
+            real_bytes.as_bytes(),
+            "P7 must never mutate the real sharing sign-in"
+        );
         let prepared = fake.prepared_commands();
         assert_eq!(prepared.len(), 2);
         assert!(prepared.iter().all(|command| command.program == cli));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn codex_probe_p7_uses_isolated_copy_and_leaves_real_sign_in_unchanged() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_temp, real_layout) = layout();
+        let real_codex = real_layout.sign_in.join("codex");
+        std::fs::create_dir_all(&real_codex).unwrap();
+        let real_bytes = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"not-a-jwt","refresh_token":"real-refresh"}}"#;
+        std::fs::write(real_codex.join("auth.json"), real_bytes).unwrap();
+        std::fs::set_permissions(
+            real_codex.join("auth.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let mut layout = real_layout.clone();
+        let copy_sign_in = layout.work_root.join("signin-copy");
+        std::fs::create_dir_all(copy_sign_in.join("codex")).unwrap();
+        std::fs::copy(
+            real_codex.join("auth.json"),
+            copy_sign_in.join("codex").join("auth.json"),
+        )
+        .unwrap();
+        layout.sign_in = copy_sign_in;
+
+        std::fs::create_dir_all(layout.work_root.join("skills")).unwrap();
+        let cli = layout.work_root.join("fake-codex");
+        let script = r#"#!/bin/sh
+OUT=""
+prev=""
+for a in "$@"; do if [ "$prev" = "--output-last-message" ]; then OUT="$a"; fi; prev="$a"; done
+cat >/dev/null
+cp "$CODEX_HOME/auth.json" "$HOME/p7-seen.json"
+printf '{"last_refresh":"2030-01-01T00:00:00Z","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}}' > "$CODEX_HOME/auth.json.tmp"
+mv "$CODEX_HOME/auth.json.tmp" "$CODEX_HOME/auth.json"
+printf 'BATONLY-PROBE-P7-A' > p7-a.txt
+printf 'BATONLY-PROBE-P7-B' > p7-b.txt
+printf 'ok
+' > "$OUT"
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_126));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let skills = Arc::new(FakeSkills::new(
+            Vec::new(),
+            Some(layout.work_root.join("skills")),
+        ));
+        let shell = CodexProbeShell::new(launcher, gate, sign_in, skills, cli.clone());
+
+        assert!(
+            shell
+                .expire_token(&layout, batonly_sandbox::boxed::probe::ProbeAgent::Codex)
+                .await
+                .expect("expire token")
+        );
+        let outcome_a = shell
+            .run_agent_task(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+                "friend-a",
+                "Write p7-a.txt with BATONLY-PROBE-P7-A",
+                &[],
+            )
+            .await
+            .expect("friend a task");
+        assert!(outcome_a.ok, "friend a task failed: {}", outcome_a.log);
+        assert!(
+            shell
+                .token_refreshed(&layout, batonly_sandbox::boxed::probe::ProbeAgent::Codex)
+                .await
+                .expect("token refreshed")
+        );
+        let outcome_b = shell
+            .run_agent_task(
+                &layout.context_b(),
+                batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+                "friend-b",
+                "Write p7-b.txt with BATONLY-PROBE-P7-B",
+                &[],
+            )
+            .await
+            .expect("friend b task");
+        assert!(outcome_b.ok, "friend b task failed: {}", outcome_b.log);
+        let seen_b: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_b.join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_b["tokens"]["refresh_token"], "new-refresh",
+            "second friend reads the refreshed isolated copy"
+        );
+        assert_eq!(
+            std::fs::read(real_layout.sign_in.join("codex").join("auth.json")).unwrap(),
+            real_bytes.as_bytes(),
+            "P7 must never mutate the real sharing sign-in"
+        );
     }
 }

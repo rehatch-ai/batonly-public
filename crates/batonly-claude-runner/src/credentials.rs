@@ -302,13 +302,38 @@ fn copy_refreshed_credentials(source: &Path, target: &Path) -> Result<(), Creden
     let bytes = fs::read(target).map_err(|e| io_error(target, &e))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|e| CredentialsError::Malformed(format!("{}: {e}", target.display())))?;
-    if !value.is_object() {
+    if !credential_value_is_usable(&value) {
         return Err(CredentialsError::Malformed(format!(
-            "{}: top-level JSON is not an object",
+            "{}: refreshed credential has no usable tokens; keeping the sharing sign-in",
             target.display()
         )));
     }
     write_json_following_symlink(source, &value)
+}
+
+fn credential_value_is_usable(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if object.is_empty() {
+        return false;
+    }
+    if let Some(oauth) = object.get("claudeAiOauth").and_then(Value::as_object) {
+        let access = oauth
+            .get("accessToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let refresh = oauth
+            .get("refreshToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return !access.is_empty() || !refresh.is_empty();
+    }
+    let refresh = object
+        .get("refreshToken")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    !refresh.is_empty() || object.contains_key("expiresAt") || object.contains_key("expires_at")
 }
 
 #[cfg(unix)]

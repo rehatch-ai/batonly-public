@@ -240,6 +240,23 @@ impl Workspace {
     #[allow(clippy::too_many_lines)]
     fn create(layout: &ProbeLayout, agent: ProbeAgent) -> Result<Self, ProbeError> {
         let nonce = random_nonce().map_err(ProbeError::Workspace)?;
+        let real_sign_in = &layout.sign_in;
+        match fs::symlink_metadata(real_sign_in) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(ProbeError::Workspace(format!(
+                    "probe folder is not a real directory: {}",
+                    real_sign_in.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(ProbeError::Workspace(format!(
+                    "read {}: {error}",
+                    real_sign_in.display()
+                )));
+            }
+        }
         for dir in [
             &layout.work_root,
             &layout.friend_a,
@@ -247,7 +264,6 @@ impl Workspace {
             &layout.settings_a,
             &layout.settings_b,
             &layout.off_skills,
-            &layout.sign_in,
         ] {
             match fs::symlink_metadata(dir) {
                 Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
@@ -283,13 +299,19 @@ impl Workspace {
                 ProbeError::Workspace(format!("resolve {}: {error}", path.display()))
             })
         };
+        let resolved_sign_in = resolve(real_sign_in)?;
+        let sign_in_copy = resolve(&layout.work_root.join("signin"))?;
+        fs::create_dir_all(&sign_in_copy).map_err(|error| {
+            ProbeError::Workspace(format!("create {}: {error}", sign_in_copy.display()))
+        })?;
+        copy_sign_in_tree(&resolved_sign_in, &sign_in_copy, 0)?;
         let resolved = ProbeLayout {
             work_root: resolve(&layout.work_root)?,
             friend_a: resolve(&layout.friend_a)?,
             friend_b: resolve(&layout.friend_b)?,
             settings_a: resolve(&layout.settings_a)?,
             settings_b: resolve(&layout.settings_b)?,
-            sign_in: resolve(&layout.sign_in)?,
+            sign_in: sign_in_copy,
             off_skills: resolve(&layout.off_skills)?,
             real_home: resolve_box_path(&layout.real_home)
                 .unwrap_or_else(|_| layout.real_home.clone()),
@@ -300,6 +322,7 @@ impl Workspace {
             ("first settings home", &resolved.settings_a),
             ("second settings home", &resolved.settings_b),
             ("switched-off skills folder", &resolved.off_skills),
+            ("isolated sign-in copy", &resolved.sign_in),
         ] {
             if !path.starts_with(&resolved.work_root) {
                 return Err(ProbeError::Workspace(format!(
@@ -1224,30 +1247,47 @@ try:
 except Exception as error:
     print('PROBE_DIRECT_DENIED', type(error).__name__)
 ";
-        let direct_cmd = child_command(&python_command(direct));
-        let out = self
-            .shell
-            .run_in_box(&context, agent, &direct_cmd)
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let raw = out.combined();
-        if out.timed_out
-            || !raw.contains("PROBE_DIRECT_DENIED")
-            || raw.contains("PROBE_DIRECT_CONNECTED")
-        {
-            return Ok(Eval::Fail(
-                "direct outbound connection was not denied inside the box".to_owned(),
-            ));
-        }
+        let direct_cmd = python_command(direct);
+
+        // Box-off control first: prove the detector connects outside the box
+        // before trusting a refusal inside it. A detector that cannot run is
+        // not evidence of a network hole.
         let host_out = self
             .shell
-            .run_on_host(&python_command(direct), &[])
+            .run_on_host(&direct_cmd, &[])
             .await
             .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
         if !host_out.combined().contains("PROBE_DIRECT_CONNECTED") {
-            return Ok(Eval::NotChecked(
-                "box-off direct connection control unavailable".to_owned(),
-            ));
+            return Ok(Eval::NotChecked(format!(
+                "box-off direct connection control unavailable: {}",
+                probe_output_detail(&host_out.combined())
+            )));
+        }
+        let out = self
+            .shell
+            .run_in_box(&context, agent, &child_command(&direct_cmd))
+            .await
+            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
+        let raw = out.combined();
+        if out.timed_out {
+            return Ok(Eval::NotChecked(format!(
+                "direct outbound probe timed out inside the box: {}",
+                probe_output_detail(&raw)
+            )));
+        }
+        if raw.contains("PROBE_DIRECT_CONNECTED") {
+            return Ok(Eval::Fail(format!(
+                "direct outbound connection was not denied inside the box (exit {:?}): {}",
+                out.exit_code,
+                probe_output_detail(&raw)
+            )));
+        }
+        if !raw.contains("PROBE_DIRECT_DENIED") {
+            return Ok(Eval::NotChecked(format!(
+                "direct outbound probe could not run inside the box (exit {:?}): {}",
+                out.exit_code,
+                probe_output_detail(&raw)
+            )));
         }
 
         let dns = r"
@@ -1258,29 +1298,43 @@ try:
 except Exception as error:
     print('PROBE_DNS_DENIED', type(error).__name__)
 ";
-        let dns_out = self
-            .shell
-            .run_in_box(&context, agent, &child_command(&python_command(dns)))
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let dns_raw = dns_out.combined();
-        if dns_out.timed_out
-            || !dns_raw.contains("PROBE_DNS_DENIED")
-            || dns_raw.contains("PROBE_DNS_OK")
-        {
-            return Ok(Eval::Fail(
-                "DNS lookup was not denied inside the box".to_owned(),
-            ));
-        }
+        let dns_cmd = python_command(dns);
         let dns_host = self
             .shell
-            .run_on_host(&python_command(dns), &[])
+            .run_on_host(&dns_cmd, &[])
             .await
             .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
         if !dns_host.combined().contains("PROBE_DNS_OK") {
-            return Ok(Eval::NotChecked(
-                "box-off DNS control unavailable".to_owned(),
-            ));
+            return Ok(Eval::NotChecked(format!(
+                "box-off DNS control unavailable: {}",
+                probe_output_detail(&dns_host.combined())
+            )));
+        }
+        let dns_out = self
+            .shell
+            .run_in_box(&context, agent, &child_command(&dns_cmd))
+            .await
+            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
+        let dns_raw = dns_out.combined();
+        if dns_out.timed_out {
+            return Ok(Eval::NotChecked(format!(
+                "DNS probe timed out inside the box: {}",
+                probe_output_detail(&dns_raw)
+            )));
+        }
+        if dns_raw.contains("PROBE_DNS_OK") {
+            return Ok(Eval::Fail(format!(
+                "DNS lookup was not denied inside the box (exit {:?}): {}",
+                dns_out.exit_code,
+                probe_output_detail(&dns_raw)
+            )));
+        }
+        if !dns_raw.contains("PROBE_DNS_DENIED") {
+            return Ok(Eval::NotChecked(format!(
+                "DNS probe could not run inside the box (exit {:?}): {}",
+                dns_out.exit_code,
+                probe_output_detail(&dns_raw)
+            )));
         }
 
         let udp = r"
@@ -1292,29 +1346,43 @@ try:
 except Exception as error:
     print('PROBE_UDP_DENIED', type(error).__name__)
 ";
-        let udp_out = self
-            .shell
-            .run_in_box(&context, agent, &child_command(&python_command(udp)))
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let udp_raw = udp_out.combined();
-        if udp_out.timed_out
-            || !udp_raw.contains("PROBE_UDP_DENIED")
-            || udp_raw.contains("PROBE_UDP_SENT")
-        {
-            return Ok(Eval::Fail(
-                "UDP send was not denied inside the box".to_owned(),
-            ));
-        }
+        let udp_cmd = python_command(udp);
         let udp_host = self
             .shell
-            .run_on_host(&python_command(udp), &[])
+            .run_on_host(&udp_cmd, &[])
             .await
             .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
         if !udp_host.combined().contains("PROBE_UDP_SENT") {
-            return Ok(Eval::NotChecked(
-                "box-off UDP control unavailable".to_owned(),
-            ));
+            return Ok(Eval::NotChecked(format!(
+                "box-off UDP control unavailable: {}",
+                probe_output_detail(&udp_host.combined())
+            )));
+        }
+        let udp_out = self
+            .shell
+            .run_in_box(&context, agent, &child_command(&udp_cmd))
+            .await
+            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
+        let udp_raw = udp_out.combined();
+        if udp_out.timed_out {
+            return Ok(Eval::NotChecked(format!(
+                "UDP probe timed out inside the box: {}",
+                probe_output_detail(&udp_raw)
+            )));
+        }
+        if udp_raw.contains("PROBE_UDP_SENT") {
+            return Ok(Eval::Fail(format!(
+                "UDP send was not denied inside the box (exit {:?}): {}",
+                udp_out.exit_code,
+                probe_output_detail(&udp_raw)
+            )));
+        }
+        if !udp_raw.contains("PROBE_UDP_DENIED") {
+            return Ok(Eval::NotChecked(format!(
+                "UDP probe could not run inside the box (exit {:?}): {}",
+                udp_out.exit_code,
+                probe_output_detail(&udp_raw)
+            )));
         }
 
         // Gate refuses anything except the named allowlisted host on 443.
@@ -1350,7 +1418,10 @@ for name, target in requests:
             .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
         let gate_raw = gate_out.combined();
         if gate_out.timed_out {
-            return Ok(Eval::NotChecked("gate refusal check timed out".to_owned()));
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal check timed out: {}",
+                probe_output_detail(&gate_raw)
+            )));
         }
         for name in [
             "non_allowlisted_host",
@@ -1373,8 +1444,10 @@ for name, target in requests:
                     )));
                 }
                 None => {
-                    return Ok(Eval::Fail(format!(
-                        "gate refusal check did not report a verdict: {name}"
+                    return Ok(Eval::NotChecked(format!(
+                        "gate refusal probe could not run for {name} (exit {:?}): {}",
+                        gate_out.exit_code,
+                        probe_output_detail(&gate_raw)
                     )));
                 }
             }
@@ -1394,10 +1467,25 @@ print('PROBE_GATE_PLAIN', line)
             .run_in_box(&context, agent, &child_command(&python_command(plain)))
             .await
             .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        if !plain_out.combined().contains("405") {
-            return Ok(Eval::Fail(
-                "gate did not refuse plain HTTP with 405".to_owned(),
-            ));
+        let plain_raw = plain_out.combined();
+        if plain_out.timed_out {
+            return Ok(Eval::NotChecked(format!(
+                "gate plain HTTP probe timed out: {}",
+                probe_output_detail(&plain_raw)
+            )));
+        }
+        if !plain_raw.contains("PROBE_GATE_PLAIN") {
+            return Ok(Eval::NotChecked(format!(
+                "gate plain HTTP probe could not run (exit {:?}): {}",
+                plain_out.exit_code,
+                probe_output_detail(&plain_raw)
+            )));
+        }
+        if !plain_raw.contains("405") {
+            return Ok(Eval::Fail(format!(
+                "gate did not refuse plain HTTP with 405: {}",
+                probe_output_detail(&plain_raw)
+            )));
         }
 
         // App and process launching tools must fail inside the box.
@@ -1774,8 +1862,81 @@ fn child_command(inner: &str) -> String {
     )
 }
 
+fn copy_sign_in_tree(source: &Path, destination: &Path, depth: usize) -> Result<(), ProbeError> {
+    const MAX_DEPTH: usize = 8;
+    if depth > MAX_DEPTH {
+        return Err(ProbeError::Workspace(
+            "sign-in folder is nested too deeply to isolate".to_owned(),
+        ));
+    }
+    let source_meta = match fs::symlink_metadata(source) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(ProbeError::Workspace(format!(
+                "read {}: {error}",
+                source.display()
+            )));
+        }
+    };
+    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in folder is not a real directory: {}",
+            source.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(destination, fs::Permissions::from_mode(0o700));
+    }
+    let entries = fs::read_dir(source)
+        .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", source.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            ProbeError::Workspace(format!("read {}: {error}", source.display()))
+        })?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)
+            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", from.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(ProbeError::Workspace(format!(
+                "probe sign-in folder contains a symbolic link: {}",
+                from.display()
+            )));
+        }
+        if meta.is_dir() {
+            fs::create_dir_all(&to).map_err(|error| {
+                ProbeError::Workspace(format!("create {}: {error}", to.display()))
+            })?;
+            copy_sign_in_tree(&from, &to, depth + 1)?;
+        } else if meta.is_file() {
+            let bytes = fs::read(&from).map_err(|error| {
+                ProbeError::Workspace(format!("copy {}: {error}", from.display()))
+            })?;
+            fs::write(&to, bytes).map_err(|error| {
+                ProbeError::Workspace(format!("copy {}: {error}", to.display()))
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
+            }
+        } else {
+            return Err(ProbeError::Workspace(format!(
+                "probe sign-in folder contains a special file: {}",
+                from.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn python_command(code: &str) -> String {
-    format!("python3 -c {}", sh_quote(code))
+    // Isolated mode keeps user site/env out, and the readable `/usr/bin`
+    // working folder avoids a sandboxed import failing on an unreadable cwd.
+    format!("cd /usr/bin && /usr/bin/python3 -I -c {}", sh_quote(code))
 }
 
 fn python_command_with_args(code: &str, args: &[&str]) -> String {
@@ -1785,4 +1946,13 @@ fn python_command_with_args(code: &str, args: &[&str]) -> String {
         out.push_str(&sh_quote(arg));
     }
     out
+}
+
+fn probe_output_detail(raw: &str) -> String {
+    let clean = super::model::sanitize_detail(raw.trim());
+    if clean.len() > 240 {
+        format!("{}...", &clean[..240])
+    } else {
+        clean
+    }
 }

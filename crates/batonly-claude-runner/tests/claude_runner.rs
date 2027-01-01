@@ -12,7 +12,8 @@ use batonly_claude_runner::{
     AgentSpec, BoxContext, BoxError, BoxLimits, CLAUDE_ALLOWED_HOSTS, CLAUDE_ARGS, ClaudeRunner,
     CredentialsError, NoRealBoxLauncher, RunStatus, RunnerError, ShareOutcome, Skill, TaskControl,
     TaskFile, TaskRequest, TaskRunRequest, credentials_path, force_token_expiry, now_unix_ms,
-    prepare_credentials, read_token_expiry, refresh_needed, share_credentials, token_is_expired,
+    prepare_credentials, read_token_expiry, refresh_needed, share_credentials,
+    sync_credentials_after, token_is_expired,
 };
 use batonly_sandbox::boxed::TaskRunner;
 use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
@@ -1685,6 +1686,43 @@ fn prepare_credentials_recovers_a_newer_refreshed_regular_file_and_relinks() {
             .mode()
             & 0o777,
         0o600
+    );
+}
+
+#[test]
+fn empty_refreshed_credential_never_overwrites_the_sharing_sign_in() {
+    let fx = Fixture::new();
+    fx.write_credentials(1_000);
+    let before = fs::read(fx.share.join(".credentials.json")).unwrap();
+    fs::create_dir_all(&fx.settings).unwrap();
+    let target = fx.settings.join(".credentials.json");
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(
+        &target,
+        r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let error = prepare_credentials(&fx.settings, &fx.share).unwrap_err();
+    assert!(matches!(error, CredentialsError::Malformed(_)));
+    assert_eq!(
+        fs::read(fx.share.join(".credentials.json")).unwrap(),
+        before,
+        "the real sharing sign-in must stay byte-identical"
+    );
+
+    fs::write(
+        &target,
+        r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#,
+    )
+    .unwrap();
+    let error = sync_credentials_after(&fx.settings, &fx.share).unwrap_err();
+    assert!(matches!(error, CredentialsError::Malformed(_)));
+    assert_eq!(
+        fs::read(fx.share.join(".credentials.json")).unwrap(),
+        before,
+        "a failed refresh must not overwrite the real sharing sign-in"
     );
 }
 
