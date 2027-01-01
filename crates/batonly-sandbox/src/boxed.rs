@@ -780,7 +780,8 @@ impl TaskControl {
 
     fn request(&self, reason: TaskStop) {
         let _ = self.tx.send_if_modified(|current| {
-            if current.is_none() {
+            if current.is_none() || (*current == Some(TaskStop::Stop) && reason == TaskStop::Cancel)
+            {
                 *current = Some(reason);
                 true
             } else {
