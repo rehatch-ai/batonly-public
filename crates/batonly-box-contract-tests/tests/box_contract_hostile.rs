@@ -688,7 +688,18 @@ mod signin {
     }
 
     fn acquire_test_lock(file: &fs::File) {
-        file.try_lock().expect("fresh test lock was busy");
+        // A forked child from a parallel test can inherit this open file
+        // description until exec closes it; retry briefly instead of racing.
+        for _ in 0..200 {
+            match file.try_lock() {
+                Ok(()) => return,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("test lock failed: {error:?}"),
+            }
+        }
+        panic!("fresh test lock stayed busy");
     }
 
     #[test]
