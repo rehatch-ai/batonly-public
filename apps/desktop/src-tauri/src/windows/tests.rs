@@ -353,6 +353,47 @@ fn open_makes_one_window_per_label() {
     assert_eq!(Window::Decide.page(), "decide.html");
 }
 
+/// The Windows installer's publisher (Windows Installed apps) is Tauri's
+/// `bundle.publisher`, which becomes the MSI `Manufacturer`. Without it
+/// Tauri falls back to the second element of `identifier` ("batonly").
+///
+/// Windows Installer matches upgrades by `UpgradeCode`, not `Manufacturer`.
+/// Tauri derives it from `productName` alone (`<productName>.exe.app.x64`,
+/// `UUIDv5` in the DNS namespace: `17a79737-7279-507e-b658-c2eb2ad9069a` for
+/// `Batonly`), and the Add/Remove Programs entry is keyed by the generated
+/// `ProductCode`. The template's `Software\<publisher>\<productName>` HKCU
+/// key only stores `InstallDir` and shortcut markers for its own installer;
+/// changing `publisher` leaves the upgrade code, product identity and
+/// default `Program Files\Batonly` install directory unchanged, and the old
+/// product's uninstall removes its old `Software\batonly\Batonly` key. A
+/// custom non-default install folder is not carried over, because that
+/// template search follows the publisher key.
+#[test]
+fn windows_publisher_is_rehatch_without_changing_upgrade_identity() {
+    let base: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    assert_eq!(base["productName"], "Batonly");
+    assert_eq!(base["identifier"], "ai.batonly.desktop");
+    assert_eq!(base["bundle"]["publisher"], "Rehatch Inc.");
+    let upgrade_code = "17a79737-7279-507e-b658-c2eb2ad9069a";
+    for config in [
+        base,
+        serde_json::from_str(include_str!("../../tauri.bundle-program-windows.conf.json")).unwrap(),
+    ] {
+        if let Some(publisher) = config.pointer("/bundle/publisher") {
+            assert_eq!(publisher, "Rehatch Inc.");
+        }
+        if let Some(product) = config.pointer("/productName") {
+            assert_eq!(product, "Batonly");
+        }
+        if let Some(identifier) = config.pointer("/identifier") {
+            assert_eq!(identifier, "ai.batonly.desktop");
+        }
+        if let Some(code) = config.pointer("/bundle/windows/wix/upgradeCode") {
+            assert_eq!(code, upgrade_code);
+        }
+    }
+}
+
 /// `main` is made by Rust (`main_window`), so that it too refuses new
 /// windows; the config file only describes it.
 #[test]
