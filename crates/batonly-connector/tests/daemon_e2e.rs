@@ -14543,8 +14543,16 @@ mod own_rotation_b {
     // ends at once, and the next start honours what is left of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_stop_during_the_wipe_backoff_ends_at_once_and_the_wait_is_kept() {
+        use batonly_connector::clock::ManualClock;
         let mut r = env("rot-backoff").await;
-        let daemon = start(&r).await;
+        // The wait is a wall-clock time in the record. A manual clock keeps
+        // the test from racing a fixed sleep against the daemon's ticks on a
+        // loaded runner: no second try is due until the clock reaches the
+        // recorded deadline.
+        let clock = ManualClock::new(common::test_now());
+        let daemon = Daemon::start(options_on(&r, Arc::new(clock.clone()))).unwrap();
+        assert!(daemon.wait_ready(T).await, "daemon reconciled");
+        assert!(daemon.wait_connected(T).await, "daemon connected");
         let h = daemon.handle();
         begin_and_send(&h).await;
         r.faults.hold_point("rotation_session_closed");
@@ -14559,20 +14567,40 @@ mod own_rotation_b {
         r.faults.release_point("rotation_session_closed");
         until_b("the first try failed", || markers(&h).wipe_tries == 1).await;
         until_b("the wait is recorded", || markers(&h).wipe_retry_at > 0).await;
-        // No second try inside the first wait.
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        let retry_at = markers(&h).wipe_retry_at;
+        // No second try inside the first wait: part of it passes and the
+        // clock stays before the recorded deadline.
+        clock.set(Timestamp::from_unix_millis(retry_at - 400));
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(markers(&h).wipe_tries, 1);
         let began = std::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(5), daemon.shutdown())
             .await
             .expect("a stop during the backoff ends at once");
         assert!(began.elapsed() < Duration::from_secs(5));
-        let again = start_quiet(&r).await;
-        until_b("the other tries ran after the waits", || {
-            markers(&again.handle()).promoted
+        let again = Daemon::start(options_on(&r, Arc::new(clock.clone()))).unwrap();
+        assert!(again.wait_ready(T).await, "daemon reconciled");
+        let h2 = again.handle();
+        // The restart keeps what is left of the wait: no try before it, not
+        // even a millisecond before the recorded deadline.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(markers(&h2).wipe_tries, 1);
+        clock.set(Timestamp::from_unix_millis(retry_at - 1));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(markers(&h2).wipe_tries, 1);
+        clock.set(Timestamp::from_unix_millis(retry_at));
+        until_b("the second try failed", || {
+            let m = markers(&h2);
+            m.wipe_tries == 2 && m.wipe_retry_at > retry_at
         })
         .await;
-        let m = markers(&again.handle());
+        let second_retry_at = markers(&h2).wipe_retry_at;
+        clock.set(Timestamp::from_unix_millis(second_retry_at));
+        until_b("the other tries ran after the waits", || {
+            markers(&h2).promoted
+        })
+        .await;
+        let m = markers(&h2);
         assert!(m.wipe_failed && m.wipe_tries == 3, "{m:?}");
         again.shutdown().await;
     }

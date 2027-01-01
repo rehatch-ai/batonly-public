@@ -62,6 +62,7 @@ describe("the repository's three pages", () => {
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
       "beta-terms": ["Last changed: 1 January 2027", "You are old enough to accept these terms where you live.",
         "You choose who gets an invite link. You may invite your own child. You accept the Friend terms for them and answer for how they use it. If they are under 13, sit with them. Otherwise invite only adults. Friends agree to the Terms for using a friend's agent.",
+        "A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. With OpenClaw or Hermes, you can also share on an API key.",
         "the record of your computer itself 12 months after it last connected."],
       privacy: ["Last changed: 1 January 2027", "A child may use Batonly when their parent or guardian invites them. The parent can see what the child sends. It goes to an AI company to do the work, and a search service may get parts of it. To ask for a child's information to be deleted, write to privacy@batonly.ai.",
         "If a page on batonly.ai fails to load, your browser may report it to Cloudflare, which hosts the site.",

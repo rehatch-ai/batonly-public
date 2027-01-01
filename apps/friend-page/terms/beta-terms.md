@@ -8,7 +8,7 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 
 ## What Batonly is
 
-- Batonly is an app on your computer. It lets you lend a part of an AI agent you already run, with OpenClaw or Hermes, to people you invite. They pass it a card, it works on the card on your computer, and the result goes back to them.
+- Batonly is an app on your computer. You can lend part of your AI agent to people you invite. It works with Claude Code, Codex, OpenClaw and Hermes (a trial). They pass it a card, it works on the card on your computer, and the result goes back to them.
 - Batonly also runs a relay, which carries the messages between your computer and your friends' devices.
 - Batonly is run by Rehatch Inc, a company based in Alberta, Canada. These terms are between you and Rehatch Inc, called "Batonly" below.
 - The beta is unfinished software, for testing and feedback. It is free.
@@ -24,7 +24,7 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 - The agent is yours. So are the AI accounts and keys it runs on. Batonly does not give you an agent or an AI account.
 - You pay for the AI that your friends' cards use. Where Batonly can, it stops a card that costs too much. The bill is still yours.
 - The companies behind your accounts have their own rules, and you answer to them for what your friends' cards ask and search for. Where Batonly sets it up, that is OpenRouter for the AI and Tavily for web search. Batonly promises nothing in their name.
-- Check that your AI account's rules allow other people's tasks. Anthropic's and OpenAI's rules for a personal subscription don't, and you could lose that account. The app warns you when it can see that your agent is signed in with one, but it can't always see it. If you share on one, that risk is yours. To be safe, share on an API key.
+- A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. With OpenClaw or Hermes, you can also share on an API key.
 - Your keys stay on your computer. They go only to the company they belong to, never to Batonly.
 
 ## The people you let in

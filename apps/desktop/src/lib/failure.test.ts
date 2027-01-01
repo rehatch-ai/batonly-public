@@ -4,7 +4,7 @@ import { AGAIN_UNKNOWN_LINE, againErrorText, flowErrorText, UNKNOWN_STEP_LINE } 
 import { setupErrorText } from "./shareSetup";
 
 describe("the failure pattern (#1451)", () => {
-  const codes = ["openclaw_config_missing", "openclaw_gateway_not_answering", "start_failed", "start_timed_out", "sharing_not_running", "store_unopenable", "link_expired_or_used", "pair_ended", "skill_not_switched_on", "unknown"];
+  const codes = ["openclaw_config_missing", "openclaw_gateway_not_answering", "connector_needs_update", "start_failed", "start_timed_out", "sharing_not_running", "store_unopenable", "link_expired_or_used", "pair_ended", "skill_not_switched_on", "unknown"];
 
   it("gives every code a title, a cause sentence and a fix with a button label", () => {
     for (const c of codes) {
@@ -38,11 +38,25 @@ describe("the failure pattern (#1451)", () => {
     expect(failureDetails(f.code)).toBe("Batonly stopped at: store_unopenable");
   });
 
+  it("says an older sharing component must be updated, and why, without jargon", () => {
+    const f = failureFor("connector_needs_update");
+    expect(f.title).toBe("Sharing couldn't start");
+    expect(f.cause).toBe(
+      "The part of Batonly that shares your agent is older than this app and doesn't know the current Beta Terms, so sharing can't start. Run batonly update in a terminal, then restart sharing, and check again.",
+    );
+    expect(f.fix).toEqual({ action: "check_again", label: "Check again" });
+    expect(f.unknown).toBe(false);
+    expect(f.cause).toContain("batonly update");
+    expect(f.cause).toContain("restart sharing");
+    expect(failureDetails(f.code)).toBe("Batonly stopped at: connector_needs_update");
+  });
+
   it("never says only 'ask for help', and never tells the person to type a command", () => {
     for (const c of codes) {
       const f = failureFor(c);
       const text = `${f.title} ${f.cause}`;
       expect(text, c).not.toMatch(/ask for help/i);
+      if (c === "connector_needs_update") continue; // the one command this fix says to run (batonly update)
       expect(text, c).not.toMatch(/`|batonly [a-z]+ |connector /);
     }
   });
