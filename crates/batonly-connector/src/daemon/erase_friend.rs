@@ -70,6 +70,14 @@ const SESSIONS_WAIT: Duration = Duration::from_secs(30);
 /// The longest wait before a failed session erase is tried again, ms.
 const SESSIONS_RETRY_MAX_MS: i64 = 3_600_000;
 
+/// How long to wait before retrying a failed session erase after `tries`
+/// failed tries: a minute, doubling, capped at an hour.
+fn session_retry_wait_ms(tries: u32) -> i64 {
+    60_000_i64
+        .saturating_mul(1_i64 << tries.saturating_sub(1).min(10))
+        .min(SESSIONS_RETRY_MAX_MS)
+}
+
 /// Which exit ended the friend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Exit<'a> {
@@ -419,10 +427,7 @@ impl Shared {
                 Err(_) => "the runtime did not answer in time".to_owned(),
             };
             p.tries = p.tries.saturating_add(1);
-            let wait = 60_000_i64
-                .saturating_mul(1_i64 << p.tries.min(10))
-                .min(SESSIONS_RETRY_MAX_MS);
-            p.next_try = now.saturating_add(wait);
+            p.next_try = now.saturating_add(session_retry_wait_ms(p.tries));
             if p.tries == 1 {
                 batonly_core::elog!(
                     "batonly-connector: {peer}'s conversations in the agent are not erased yet ({e}); tried again with a growing wait"
