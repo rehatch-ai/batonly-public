@@ -448,6 +448,7 @@ impl DesktopSignIn {
             real_home: real_home.to_path_buf(),
             agent_program: program,
             skills_folder: container.join("skills"),
+            probe_helper_program: None,
             codex_program_dir: None,
             sign_in_flow: true,
         };

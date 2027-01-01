@@ -127,6 +127,7 @@ pub fn build_box_runtime(
         codex_program,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = LiveBox::new(&live_config)
         .map_err(|error| ConfigError(format!("box runtime unavailable: {error}")))?;

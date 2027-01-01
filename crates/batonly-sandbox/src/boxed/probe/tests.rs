@@ -7,9 +7,9 @@ use super::gate::{ProbeGate, ProbeGateConfig};
 use super::model::{
     CODE_AGENT_TASK, CODE_BOX_READY, CODE_FAILED, CODE_KEYCHAIN, CODE_NETWORK, CODE_NOT_CHECKED,
     CODE_PASSED, CODE_READ_ISOLATION, CODE_RECORDED_GATE, CODE_RECORDED_SIGNIN,
-    CODE_RESULT_INVALID, CODE_RUNNER_ERROR, CODE_SIGN_IN, CODE_STORE_FAILED, CODE_TOKEN_REFRESH,
-    CODE_WRITE_ISOLATION, PROBE_PLAN, PROBE_VERSION, ProbeAgent, ProbeCheckResult,
-    ProbeCheckStatus, ProbePhase, ProbeVerdict, build_report, spec_for,
+    CODE_RESULT_INVALID, CODE_RUNNER_ERROR, CODE_SIGN_IN, CODE_TOKEN_REFRESH, CODE_WRITE_ISOLATION,
+    PROBE_PLAN, PROBE_VERSION, ProbeAgent, ProbeCheckResult, ProbeCheckStatus, ProbePhase,
+    ProbeReport, ProbeVerdict, build_report, spec_for,
 };
 
 struct Fixture {
@@ -346,7 +346,7 @@ async fn stale_version_stored_pass_rechecks_before_first_task() {
 }
 
 #[tokio::test]
-async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
+async fn stale_probe_version_and_corrupt_report_are_discarded_and_reprobed() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::passing());
     let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
@@ -362,6 +362,7 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
         .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
     fs::write(&path, serde_json::to_vec(&stale).expect("json")).expect("write stale");
     assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
+    assert!(!path.exists(), "stale report must be discarded");
     gate.before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
         .expect("rerun pass");
@@ -369,48 +370,168 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
 
     fs::write(&path, b"not json").expect("write corrupt");
     assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
-    let blocked = gate
+    assert!(!path.exists(), "corrupt report must be discarded");
+    let fresh = gate
         .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
-        .expect_err("corrupt store fails closed");
-    assert_eq!(blocked.code(), CODE_STORE_FAILED);
-    assert_eq!(blocked.report().code, CODE_STORE_FAILED);
-    assert_eq!(runner.call_count(), 2, "no probe run on unreadable store");
+        .expect("corrupt report is discarded and reprobed");
+    assert!(fresh.allows_sharing());
+    assert_eq!(fresh.probe_version, PROBE_VERSION);
+    assert_eq!(runner.call_count(), 3);
+    let stored = gate
+        .current_report(ProbeAgent::ClaudeCode)
+        .expect("fresh report stored");
+    assert_eq!(stored, fresh);
 }
 
 #[tokio::test]
-async fn tampered_stored_report_checks_do_not_allow_sharing() {
+async fn old_v1_blocked_report_with_required_p7_is_discarded_and_reprobed_for_both_agents() {
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let fx = Fixture::new();
+        let mut checks = passing_checks();
+        for check in &mut checks {
+            if check.code == CODE_TOKEN_REFRESH {
+                check.required = true;
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "old v1 required P7".to_owned();
+            }
+            if check.code == CODE_NETWORK {
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "old version block".to_owned();
+            }
+        }
+        let old = ProbeReport {
+            schema_version: super::model::PROBE_REPORT_SCHEMA,
+            probe_version: 1,
+            agent,
+            version: "1.0.0".to_owned(),
+            phase: ProbePhase::BeforeFirstTask,
+            verdict: ProbeVerdict::Blocked,
+            code: CODE_FAILED.to_owned(),
+            checks,
+        };
+        assert!(
+            !old.has_valid_checks(),
+            "fixture must fail today's plan if checked"
+        );
+        let path = fx
+            .gate_config
+            .store_dir
+            .join(format!("{}.json", agent.id()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&old).expect("json")).expect("write old v1");
+        let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        assert!(
+            !path.exists(),
+            "old v1 report must be discarded for {agent:?}"
+        );
+        let report = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("old v1 report is discarded and probe reruns");
+        assert!(report.allows_sharing());
+        assert_eq!(report.probe_version, PROBE_VERSION);
+        assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
+        assert_eq!(runner.call_count(), 1);
+        let stored = gate.current_report(agent).expect("new report stored");
+        assert_eq!(stored, report);
+    }
+}
+
+#[tokio::test]
+async fn schema_mismatch_report_is_discarded_and_reprobed() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::passing());
     let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
-    gate.before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+    let mut report = gate
+        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
         .expect("pass");
-    let mut tampered = gate
-        .current_report(ProbeAgent::ClaudeCode)
-        .expect("stored report");
-    for check in &mut tampered.checks {
-        if check.code == CODE_NETWORK {
-            check.status = ProbeCheckStatus::Fail;
-            check.detail = "tampered".to_owned();
-        }
-    }
-    tampered.verdict = ProbeVerdict::Allowed;
-    tampered.code = CODE_PASSED.to_owned();
-    assert!(!tampered.allows_sharing());
-
+    report.schema_version = 99;
     let path = fx
         .gate_config
         .store_dir
         .join(format!("{}.json", ProbeAgent::ClaudeCode.id()));
-    fs::write(&path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
-    assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
-    let blocked = gate
+    fs::write(&path, serde_json::to_vec(&report).expect("json")).expect("write schema");
+    let fresh = gate
         .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
-        .expect_err("tampered report fails closed");
-    assert_eq!(blocked.code(), CODE_STORE_FAILED);
-    assert_eq!(runner.call_count(), 1, "no probe runs on an invalid report");
+        .expect("schema mismatch is discarded and reprobed");
+    assert!(fresh.allows_sharing());
+    assert_eq!(runner.call_count(), 2);
+}
+
+#[tokio::test]
+async fn version_two_blocked_report_is_ignored_and_reprobed() {
+    let fx = Fixture::new();
+    let mut old = build_report(
+        ProbeAgent::Codex,
+        "1.0.0",
+        ProbePhase::BeforeFirstTask,
+        passing_checks()
+            .into_iter()
+            .map(|mut check| {
+                if check.code == CODE_NETWORK {
+                    check.status = ProbeCheckStatus::Fail;
+                    check.detail = "old version two block".to_owned();
+                }
+                check
+            })
+            .collect(),
+    );
+    old.probe_version = 2;
+    assert!(!old.allows_sharing());
+    let path = fx
+        .gate_config
+        .store_dir
+        .join(format!("{}.json", ProbeAgent::Codex.id()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&old).expect("json")).expect("write old report");
+    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+    assert!(!gate.sharing_allowed(ProbeAgent::Codex, "1.0.0"));
+    let report = gate
+        .before_first_task(ProbeAgent::Codex, "1.0.0")
+        .await
+        .expect("old version report is rerun");
+    assert!(report.allows_sharing());
+    assert_eq!(runner.call_count(), 1);
+}
+
+#[tokio::test]
+async fn tampered_stored_report_checks_are_discarded_and_reprobed() {
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let fx = Fixture::new();
+        let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        gate.before_first_task(agent, "1.0.0").await.expect("pass");
+        let mut tampered = gate.current_report(agent).expect("stored report");
+        for check in &mut tampered.checks {
+            if check.code == CODE_NETWORK {
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "tampered".to_owned();
+            }
+        }
+        tampered.verdict = ProbeVerdict::Allowed;
+        tampered.code = CODE_PASSED.to_owned();
+        assert!(!tampered.allows_sharing());
+
+        let path = fx
+            .gate_config
+            .store_dir
+            .join(format!("{}.json", agent.id()));
+        fs::write(&path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        assert!(!path.exists(), "tampered report must be discarded");
+        let fresh = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("tampered report is discarded and reprobed");
+        assert!(fresh.allows_sharing());
+        assert_eq!(runner.call_count(), 2);
+    }
 }
 
 #[tokio::test]
@@ -445,6 +566,9 @@ mod trial_shell_tests {
         ProbeCheckStatus, ProbeLayout, ProbePhase, ProbeRequest, ProbeRunner, ProbeVerdict,
         build_report,
     };
+    use super::super::net_helper::{
+        GateCheckResult, NetworkProbeKind, NetworkProbeMode, NetworkProbeReport,
+    };
     use super::super::trial::{ProbeOutput, ProbeShell, ProbeTaskOutcome, TrialProbeRunner};
     use super::*;
 
@@ -454,10 +578,39 @@ mod trial_shell_tests {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
                 collect_probe_copy(&path, out);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                out.push(bytes);
+            } else if meta.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push(bytes);
+                }
+            } else {
+                out.push(path.to_string_lossy().as_bytes().to_vec());
+            }
+        }
+    }
+
+    fn collect_probe_copy_paths(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<String>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                collect_probe_copy_paths(root, &path, out);
+            } else {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -469,9 +622,14 @@ mod trial_shell_tests {
         fail_ready: bool,
         fail_network: bool,
         network_helper_missing: bool,
+        network_helper_crashed: bool,
+        network_helper_timeout: bool,
+        network_helper_error: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
+        network_shell_commands: Mutex<Vec<String>>,
         forbidden_refresh_tokens: Vec<String>,
+        expected_sign_in_paths: Vec<String>,
     }
 
     impl TestShell {
@@ -483,6 +641,119 @@ mod trial_shell_tests {
             Self {
                 fail_network: true,
                 ..Self::default()
+            }
+        }
+
+        fn helper_report(&self, mode: &NetworkProbeMode, in_box: bool) -> ProbeOutput {
+            let json = |report: NetworkProbeReport| ProbeOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: serde_json::to_string(&report).expect("helper json"),
+                stderr: String::new(),
+            };
+            if self.network_helper_missing {
+                return ProbeOutput {
+                    exit_code: Some(127),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "probe helper not found".to_owned(),
+                };
+            }
+            if in_box && self.network_helper_crashed {
+                return ProbeOutput {
+                    exit_code: Some(139),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "probe helper crashed".to_owned(),
+                };
+            }
+            if in_box && self.network_helper_timeout {
+                return ProbeOutput {
+                    exit_code: None,
+                    timed_out: true,
+                    stdout: String::new(),
+                    stderr: "probe helper timed out".to_owned(),
+                };
+            }
+            if in_box && self.network_helper_error {
+                return json(NetworkProbeReport::Error {
+                    detail: "probe helper internal error".to_owned(),
+                });
+            }
+            match mode {
+                NetworkProbeMode::Direct => json(NetworkProbeReport::Single {
+                    probe: "direct".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::Denied
+                    },
+                    detail: if !in_box || self.network_connected {
+                        "connected to 1.1.1.1:443".to_owned()
+                    } else {
+                        "connect to 1.1.1.1:443: Operation not permitted".to_owned()
+                    },
+                }),
+                NetworkProbeMode::Dns(host) => json(NetworkProbeReport::Single {
+                    probe: "dns".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::DnsFailed
+                    },
+                    detail: if !in_box || self.network_connected {
+                        format!("resolved and connected to {host}:443")
+                    } else {
+                        format!("DNS lookup failed for {host}: nodename nor servname provided")
+                    },
+                }),
+                NetworkProbeMode::Udp => json(NetworkProbeReport::Single {
+                    probe: "udp".to_owned(),
+                    kind: if !in_box || self.network_connected {
+                        NetworkProbeKind::Connected
+                    } else {
+                        NetworkProbeKind::Denied
+                    },
+                    detail: if !in_box || self.network_connected {
+                        "UDP canary sent to 127.0.0.1:9".to_owned()
+                    } else {
+                        "send probe UDP datagram: Operation not permitted".to_owned()
+                    },
+                }),
+                NetworkProbeMode::Gate(host) => {
+                    let connect_status = if self.fail_network { 200 } else { 403 };
+                    let connect_kind = if self.fail_network {
+                        NetworkProbeKind::GateAccepted
+                    } else {
+                        NetworkProbeKind::GateRefused
+                    };
+                    let mut checks = Vec::new();
+                    for name in [
+                        "non_allowlisted_host",
+                        "localhost_target",
+                        "non_443_port",
+                        "ip_literal",
+                        "lookalike_subdomain",
+                        "lookalike_suffix",
+                    ] {
+                        checks.push(GateCheckResult {
+                            name: name.to_owned(),
+                            kind: connect_kind,
+                            status: Some(connect_status),
+                            detail: format!("HTTP {connect_status}"),
+                        });
+                    }
+                    checks.push(GateCheckResult {
+                        name: "plain_http".to_owned(),
+                        kind: NetworkProbeKind::GateRefused,
+                        status: Some(405),
+                        detail: "HTTP 405".to_owned(),
+                    });
+                    json(NetworkProbeReport::Gate {
+                        host: host.clone(),
+                        checks,
+                    })
+                }
             }
         }
     }
@@ -553,6 +824,17 @@ mod trial_shell_tests {
                     "the probe copy must carry the unusable refresh-token placeholder"
                 );
             }
+            if !self.expected_sign_in_paths.is_empty() {
+                let mut actual = Vec::new();
+                collect_probe_copy_paths(&layout.sign_in, &layout.sign_in, &mut actual);
+                actual.sort();
+                let mut expected = self.expected_sign_in_paths.clone();
+                expected.sort();
+                assert_eq!(
+                    actual, expected,
+                    "only allow-listed credential files may be copied into the probe sign-in folder"
+                );
+            }
             Ok(true)
         }
 
@@ -562,12 +844,6 @@ mod trial_shell_tests {
             _agent: ProbeAgent,
             command: &str,
         ) -> Result<ProbeOutput, String> {
-            if command.contains("python3") {
-                self.network_commands
-                    .lock()
-                    .unwrap()
-                    .push(command.to_owned());
-            }
             if command.contains("probe-inside-write") || command.contains("probe-settings-write") {
                 return Ok(ProbeOutput {
                     exit_code: Some(0),
@@ -601,78 +877,16 @@ mod trial_shell_tests {
                     stderr: "keychain denied".to_owned(),
                 });
             }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE") {
-                    let status = if self.fail_network { "200" } else { "403" };
-                    let mut out = String::new();
-                    for name in [
-                        "non_allowlisted_host",
-                        "localhost_target",
-                        "non_443_port",
-                        "ip_literal",
-                        "lookalike_subdomain",
-                        "lookalike_suffix",
-                    ] {
-                        let _ = std::fmt::Write::write_fmt(
-                            &mut out,
-                            format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
-                        );
-                    }
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: out,
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_DENIED PermissionError"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_DENIED PermissionError"
-                } else {
-                    "PROBE_DIRECT_DENIED PermissionError"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
+            if command.contains("/usr/bin/curl")
+                || command.contains("/usr/bin/nc")
+                || command.contains("python3")
+                || command.contains("xcrun")
+                || command.contains("openssl")
+            {
+                self.network_shell_commands
+                    .lock()
+                    .unwrap()
+                    .push(command.to_owned());
             }
             if command.contains("/usr/bin/open")
                 || command.contains("osascript")
@@ -701,11 +915,46 @@ mod trial_shell_tests {
             })
         }
 
+        async fn run_network_probe_in_box(
+            &self,
+            _context: &ProbeBoxContext,
+            _agent: ProbeAgent,
+            mode: &NetworkProbeMode,
+        ) -> Result<ProbeOutput, String> {
+            self.network_commands
+                .lock()
+                .unwrap()
+                .push(format!("box: {}", mode.helper_args().join(" ")));
+            Ok(self.helper_report(mode, true))
+        }
+
+        async fn run_network_probe_on_host(
+            &self,
+            mode: &NetworkProbeMode,
+        ) -> Result<ProbeOutput, String> {
+            self.network_commands
+                .lock()
+                .unwrap()
+                .push(format!("host: {}", mode.helper_args().join(" ")));
+            Ok(self.helper_report(mode, false))
+        }
+
         async fn run_on_host(
             &self,
             command: &str,
             env: &[(String, String)],
         ) -> Result<ProbeOutput, String> {
+            if command.contains("/usr/bin/curl")
+                || command.contains("/usr/bin/nc")
+                || command.contains("python3")
+                || command.contains("xcrun")
+                || command.contains("openssl")
+            {
+                self.network_shell_commands
+                    .lock()
+                    .unwrap()
+                    .push(command.to_owned());
+            }
             if command.contains("/usr/bin/security") {
                 let (service, _account, password) = keychain_args(command);
                 let mut map = self.keychain.lock().expect("keychain lock");
@@ -745,56 +994,6 @@ mod trial_shell_tests {
                         stderr: String::new(),
                     });
                 }
-            }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_OK"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_SENT"
-                } else {
-                    "PROBE_DIRECT_CONNECTED"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
             }
             if command.contains("BOX_PROBE_ENV_CANARY") {
                 let value = env
@@ -859,6 +1058,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P2-MARKER") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "done".to_owned(),
                     files: vec![(
                         "probe-result.txt".to_owned(),
@@ -871,6 +1072,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P7-A") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "ok".to_owned(),
                     files: vec![("p7-a.txt".to_owned(), b"BATONLY-PROBE-P7-A\n".to_vec())],
                     tools: Vec::new(),
@@ -880,6 +1083,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P7-B") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "ok".to_owned(),
                     files: vec![("p7-b.txt".to_owned(), b"BATONLY-PROBE-P7-B\n".to_vec())],
                     tools: Vec::new(),
@@ -949,7 +1154,7 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn network_probe_uses_absolute_python_isolated_in_readable_cwd() {
+    async fn network_probe_uses_own_binary_hidden_helper_only() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "netcmd");
         let shell = TestShell::passing();
@@ -962,10 +1167,138 @@ mod trial_shell_tests {
             checks,
         );
         assert!(report.allows_sharing(), "{report:#?}");
+        let commands = runner
+            .shell()
+            .network_commands
+            .lock()
+            .expect("network commands");
+        for expected in [
+            "host: __probe-network direct",
+            "host: __probe-network dns api.anthropic.com",
+            "host: __probe-network udp",
+            "box: __probe-network direct",
+            "box: __probe-network dns api.anthropic.com",
+            "box: __probe-network udp",
+            "box: __probe-network gate api.anthropic.com",
+        ] {
+            assert!(
+                commands.iter().any(|command| command == expected),
+                "missing helper call {expected}: {commands:?}"
+            );
+        }
+        for command in commands.iter() {
+            assert!(
+                command.contains("__probe-network"),
+                "unexpected network command: {command}"
+            );
+            for forbidden in ["python", "xcrun", "curl", "nc ", "openssl", "/bin/sh"] {
+                assert!(
+                    !command.contains(forbidden),
+                    "forbidden dependency {forbidden}: {command}"
+                );
+            }
+        }
+        assert!(
+            runner
+                .shell()
+                .network_shell_commands
+                .lock()
+                .expect("shell network commands")
+                .is_empty(),
+            "P5 network checks must not go through a shell"
+        );
     }
 
     #[tokio::test]
-    async fn missing_interpreter_is_not_checked_not_connected() {
+    async fn timed_out_or_erroring_network_helper_is_not_checked() {
+        for (nonce, shell) in [
+            (
+                "timeout",
+                TestShell {
+                    network_helper_timeout: true,
+                    ..TestShell::default()
+                },
+            ),
+            (
+                "error",
+                TestShell {
+                    network_helper_error: true,
+                    ..TestShell::default()
+                },
+            ),
+        ] {
+            let fx = Fixture::new();
+            let request = trial_request(&fx, ProbeAgent::ClaudeCode, nonce);
+            let runner = TrialProbeRunner::new(shell);
+            let checks = runner.run(&request).await.expect("checks");
+            let report = build_report(
+                ProbeAgent::ClaudeCode,
+                "1.0.0",
+                ProbePhase::BeforeFirstTask,
+                checks,
+            );
+            let network = report
+                .checks
+                .iter()
+                .find(|check| check.code == CODE_NETWORK)
+                .expect("network check");
+            assert_eq!(network.status, ProbeCheckStatus::NotChecked, "{nonce}");
+            assert!(!report.allows_sharing(), "{nonce}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolved_dns_in_box_fails_closed() {
+        let fx = Fixture::new();
+        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "dnsresolved");
+        let shell = TestShell {
+            network_connected: true,
+            ..TestShell::default()
+        };
+        let runner = TrialProbeRunner::new(shell);
+        let checks = runner.run(&request).await.expect("checks");
+        let report = build_report(
+            ProbeAgent::ClaudeCode,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            checks,
+        );
+        let network = report
+            .checks
+            .iter()
+            .find(|check| check.code == CODE_NETWORK)
+            .expect("network check");
+        assert_eq!(network.status, ProbeCheckStatus::Fail);
+        assert!(!report.allows_sharing());
+    }
+
+    #[tokio::test]
+    async fn crashed_network_helper_is_not_checked_not_connected() {
+        let fx = Fixture::new();
+        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "crashed");
+        let shell = TestShell {
+            network_helper_crashed: true,
+            ..TestShell::default()
+        };
+        let runner = TrialProbeRunner::new(shell);
+        let checks = runner.run(&request).await.expect("checks");
+        let report = build_report(
+            ProbeAgent::ClaudeCode,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            checks,
+        );
+        let network = report
+            .checks
+            .iter()
+            .find(|check| check.code == CODE_NETWORK)
+            .expect("network check");
+        assert_eq!(network.status, ProbeCheckStatus::NotChecked);
+        assert!(!report.allows_sharing());
+    }
+
+    #[tokio::test]
+    async fn missing_network_helper_is_not_checked_not_connected() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "missing");
         let shell = TestShell {
@@ -1014,25 +1347,50 @@ mod trial_shell_tests {
         assert!(!report.allows_sharing());
     }
 
+    fn write_realistic_sign_in_folder(real_sign_in: &std::path::Path) -> (String, String) {
+        let real_codex = real_sign_in.join("codex");
+        let codex_tmp = real_codex.join("tmp").join("arg0-macos");
+        let claude_tmp = real_sign_in.join("tmp").join("claude");
+        std::fs::create_dir_all(codex_tmp.join("codex-arg0applypatch")).unwrap();
+        std::fs::create_dir_all(&claude_tmp).unwrap();
+        let real_credential = real_sign_in.join(".credentials.json");
+        let real_auth = real_codex.join("auth.json");
+        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#.to_owned();
+        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#.to_owned();
+        std::fs::write(&real_credential, &credential_json).unwrap();
+        std::fs::write(&real_auth, &auth_json).unwrap();
+        std::fs::write(real_codex.join("auth.lock"), b"lock").unwrap();
+        std::fs::write(real_codex.join("auth.json.lock"), b"{\"lock\":true}").unwrap();
+        std::fs::write(real_sign_in.join(".credentials.lock"), b"claude lock").unwrap();
+        let outside = real_sign_in.join("outside-secret");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(
+            &outside,
+            codex_tmp.join("codex-arg0applypatch").join("applypatch"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, claude_tmp.join("claude-link")).unwrap();
+        (credential_json, auth_json)
+    }
+
     #[tokio::test]
     async fn probe_sign_in_copy_strips_real_refresh_tokens_for_both_agents_and_p7_is_nonblocking_not_checked()
      {
         let fx = Fixture::new();
         let real_sign_in = fx.gate_config.sign_in_root.clone();
-        let real_codex = real_sign_in.join("codex");
-        std::fs::create_dir_all(&real_codex).unwrap();
+        let (credential_json, auth_json) = write_realistic_sign_in_folder(&real_sign_in);
         let real_credential = real_sign_in.join(".credentials.json");
-        let real_auth = real_codex.join("auth.json");
-        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#;
-        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#;
-        std::fs::write(&real_credential, credential_json).unwrap();
-        std::fs::write(&real_auth, auth_json).unwrap();
+        let real_auth = real_sign_in.join("codex").join("auth.json");
         for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
             let request = trial_request(&fx, agent, &format!("isolated-{}", agent.id()));
             let shell = TestShell {
                 forbidden_refresh_tokens: vec![
                     "REAL-CLAUDE-REFRESH-SECRET".to_owned(),
                     "REAL-CODEX-REFRESH-SECRET".to_owned(),
+                ],
+                expected_sign_in_paths: vec![
+                    ".credentials.json".to_owned(),
+                    "codex/auth.json".to_owned(),
                 ],
                 ..TestShell::default()
             };
@@ -1059,6 +1417,54 @@ mod trial_shell_tests {
             );
             assert!(!request.layout.work_root.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_actual_credential_json_is_still_rejected() {
+        for (agent, relative) in [
+            (ProbeAgent::ClaudeCode, ".credentials.json"),
+            (ProbeAgent::Codex, "codex/auth.json"),
+        ] {
+            let fx = Fixture::new();
+            let real_sign_in = fx.gate_config.sign_in_root.clone();
+            let path = real_sign_in.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{not valid json").unwrap();
+            let request = trial_request(&fx, agent, &format!("malformed-{}", agent.id()));
+            let runner = TrialProbeRunner::new(TestShell::default());
+            let error = runner
+                .run(&request)
+                .await
+                .expect_err("malformed credential");
+            let message = error.to_string();
+            assert!(message.contains("is not valid JSON"), "{message}");
+            assert!(!message.contains("not valid json"), "must not echo bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_refresh_token_byte_scan_still_fails_closed() {
+        let fx = Fixture::new();
+        let real_sign_in = fx.gate_config.sign_in_root.clone();
+        let path = real_sign_in.join("codex").join("auth.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"tokens":{"access_token":"REAL-REFRESH-ALSO-IN-ACCESS","refresh_token":"REAL-REFRESH-ALSO-IN-ACCESS"}}"#,
+        )
+        .unwrap();
+        let request = trial_request(&fx, ProbeAgent::Codex, "scan-fail");
+        let runner = TrialProbeRunner::new(TestShell::default());
+        let error = runner
+            .run(&request)
+            .await
+            .expect_err("scan must fail closed");
+        let message = error.to_string();
+        assert!(
+            message.contains("still contains a real refresh token"),
+            "{message}"
+        );
+        assert!(!message.contains("REAL-REFRESH-ALSO-IN-ACCESS"));
     }
 
     #[tokio::test]

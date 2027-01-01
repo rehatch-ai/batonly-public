@@ -391,14 +391,17 @@ pub trait BoxLauncher: Send + Sync {
         Err(BoxError::NoRealBox)
     }
 
-    /// Wrap a built-in product probe shell command in the box for `request`.
+    /// Wrap a built-in product probe shell command or the probe's hidden
+    /// own-binary network helper in the box for `request`.
     ///
     /// This is the narrow probe-only path: implementations must accept only
-    /// the exact [`PROBE_SHELL_PROGRAM`] with the `-c` command form under the
-    /// same profile, folders and limits as [`Self::prepare`], and must refuse
-    /// any other program. Friend tasks and other callers always use
-    /// [`Self::prepare`], which keeps the boxed agent program restriction.
-    /// The default refuses fail closed.
+    /// the exact [`PROBE_SHELL_PROGRAM`] with the `-c` command form, or the
+    /// exact configured own shipped binary in one of the fixed hidden helper
+    /// modes, under the same folders and limits as [`Self::prepare`]. Any
+    /// other program or helper argument is refused. Friend tasks and other
+    /// callers always use [`Self::prepare`], which keeps the boxed agent
+    /// program restriction and never allows the helper program. The default
+    /// refuses fail closed.
     ///
     /// # Errors
     ///

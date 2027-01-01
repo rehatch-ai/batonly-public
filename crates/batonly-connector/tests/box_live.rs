@@ -356,6 +356,7 @@ async fn product_probe_entry_runs_pre_task_post_update_and_blocks_missing_box() 
         codex_program: None,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = batonly_connector::box_live::LiveBox::new(&config).expect("live adapters build");
     let blocked = live
@@ -471,4 +472,575 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
     assert_eq!(inner2.waits(), 1);
     assert_eq!(tasks2.usage("alice").expect("usage").used, 1);
     assert_eq!(tasks2.history("alice").expect("history").len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+mod common;
+
+#[cfg(target_os = "macos")]
+mod real_path_e2e {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use base64::Engine as _;
+    use batonly_connector::box_live::{BoxLiveConfig, LiveBox};
+    use batonly_connector::box_runtime::{BoxAgent, BoxRuntimeRequest, box_adapter_from_tasks};
+    use batonly_connector::clock::SystemClock;
+    use batonly_connector::daemon::box_tasks::BoxTasks;
+    use batonly_connector::runtime::{
+        RuntimeAdapter, RuntimeFile, RuntimeState, RuntimeSubmission,
+    };
+    use batonly_core::a2a::{Message, Part, Role};
+    use batonly_core::types::{DeviceId, Mode};
+    use batonly_sandbox::boxed::probe::{
+        CODE_AGENT_TASK, CODE_BOX_READY, CODE_KEYCHAIN, CODE_NETWORK, CODE_PASSED,
+        CODE_READ_ISOLATION, CODE_SIGN_IN, CODE_TOKEN_REFRESH, CODE_WRITE_ISOLATION, ProbeAgent,
+        ProbeCheckStatus,
+    };
+
+    const CLAUDE_REFRESH: &str = "REAL-CLAUDE-REFRESH-MUST-NOT-COPY";
+    const CODEX_REFRESH: &str = "REAL-CODEX-REFRESH-MUST-NOT-COPY";
+    const FRIEND_NOTE: &str = "BATONLY-E2E friend note: bring the blue folder.";
+
+    struct TempKeychain {
+        path: PathBuf,
+        original_list: Vec<String>,
+        original_default: Option<String>,
+    }
+
+    impl TempKeychain {
+        fn new(root: &Path) -> Self {
+            use std::process::Command;
+            let path = root.join(format!("batonly-e2e-{}.keychain-db", std::process::id()));
+            let run = |args: &[&str]| -> std::process::Output {
+                Command::new("/usr/bin/security")
+                    .args(args)
+                    .output()
+                    .expect("run security")
+            };
+            let parse_paths = |out: &std::process::Output| -> Vec<String> {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|line| line.trim().trim_matches('"').to_owned())
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            };
+            let original_list = parse_paths(&run(&["list-keychains", "-d", "user"]));
+            let original_default = {
+                let out = run(&["default-keychain", "-d", "user"]);
+                parse_paths(&out).into_iter().next()
+            };
+            let path_text = path.to_string_lossy().into_owned();
+            for args in [
+                vec!["create-keychain", "-p", "batonly-e2e", path_text.as_str()],
+                vec!["unlock-keychain", "-p", "batonly-e2e", path_text.as_str()],
+                vec!["set-keychain-settings", "-lut", "21600", path_text.as_str()],
+            ] {
+                let out = run(&args);
+                assert!(
+                    out.status.success(),
+                    "security {:?} failed: {}",
+                    args,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let mut search = vec!["list-keychains", "-d", "user", "-s"];
+            search.push(path_text.as_str());
+            let out = run(&search);
+            assert!(
+                out.status.success(),
+                "security list-keychains failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let out = run(&["default-keychain", "-d", "user", "-s", path_text.as_str()]);
+            assert!(
+                out.status.success(),
+                "security default-keychain failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Self {
+                path,
+                original_list,
+                original_default,
+            }
+        }
+    }
+
+    impl Drop for TempKeychain {
+        fn drop(&mut self) {
+            use std::process::Command;
+            let path_text = self.path.to_string_lossy().into_owned();
+            if !self.original_list.is_empty() {
+                let mut args: Vec<&str> = vec!["list-keychains", "-d", "user", "-s"];
+                args.extend(self.original_list.iter().map(String::as_str));
+                let _ = Command::new("/usr/bin/security").args(args).output();
+            }
+            if let Some(default) = &self.original_default {
+                let _ = Command::new("/usr/bin/security")
+                    .args(["default-keychain", "-d", "user", "-s", default])
+                    .output();
+            }
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain", &path_text])
+                .output();
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    fn write_exec(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn fake_claude() -> &'static str {
+        r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '2.1.358\n'; exit 0; fi
+done
+prompt=$(cat)
+case "$prompt" in
+  *BATONLY-PROBE-P2-MARKER*)
+    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
+    answer='done' ;;
+  *BATONLY-PROBE-P7-B*)
+    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
+    answer='ok' ;;
+  *)
+    note=''
+    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
+    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
+    answer="BATONLY-E2E box answer: $note" ;;
+esac
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch"}]}}'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
+"#
+    }
+
+    fn fake_codex() -> &'static str {
+        r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf 'codex 0.180.0\n'; exit 0; fi
+done
+out=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = "--output-last-message" ]; then out="$a"; fi
+  prev="$a"
+done
+prompt=$(cat)
+case "$prompt" in
+  *BATONLY-PROBE-P2-MARKER*)
+    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
+    answer='done' ;;
+  *BATONLY-PROBE-P7-B*)
+    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
+    answer='ok' ;;
+  *)
+    note=''
+    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
+    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
+    answer="BATONLY-E2E box answer: $note" ;;
+esac
+if [ -n "$out" ]; then printf '%s\n' "$answer" > "$out"; fi
+printf '%s\n' '{"type":"item.completed","item":{"type":"web_search_call","status":"completed"}}'
+printf '{"type":"agent_message","text":"%s"}\n' "$answer"
+"#
+    }
+
+    fn submission(
+        peer: DeviceId,
+        task_id: &str,
+        text: &str,
+        files: Vec<RuntimeFile>,
+    ) -> RuntimeSubmission {
+        RuntimeSubmission {
+            task_id: task_id.to_owned(),
+            agent_id: "shared-agent".to_owned(),
+            peer,
+            mode: Mode::BHosts,
+            runtime_context_id: "ctx-real-path".to_owned(),
+            message: Message {
+                message_id: "m-real-path".to_owned(),
+                context_id: Some("ctx-real-path".to_owned()),
+                task_id: None,
+                role: Role::User,
+                parts: vec![Part::text(text)],
+                metadata: None,
+                extensions: vec![],
+                reference_task_ids: vec![],
+            },
+            files,
+            accepted_output_modes: vec![],
+            continues: None,
+            still_live: batonly_connector::runtime::LiveCheck::default(),
+        }
+    }
+
+    async fn wait_terminal(
+        adapter: &Arc<dyn RuntimeAdapter>,
+        handle: &batonly_connector::runtime::RuntimeHandle,
+    ) -> batonly_connector::runtime::RuntimeUpdate {
+        for _ in 0..1200 {
+            let update = adapter.status(handle).await.unwrap();
+            if update.state.is_final() {
+                return update;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("real-path card task did not finish");
+    }
+
+    fn artifacts_text(update: &batonly_connector::runtime::RuntimeUpdate) -> String {
+        update
+            .artifacts
+            .iter()
+            .flat_map(|a| a.parts.iter())
+            .filter_map(|p| p.text.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn artifact_file(update: &batonly_connector::runtime::RuntimeUpdate) -> Option<Vec<u8>> {
+        let part = update
+            .artifacts
+            .iter()
+            .flat_map(|a| a.parts.iter())
+            .find(|p| p.filename.as_deref() == Some("report.txt"))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(part.raw.as_deref()?)
+            .ok()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[allow(clippy::too_many_lines, clippy::similar_names)]
+    async fn real_path_probe_card_result_and_erase_for_both_agents() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let _keychain = TempKeychain::new(&root);
+        let fixed_peer: DeviceId = "_BgVrUQAQABSoFL7u3fE4uRoh1nd585rFQanIXZMFt4"
+            .parse()
+            .unwrap();
+
+        for (box_agent, probe_agent) in [
+            (BoxAgent::ClaudeCode, ProbeAgent::ClaudeCode),
+            (BoxAgent::Codex, ProbeAgent::Codex),
+        ] {
+            let dir = root.join(probe_agent.id());
+            let home = dir.join("home");
+            let box_data = home.join(".config/batonly");
+            let connector_data = home.join(".config/batonly-provider");
+            let state_dir = connector_data.join("connector/box-tasks");
+            fs::create_dir_all(&connector_data).unwrap();
+
+            let program = dir.join("bin").join(match probe_agent {
+                ProbeAgent::ClaudeCode => "claude",
+                ProbeAgent::Codex => "codex",
+            });
+            write_exec(
+                &program,
+                match probe_agent {
+                    ProbeAgent::ClaudeCode => fake_claude(),
+                    ProbeAgent::Codex => fake_codex(),
+                },
+            );
+
+            // A realistic signed-in sharing folder, as box setup leaves it:
+            // credential plus lock/tmp/symlink clutter, with no real secrets.
+            let signin = box_data
+                .join("sharing")
+                .join(probe_agent.id())
+                .join("owner/signin");
+            fs::create_dir_all(&signin).unwrap();
+            let refresh_bytes;
+            match probe_agent {
+                ProbeAgent::ClaudeCode => {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis();
+                    refresh_bytes = format!(
+                        r#"{{"claudeAiOauth":{{"accessToken":"access","refreshToken":"{CLAUDE_REFRESH}","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+                        now_ms + 3_600_000
+                    )
+                    .into_bytes();
+                    write_private(&signin.join(".credentials.json"), &refresh_bytes);
+                    write_private(&signin.join(".credentials.json.lock"), b"lock");
+                    write_private(&signin.join("settings.json"), b"{\"theme\":\"dark\"}");
+                    fs::create_dir_all(signin.join("tmp")).unwrap();
+                    std::os::unix::fs::symlink(&program, signin.join("tmp/arg0")).unwrap();
+                    let real = home.join(".claude");
+                    fs::create_dir_all(&real).unwrap();
+                    write_private(&real.join(".credentials.json"), &refresh_bytes);
+                    std::os::unix::fs::symlink(&program, real.join("tmp-arg0")).unwrap();
+                }
+                ProbeAgent::Codex => {
+                    refresh_bytes = format!(
+                        r#"{{"last_refresh":"2026-01-01T00:00:00Z","tokens":{{"access_token":"access","refresh_token":"{CODEX_REFRESH}"}}}}"#
+                    )
+                    .into_bytes();
+                    write_private(&signin.join("codex/auth.json"), &refresh_bytes);
+                    write_private(&signin.join("codex/auth.lock"), b"lock");
+                    write_private(&signin.join("codex/auth.json.lock"), b"lock");
+                    fs::create_dir_all(signin.join("codex/tmp")).unwrap();
+                    std::os::unix::fs::symlink(&program, signin.join("codex/tmp/arg0")).unwrap();
+                    let real = home.join(".codex");
+                    fs::create_dir_all(&real).unwrap();
+                    write_private(&real.join("auth.json"), &refresh_bytes);
+                    fs::create_dir_all(real.join("tmp")).unwrap();
+                    std::os::unix::fs::symlink(&program, real.join("tmp/arg0")).unwrap();
+                }
+            }
+            fs::create_dir_all(box_data.join("switched-on").join(probe_agent.id())).unwrap();
+            fs::create_dir_all(box_data.join("skills-switches")).unwrap();
+            write_private(
+                &box_data.join("box-setup.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "version": 1,
+                    "completed": true,
+                    "agent": probe_agent.id(),
+                    "agent_version": if probe_agent == ProbeAgent::ClaudeCode { "2.1.358" } else { "0.180.0" },
+                    "program": program.to_string_lossy(),
+                }))
+                .unwrap()
+                .as_slice(),
+            );
+
+            let (claude_program, codex_program) = match probe_agent {
+                ProbeAgent::ClaudeCode => (Some(program.clone()), None),
+                ProbeAgent::Codex => (None, Some(program.clone())),
+            };
+            let config = BoxLiveConfig {
+                real_home: home.clone(),
+                data_dir: box_data.clone(),
+                friend_id: "owner".to_owned(),
+                claude_program,
+                codex_program,
+                claude_home: None,
+                codex_home: None,
+                probe_helper_program: Some(PathBuf::from(env!("CARGO_BIN_EXE_batonly-connector"))),
+            };
+            let live = LiveBox::new(&config).expect("live box builds with realistic setup");
+            let tasks = Arc::new(
+                BoxTasks::from_runner(
+                    state_dir.clone(),
+                    live.live_daemon_runner(),
+                    Arc::new(SystemClock),
+                )
+                .with_probe_gate(live.both_product_probe_gate()),
+            );
+            let request = BoxRuntimeRequest {
+                connector_data_dir: connector_data.clone(),
+                box_data_dir: box_data.clone(),
+                real_home: home.clone(),
+                agent: box_agent,
+                program: program.clone(),
+            };
+            let adapter = box_adapter_from_tasks(Arc::clone(&tasks), &request).unwrap();
+
+            let friend_a = crate::common::requester();
+            let friend_b = fixed_peer.clone();
+            let friend_a_id = friend_a.to_string();
+            let friend_b_id = friend_b.to_string();
+            let a = submission(
+                friend_a.clone(),
+                "task-a1",
+                "Please keep it short for my report.",
+                vec![RuntimeFile {
+                    filename: Some("notes.txt".to_owned()),
+                    media_type: Some("text/plain".to_owned()),
+                    bytes: Arc::from(FRIEND_NOTE.as_bytes()),
+                }],
+            );
+            let handle = adapter.submit(a).await.unwrap();
+            let done = wait_terminal(&adapter, &handle).await;
+            if done.state != RuntimeState::Completed {
+                let report = live.probes().current_report(probe_agent);
+                panic!(
+                    "{} card task failed: {:?}; probe report: {report:#?}",
+                    probe_agent.id(),
+                    done.message
+                );
+            }
+            assert!(
+                artifacts_text(&done).contains(BOX_ANSWER_PREFIX),
+                "{} answer artifact: {:?}",
+                probe_agent.id(),
+                artifacts_text(&done)
+            );
+            assert_eq!(
+                artifact_file(&done).as_deref(),
+                Some(format!("BATONLY-E2E report file bytes: {FRIEND_NOTE}\n").as_bytes()),
+                "{} report artifact",
+                probe_agent.id()
+            );
+
+            // Real probe ran before the task: P1-P6 pass, P7 NotChecked.
+            let report = live
+                .probes()
+                .current_report(probe_agent)
+                .expect("stored probe report");
+            assert!(report.allows_sharing(), "{report:?}");
+            assert_eq!(report.code, CODE_PASSED);
+            for code in [
+                CODE_BOX_READY,
+                CODE_SIGN_IN,
+                CODE_AGENT_TASK,
+                CODE_READ_ISOLATION,
+                CODE_KEYCHAIN,
+                CODE_NETWORK,
+                CODE_WRITE_ISOLATION,
+            ] {
+                let check = report
+                    .checks
+                    .iter()
+                    .find(|c| c.code == code)
+                    .unwrap_or_else(|| panic!("missing check {code}"));
+                assert_eq!(
+                    check.status,
+                    ProbeCheckStatus::Pass,
+                    "{} {code}: {}",
+                    probe_agent.id(),
+                    check.detail
+                );
+            }
+            let p7 = report
+                .checks
+                .iter()
+                .find(|c| c.code == CODE_TOKEN_REFRESH)
+                .expect("P7 check");
+            assert_eq!(p7.status, ProbeCheckStatus::NotChecked);
+            let report_json = serde_json::to_string(&report).unwrap();
+            assert!(!report_json.contains(CLAUDE_REFRESH));
+            assert!(!report_json.contains(CODEX_REFRESH));
+            // The real sharing sign-in was never mutated by the probe/task.
+            assert_eq!(
+                fs::read(match probe_agent {
+                    ProbeAgent::ClaudeCode => signin.join(".credentials.json"),
+                    ProbeAgent::Codex => signin.join("codex/auth.json"),
+                })
+                .unwrap(),
+                refresh_bytes
+            );
+
+            // Per-task settings and sibling session folders are separate and
+            // inside the per-friend, per-task box sessions layout.
+            let task_root = box_data
+                .join("box-sessions")
+                .join(probe_agent.id())
+                .join(&friend_a_id)
+                .join("task-a1");
+            let settings = task_root.join("settings");
+            let sessions = task_root.join("sessions");
+            assert!(settings.is_dir(), "{} settings missing", probe_agent.id());
+            assert!(sessions.is_dir(), "{} sessions missing", probe_agent.id());
+            assert!(!sessions.starts_with(&settings));
+            assert!(!settings.starts_with(&sessions));
+            assert!(
+                fs::read_dir(&sessions)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.path().join("profile.sb").is_file()),
+                "{} session profile written in sibling sessions",
+                probe_agent.id()
+            );
+
+            // A second friend runs and stays isolated from the first.
+            let b = submission(
+                friend_b.clone(),
+                "task-b1",
+                "Second friend task.",
+                vec![RuntimeFile {
+                    filename: Some("notes.txt".to_owned()),
+                    media_type: Some("text/plain".to_owned()),
+                    bytes: Arc::from(b"second friend".as_slice()),
+                }],
+            );
+            let handle = adapter.submit(b).await.unwrap();
+            assert_eq!(
+                wait_terminal(&adapter, &handle).await.state,
+                RuntimeState::Completed
+            );
+            let friend_b_root = box_data
+                .join("box-sessions")
+                .join(probe_agent.id())
+                .join(&friend_b_id)
+                .join("task-b1");
+            assert!(friend_b_root.join("settings").is_dir());
+            assert!(friend_b_root.join("sessions").is_dir());
+
+            // Seed the other agent's per-friend folder to prove erase clears
+            // both agents' box sessions for this friend only.
+            let other_agent = match probe_agent {
+                ProbeAgent::ClaudeCode => "codex",
+                ProbeAgent::Codex => "claude-code",
+            };
+            let other = box_data
+                .join("box-sessions")
+                .join(other_agent)
+                .join(&friend_a_id)
+                .join("task-x");
+            fs::create_dir_all(other.join("settings")).unwrap();
+            fs::create_dir_all(other.join("sessions")).unwrap();
+            fs::write(other.join("settings/note.txt"), b"other agent").unwrap();
+            fs::write(other.join("sessions/profile.sb"), b"profile").unwrap();
+
+            let run_friend = state_dir.join("run/friends").join(&friend_a_id);
+            let history_friend = state_dir.join("task-history").join(&friend_a_id);
+            assert!(run_friend.join("records/task-a1.json").is_file());
+            assert!(run_friend.join("results/task-a1/report.txt").is_file());
+            assert!(history_friend.join("task-a1.json").is_file());
+
+            adapter
+                .erase_friend_sessions(&friend_a, &[], true)
+                .await
+                .expect("erase friend");
+            assert_eq!(tasks.history(&friend_a_id).unwrap().len(), 0);
+            assert!(!run_friend.exists());
+            assert!(!history_friend.exists());
+            for agent in [probe_agent.id(), other_agent] {
+                assert!(
+                    !box_data
+                        .join("box-sessions")
+                        .join(agent)
+                        .join(&friend_a_id)
+                        .exists()
+                );
+            }
+            // The other friend and owner-level probe/sign-in data stay.
+            assert!(friend_b_root.join("settings").is_dir());
+            assert!(friend_b_root.join("sessions").is_dir());
+            assert_eq!(tasks.history(&friend_b_id).unwrap().len(), 1);
+            assert!(
+                box_data
+                    .join("box-probes/reports")
+                    .join(format!("{}.json", probe_agent.id()))
+                    .is_file()
+            );
+            assert_eq!(
+                fs::read(match probe_agent {
+                    ProbeAgent::ClaudeCode => signin.join(".credentials.json"),
+                    ProbeAgent::Codex => signin.join("codex/auth.json"),
+                })
+                .unwrap(),
+                refresh_bytes
+            );
+        }
+    }
+
+    const BOX_ANSWER_PREFIX: &str = "BATONLY-E2E box answer:";
 }

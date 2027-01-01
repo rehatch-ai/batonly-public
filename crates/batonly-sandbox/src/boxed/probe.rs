@@ -25,6 +25,7 @@
 pub mod fake;
 pub mod gate;
 pub mod model;
+pub mod net_helper;
 pub mod trial;
 
 #[cfg(test)]
@@ -41,5 +42,9 @@ pub use model::{
     ProbeBoxContext, ProbeCheckResult, ProbeCheckSpec, ProbeCheckStatus, ProbeError, ProbeLayout,
     ProbePhase, ProbeReport, ProbeRequest, ProbeRunner, ProbeVerdict, build_report,
     runner_error_report, sanitize_detail, spec_for,
+};
+pub use net_helper::{
+    GateCheckResult, NetworkProbeKind, NetworkProbeMode, NetworkProbeReport, PROBE_GATE_PORT_ENV,
+    PROBE_NETWORK_SUBCOMMAND, parse_probe_helper_output, run_network_probe, run_probe_helper_cli,
 };
 pub use trial::{ProbeOutput, ProbeShell, ProbeTaskOutcome, TrialProbeRunner};

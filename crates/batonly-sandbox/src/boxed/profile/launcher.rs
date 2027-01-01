@@ -42,6 +42,7 @@ use async_trait::async_trait;
 use super::{
     ProfileAgent, ProfileRequest, reject_inside_sensitive, render_profile, validate_box_path,
 };
+use crate::boxed::probe::NetworkProbeMode;
 use crate::boxed::{
     AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec,
     PROBE_SHELL_PROGRAM, PreparedBox, SignInBoxRequest, SignInBoxResult, require_real_box,
@@ -112,6 +113,8 @@ impl PreparedMacBox {
 pub struct MacBoxLauncher {
     template: ProfileRequest,
     session_root: PathBuf,
+    session_root_beside_settings: bool,
+    probe_helper_program: Option<PathBuf>,
     sandbox_exec: PathBuf,
     preflight_timeout: Duration,
     #[cfg(target_os = "macos")]
@@ -133,6 +136,8 @@ impl MacBoxLauncher {
         Self {
             template,
             session_root,
+            session_root_beside_settings: false,
+            probe_helper_program: None,
             sandbox_exec: PathBuf::from(SYSTEM_SANDBOX_EXEC),
             preflight_timeout: DEFAULT_PREFLIGHT_TIMEOUT,
             #[cfg(target_os = "macos")]
@@ -147,7 +152,38 @@ impl MacBoxLauncher {
     #[must_use]
     pub fn with_session_root(mut self, session_root: impl Into<PathBuf>) -> Self {
         self.session_root = session_root.into();
+        self.session_root_beside_settings = false;
         self
+    }
+
+    /// Sets the exact own shipped binary allowed to run the hidden
+    /// network-probe helper inside probe boxes. Ordinary task and sign-in
+    /// profiles never allow it; only [`BoxLauncher::prepare_probe`] accepts
+    /// this program with one of the fixed helper modes.
+    #[must_use]
+    pub fn with_probe_helper_program(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.probe_helper_program = Some(helper.into());
+        self
+    }
+
+    /// Uses a sibling `sessions` folder beside any settings home whose final
+    /// folder name is `settings` (a per-task settings home), and the
+    /// configured session root otherwise (probes and sign-in). This keeps a
+    /// task's private session folder beside, never inside, its settings home.
+    #[must_use]
+    pub fn with_session_root_beside_settings(mut self) -> Self {
+        self.session_root_beside_settings = true;
+        self
+    }
+
+    fn session_root_for(&self, settings_home: &Path) -> PathBuf {
+        if self.session_root_beside_settings
+            && settings_home.file_name() == Some(OsStr::new("settings"))
+            && let Some(parent) = settings_home.parent()
+        {
+            return parent.join("sessions");
+        }
+        self.session_root.clone()
     }
 
     /// Opens a local Terminal window for interactive sign-in when the app has
@@ -237,7 +273,7 @@ impl MacBoxLauncher {
     ) -> Result<(PreparedMacBox, ProfileRequest), BoxError> {
         self.check_backend()?;
         let mut request = request.clone();
-        validate_request_paths(&request, Some(&self.session_root))?;
+        validate_request_paths(&request, None)?;
         request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
         request.friend_folder = resolve_existing_friend(&request.friend_folder)?;
         request.settings_home = resolve_launcher_dir(&request.settings_home, "settings home")?;
@@ -248,13 +284,18 @@ impl MacBoxLauncher {
         if let Some(dir) = request.codex_program_dir.take() {
             request.codex_program_dir = Some(resolve_launcher_leaf(&dir, "codex program folder")?);
         }
+        if let Some(helper) = request.probe_helper_program.take() {
+            request.probe_helper_program = Some(resolve_box_path(&helper).map_err(BoxError::Io)?);
+        }
         request.agent_program = resolve_agent_program(
             &request.real_home,
             request.agent,
             &request.agent_program,
             request.codex_program_dir.as_deref(),
         )?;
-        let session_root = resolve_launcher_dir(&self.session_root, "session folder")?;
+        let requested_session_root = self.session_root_for(&request.settings_home);
+        validate_box_path("session folder", &requested_session_root)?;
+        let session_root = resolve_launcher_dir(&requested_session_root, "session folder")?;
 
         // Validate the complete request before creating any folder.
         render_profile(&request)?;
@@ -676,9 +717,15 @@ impl MacBoxLauncher {
         }
         request.limits.check()?;
         self.check_backend()?;
-        if probe_shell {
-            validate_probe_shell_command(&command)?;
-        } else if command.program != request.agent.program {
+        let validated_probe = if probe_shell {
+            Some(validate_probe_command(
+                &command,
+                self.probe_helper_program.as_deref(),
+            )?)
+        } else {
+            None
+        };
+        if !probe_shell && command.program != request.agent.program {
             return Err(BoxError::Invalid(
                 "command program must be the boxed agent program".into(),
             ));
@@ -695,6 +742,9 @@ impl MacBoxLauncher {
         profile.settings_home = request.settings_home;
         profile.signin_folder = request.sign_in_folder;
         profile.agent_program.clone_from(&request.agent.program);
+        profile.probe_helper_program = validated_probe
+            .as_ref()
+            .and_then(|probe| probe.helper_program.clone());
         if let Some(skills_folder) = request.skills_folder {
             profile.skills_folder = skills_folder;
         }
@@ -717,10 +767,9 @@ impl MacBoxLauncher {
         // Ordinary tasks run the boxed agent program. The probe-only path
         // runs the exact probe shell, under the same rendered agent profile;
         // it can never be reached with another program or through `prepare`.
-        let run_program = if probe_shell {
-            Path::new(PROBE_SHELL_PROGRAM)
-        } else {
-            resolved.agent_program.as_path()
+        let run_program = match validated_probe.as_ref() {
+            Some(probe) => probe.program.as_path(),
+            None => resolved.agent_program.as_path(),
         };
         let wrapped = CommandSpec {
             program: prepared.sandbox_exec.clone(),
@@ -732,23 +781,78 @@ impl MacBoxLauncher {
     }
 }
 
-fn validate_probe_shell_command(command: &CommandSpec) -> Result<(), BoxError> {
-    if command.program != Path::new(PROBE_SHELL_PROGRAM) {
-        return Err(BoxError::Invalid(format!(
+struct ValidatedProbeCommand {
+    program: PathBuf,
+    helper_program: Option<PathBuf>,
+}
+
+fn validate_probe_command(
+    command: &CommandSpec,
+    configured_helper: Option<&Path>,
+) -> Result<ValidatedProbeCommand, BoxError> {
+    if command.program == Path::new(PROBE_SHELL_PROGRAM) {
+        let mut args = command.args.iter();
+        let first_command_arg = args
+            .next()
+            .is_some_and(|arg| arg.as_os_str() == OsStr::new("-c"))
+            && args.next().is_some();
+        if !first_command_arg || args.next().is_some() {
+            return Err(BoxError::Invalid(format!(
+                "probe shell command must be exactly {PROBE_SHELL_PROGRAM} -c <command>"
+            )));
+        }
+        return Ok(ValidatedProbeCommand {
+            program: PathBuf::from(PROBE_SHELL_PROGRAM),
+            helper_program: None,
+        });
+    }
+
+    let helper = configured_helper.ok_or_else(|| {
+        BoxError::Invalid(format!(
             "probe command program must be the probe shell {PROBE_SHELL_PROGRAM}"
-        )));
-    }
-    let mut args = command.args.iter();
-    let first_command_arg = args
-        .next()
-        .is_some_and(|arg| arg.as_os_str() == OsStr::new("-c"))
-        && args.next().is_some();
-    if !first_command_arg || args.next().is_some() {
+        ))
+    })?;
+    validate_box_path("probe helper program", helper)?;
+    let helper_metadata = fs::metadata(helper).map_err(|_| {
+        BoxError::Invalid(format!(
+            "probe helper program not found: {}",
+            helper.display()
+        ))
+    })?;
+    if !helper_metadata.is_file() || !is_executable(&helper_metadata) {
         return Err(BoxError::Invalid(format!(
-            "probe shell command must be exactly {PROBE_SHELL_PROGRAM} -c <command>"
+            "probe helper program is not an executable file: {}",
+            helper.display()
         )));
     }
-    Ok(())
+    let helper_canonical = fs::canonicalize(helper).map_err(BoxError::Io)?;
+    let command_canonical = fs::canonicalize(&command.program).map_err(|_| {
+        BoxError::Invalid(format!(
+            "probe helper program does not match the configured helper: {}",
+            command.program.display()
+        ))
+    })?;
+    if command_canonical != helper_canonical {
+        return Err(BoxError::Invalid(format!(
+            "probe command program must be the configured probe helper {}",
+            helper.display()
+        )));
+    }
+    let args: Option<Vec<&str>> = command.args.iter().map(|arg| arg.to_str()).collect();
+    let Some(args) = args else {
+        return Err(BoxError::Invalid(
+            "probe helper arguments must be UTF-8".into(),
+        ));
+    };
+    NetworkProbeMode::from_helper_args(&args).map_err(|error| {
+        BoxError::Invalid(format!(
+            "probe helper command must use one of the fixed helper modes: {error}"
+        ))
+    })?;
+    Ok(ValidatedProbeCommand {
+        program: helper_canonical.clone(),
+        helper_program: Some(helper_canonical),
+    })
 }
 
 struct SessionCleanup(PathBuf);
@@ -1049,6 +1153,9 @@ fn resolve_render_request(request: &mut ProfileRequest) -> Result<(), BoxError> 
     request.agent_program = resolve_box_path(&request.agent_program).map_err(BoxError::Io)?;
     if let Some(dir) = request.codex_program_dir.take() {
         request.codex_program_dir = Some(resolve_box_path(&dir).map_err(BoxError::Io)?);
+    }
+    if let Some(helper) = request.probe_helper_program.take() {
+        request.probe_helper_program = Some(resolve_box_path(&helper).map_err(BoxError::Io)?);
     }
     Ok(())
 }
@@ -1362,6 +1469,7 @@ mod tests {
             real_home: fixture.real_home.clone(),
             agent_program: fixture.program.clone(),
             skills_folder: fixture.skills.clone(),
+            probe_helper_program: None,
             codex_program_dir: None,
             sign_in_flow: false,
         }
@@ -1891,6 +1999,65 @@ mod tests {
             BoxError::Invalid(_)
         ));
         assert!(!log.exists());
+    }
+
+    #[test]
+    fn task_layout_with_sibling_sessions_passes_and_overlap_is_refused() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let task_root = fixture
+            .root
+            .join("data/box-sessions/claude-code/friend-a/task-1");
+        let settings = task_root.join("settings");
+        fs::create_dir_all(&settings).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
+        let log = fixture.root.join("task-sandbox.args");
+        let env_log = fixture.root.join("task-sandbox.env");
+        let sandbox = fixture.root.join("task-fake-sandbox-exec");
+        write_script(&sandbox, &log, &env_log, "exit 0");
+        let fallback = fixture.root.join("data/box-sessions/claude-code");
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fallback)
+                .with_session_root_beside_settings()
+                .with_preflight_timeout(Duration::from_secs(2));
+        let prepared = launcher
+            .prepare("claude", &fixture.friend, &settings, BoxLimits::default())
+            .unwrap();
+        assert!(log.is_file());
+        assert!(
+            prepared
+                .profile_path
+                .starts_with(task_root.join("sessions"))
+        );
+        assert!(!prepared.profile_path.starts_with(&settings));
+        assert!(settings.join("tmp").is_dir());
+        assert!(prepared.profile_path.parent().unwrap().is_dir());
+
+        // A session root that overlaps the settings home is still refused
+        // strictly by validate_session_root, without creating anything.
+        let overlap_log = fixture.root.join("overlap-sandbox.args");
+        let overlap_env = fixture.root.join("overlap-sandbox.env");
+        let overlap_sandbox = fixture.root.join("overlap-fake-sandbox-exec");
+        write_script(&overlap_sandbox, &overlap_log, &overlap_env, "exit 0");
+        let overlap = MacBoxLauncher::for_test(
+            template(&fixture, ProfileAgent::ClaudeCode),
+            &overlap_sandbox,
+        )
+        .with_session_root(&task_root)
+        .with_preflight_timeout(Duration::from_secs(2));
+        let err = overlap
+            .prepare("claude", &fixture.friend, &settings, BoxLimits::default())
+            .unwrap_err();
+        match err {
+            BoxError::Invalid(message) => {
+                assert!(
+                    message.contains("must not overlap the settings home"),
+                    "{message}"
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(!overlap_log.exists());
     }
 
     fn write_sign_in_script(
@@ -2482,9 +2649,70 @@ env | sort > '{}'\n\
             let profile = fs::read_to_string(PathBuf::from(&prepared.command.args[1])).unwrap();
             assert!(profile.contains(&format!("production {} profile", agent.as_str())));
 
+            // The probe-only helper mode accepts only the exact configured
+            // own binary and one fixed helper mode.
+            let helper = fixture.root.join("own-helper");
+            write_executable(&helper, "#!/bin/sh\nexit 0\n");
+            let launcher = launcher.with_probe_helper_program(&helper);
+            let helper_command = CommandSpec {
+                program: helper.clone(),
+                args: ["__probe-network", "direct"]
+                    .iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            let prepared_helper =
+                BoxLauncher::prepare_probe(&launcher, request.clone(), helper_command).unwrap();
+            let helper_profile =
+                fs::read_to_string(PathBuf::from(&prepared_helper.command.args[1])).unwrap();
+            assert!(
+                helper_profile.contains(&helper.display().to_string()),
+                "probe helper profile must allow its exact program: {helper_profile}"
+            );
+            assert_eq!(prepared_helper.command.args[2], helper.as_os_str());
+            assert_eq!(
+                &prepared_helper.command.args[3..],
+                &[OsString::from("__probe-network"), OsString::from("direct")]
+            );
+            assert!(
+                !profile.contains(&helper.display().to_string()),
+                "the shell probe profile must not allow the helper binary"
+            );
+            let wrong_helper_args = CommandSpec {
+                program: helper.clone(),
+                args: ["__probe-network", "dns", "evil.example"]
+                    .iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            assert!(matches!(
+                BoxLauncher::prepare_probe(&launcher, request.clone(), wrong_helper_args)
+                    .unwrap_err(),
+                BoxError::Invalid(_)
+            ));
+            let wrong_helper_program = CommandSpec {
+                program: fixture.program.clone(),
+                args: ["__probe-network", "direct"]
+                    .iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            assert!(matches!(
+                BoxLauncher::prepare_probe(&launcher, request.clone(), wrong_helper_program)
+                    .unwrap_err(),
+                BoxError::Invalid(_)
+            ));
+
             // The ordinary task path keeps the agent-program restriction.
             for program in [
                 PathBuf::from(PROBE_SHELL_PROGRAM),
+                helper.clone(),
                 fixture.root.join("other"),
             ] {
                 let wrong = CommandSpec {

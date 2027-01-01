@@ -123,6 +123,10 @@ pub struct ProfileRequest {
     pub agent_program: PathBuf,
     /// The folder holding the switched-on skills, read-only.
     pub skills_folder: PathBuf,
+    /// Probe-only: the exact own shipped binary allowed to run the hidden
+    /// network-probe helper inside a probe box. `None` for ordinary task and
+    /// sign-in profiles, which never allow it.
+    pub probe_helper_program: Option<PathBuf>,
     /// For Codex only: the one shell-installer program folder strictly below
     /// `~/.codex` to allow. `None` allows no part of `~/.codex`.
     pub codex_program_dir: Option<PathBuf>,
@@ -150,6 +154,24 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     validate_box_path("real home", &request.real_home)?;
     validate_box_path("switched-on skills folder", &request.skills_folder)?;
     validate_box_path("agent program", &request.agent_program)?;
+    if let Some(helper) = &request.probe_helper_program {
+        validate_box_path("probe helper program", helper)?;
+        reject_inside_sensitive(&request.real_home, helper, "probe helper program")?;
+        for (label, folder) in [
+            ("friend folder", &request.friend_folder),
+            ("settings home", &request.settings_home),
+            ("sharing sign-in folder", &request.signin_folder),
+            ("switched-on skills folder", &request.skills_folder),
+        ] {
+            if helper == folder || helper.starts_with(folder) {
+                return Err(BoxError::Invalid(format!(
+                    "probe helper program {} must not be inside the {label} {}",
+                    helper.display(),
+                    folder.display()
+                )));
+            }
+        }
+    }
 
     validate_write_roots(
         &request.real_home,
@@ -264,6 +286,9 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     {
         add_ancestors(path, &mut ancestors);
     }
+    if let Some(helper) = &request.probe_helper_program {
+        add_ancestors(helper, &mut ancestors);
+    }
     let mut metadata_rules = String::new();
     for path in &ancestors {
         let quoted = quote_path(path)?;
@@ -347,6 +372,17 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         }
     };
 
+    let (probe_helper_exec_rule, probe_helper_read_rule) = match &request.probe_helper_program {
+        Some(helper) => {
+            let helper_q = quote_path(helper)?;
+            (
+                format!("    (literal {helper_q})"),
+                format!("    (literal {helper_q})"),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+
     let profile = format!(
         r#";; Batonly box: production {agent_name} profile (macOS sandbox-exec / Seatbelt)
 ;;
@@ -374,6 +410,7 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (subpath "/Library/Developer/CommandLineTools")
     (subpath "/Library/Frameworks/Python.framework")
 {agent_exec_rules}
+{probe_helper_exec_rule}
 )
 (allow signal (target self))
 (deny process-exec
@@ -421,6 +458,7 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (subpath "/opt/homebrew")
     (subpath "/usr/local")
 {agent_read_rules}
+{probe_helper_read_rule}
     (subpath {friend_q})
     (subpath {settings_q})
     (subpath {signin_q})
@@ -525,6 +563,8 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         agent_name = request.agent.as_str(),
         agent_exec_rules = agent_exec_rules.join("\n"),
         agent_read_rules = agent_read_rules.join("\n"),
+        probe_helper_exec_rule = probe_helper_exec_rule,
+        probe_helper_read_rule = probe_helper_read_rule,
         friend_q = friend_q,
         settings_q = settings_q,
         signin_q = signin_q,
@@ -758,6 +798,7 @@ mod tests {
                 ProfileAgent::Codex => "/opt/homebrew/bin/codex".into(),
             },
             skills_folder: "/Users/ada/box/skills-on".into(),
+            probe_helper_program: None,
             codex_program_dir: None,
             sign_in_flow: false,
         }
