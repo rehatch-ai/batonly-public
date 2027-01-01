@@ -112,7 +112,6 @@ SCANNED_BY = (
     (lambda p: p == "apps/desktop/src/components/WebSearchChange.svelte", "batonly-desktop"),
     # C44 part 3b: its windows test scans "Share your agent" and the boxes it shows for `{@html`.
     (lambda p: p == "apps/desktop/src/components/FailureBox.svelte", "batonly-desktop"),
-    (lambda p: p == "apps/desktop/src/components/SubscriptionWarning.svelte", "batonly-desktop"),
     (lambda p: p == "apps/desktop/src/components/ShareStart.svelte", "batonly-desktop"),
 )
 
