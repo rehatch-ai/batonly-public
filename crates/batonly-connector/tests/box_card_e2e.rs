@@ -82,6 +82,9 @@ enum Script {
     AnswerAndFile,
     /// Wait until stopped/killed; used for the time-limit check.
     Wait,
+    /// Fail before running because the owner's sharing sign-in is missing or
+    /// unusable.
+    SignInRequired,
 }
 
 struct RunnerRecord {
@@ -197,6 +200,7 @@ impl TaskRunner for FakeBoxRunner {
                 self.started.send_modify(|n| *n += 1);
                 Ok(RunnerExit { code: 0 })
             }
+            Script::SignInRequired => Err(TaskError::SignInRequired),
             Script::Wait => {
                 let key = (request.friend_id.clone(), request.task_id.clone());
                 let (tx, mut rx) = watch::channel(None);
@@ -919,6 +923,42 @@ async fn box_card_e2e_codex_is_the_same_parameterized_path() {
             .flat_map(|a| a.parts.iter())
             .any(|p| p.filename.as_deref() == Some("report.txt"))
     );
+}
+
+#[tokio::test]
+async fn box_card_e2e_sign_in_failure_surfaces_sign_in_required_for_both_agents() {
+    for agent in [BoxAgent::ClaudeCode, BoxAgent::Codex] {
+        let h = harness(
+            agent,
+            vec![Script::SignInRequired],
+            TaskPolicy {
+                daily_task_limit: Some(5),
+                max_task_duration: Duration::from_mins(5),
+            },
+        );
+        let response = h.send_card("019a7a3e-7e00-7000-8000-0000000000a1").await;
+        let card = h
+            .settle(&response)
+            .await
+            .expect("the signed-out card answered");
+        assert_eq!(card.state, TaskState::Failed, "{agent:?} {:?}", card.meta);
+        assert_eq!(card.meta["reason"], "sign_in_required", "{agent:?}");
+        let history = h.tasks.history(&Harness::friend_id()).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].record.error_code.as_deref(),
+            Some("sign_in_required")
+        );
+        assert!(
+            history[0]
+                .record
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("sign-in is required")),
+            "{:?}",
+            history[0].record.error
+        );
+    }
 }
 
 #[test]

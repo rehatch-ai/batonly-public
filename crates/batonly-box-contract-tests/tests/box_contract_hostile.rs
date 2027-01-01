@@ -789,7 +789,7 @@ mod signin {
         fs::write(&marker, b"temporary").unwrap();
         fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink(real.join(".auth.json"), &marker).unwrap();
-        assert!(matches!(manager.report(), Err(SignInError::Provider(_))));
+        assert_eq!(manager.report().unwrap().status, SignInStatus::SignedOut);
         manager.sign_out().unwrap();
         assert!(!marker.exists());
         assert_eq!(

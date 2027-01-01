@@ -311,29 +311,28 @@ fn copy_refreshed_credentials(source: &Path, target: &Path) -> Result<(), Creden
     write_json_following_symlink(source, &value)
 }
 
-fn credential_value_is_usable(value: &Value) -> bool {
+/// Whether a Claude credential JSON value holds a usable sign-in: both a
+/// non-empty access token and a non-empty refresh token. Only the field shapes
+/// are checked; no token value is returned or logged.
+#[must_use]
+pub fn credential_value_is_usable(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    if object.is_empty() {
-        return false;
-    }
-    if let Some(oauth) = object.get("claudeAiOauth").and_then(Value::as_object) {
-        let access = oauth
-            .get("accessToken")
+    let oauth = match object.get("claudeAiOauth") {
+        Some(value) => match value.as_object() {
+            Some(oauth) => oauth,
+            None => return false,
+        },
+        None => object,
+    };
+    let non_empty = |key: &str| {
+        oauth
+            .get(key)
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        let refresh = oauth
-            .get("refreshToken")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return !access.is_empty() || !refresh.is_empty();
-    }
-    let refresh = object
-        .get("refreshToken")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    !refresh.is_empty() || object.contains_key("expiresAt") || object.contains_key("expires_at")
+            .is_some_and(|token| !token.trim().is_empty())
+    };
+    non_empty("accessToken") && non_empty("refreshToken")
 }
 
 #[cfg(unix)]

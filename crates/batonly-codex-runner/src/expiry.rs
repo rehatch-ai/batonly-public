@@ -71,6 +71,43 @@ pub enum TokenExpiryError {
     InvalidJwt(String),
 }
 
+/// Whether a Codex `auth.json` value holds a usable sign-in: `tokens` with a
+/// non-empty `access_token` and a non-empty `refresh_token`. Only the field
+/// shapes are checked; no token value is returned or logged.
+///
+/// # Errors
+///
+/// Returns [`TokenExpiryError::Invalid`] when the value is not the expected
+/// auth JSON shape or either token is missing or empty.
+pub fn validate_codex_auth_value(value: &serde_json::Value) -> Result<(), TokenExpiryError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| TokenExpiryError::Invalid("top level is not an object".to_owned()))?;
+    let tokens = object
+        .get("tokens")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| TokenExpiryError::Invalid("auth JSON has no tokens object".to_owned()))?;
+    let non_empty = |key: &str| {
+        tokens
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|token| !token.trim().is_empty())
+    };
+    if !non_empty("access_token") || !non_empty("refresh_token") {
+        return Err(TokenExpiryError::Invalid(
+            "auth JSON has missing or empty tokens".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a Codex `auth.json` value holds usable tokens. Never reads,
+/// returns or logs the token values.
+#[must_use]
+pub fn codex_auth_value_is_usable(value: &serde_json::Value) -> bool {
+    validate_codex_auth_value(value).is_ok()
+}
+
 /// The Codex credential file in a sharing sign-in folder.
 ///
 /// The sharing folder uses the trial's `signin/codex/auth.json` layout. If

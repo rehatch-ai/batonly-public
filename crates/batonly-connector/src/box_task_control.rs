@@ -793,6 +793,7 @@ impl BoxTaskControl {
                 result_files: Vec::new(),
                 exit_code: None,
                 error: None,
+                error_code: None,
             },
             day,
             admitted_at_ms: now_ms,
@@ -1058,6 +1059,9 @@ fn map_task_error(err: TaskError) -> TaskControlError {
         TaskError::TaskNotFound(message) => TaskControlError::TaskNotRunning(message),
         TaskError::AlreadyRunning(message) => TaskControlError::TaskAlreadyRunning(message),
         TaskError::Runner(message) => TaskControlError::Runner(message),
+        TaskError::SignInRequired => {
+            TaskControlError::Runner("sign-in is required in the sharing folder".to_owned())
+        }
         TaskError::Record(message) => TaskControlError::Record(message),
         TaskError::Io(err) => TaskControlError::Io(err),
     }

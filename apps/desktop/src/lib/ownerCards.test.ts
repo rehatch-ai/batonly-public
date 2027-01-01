@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 // The friend's page's own line (C24, C37): the owner's short form must give the same figure.
 import { tookText } from "../../../friend-page/src/card/piece-strings.mjs";
+import { SIGN_IN_NEEDS_ATTENTION } from "./boxSetup";
 import { allEmpty, causeLine, ownerGroups, sinceText, tookShort, type ActivityTaskLike } from "./ownerCards";
 
 const NOW = Date.parse("2026-12-15T15:00:00");
@@ -46,6 +47,9 @@ describe("causeLine (C46): only causes the code knows", () => {
     expect(causeLine(t("approval_denied"))).toBe("You declined it.");
     expect(causeLine(t("interrupted"))).toBe("Your agent stopped before it finished.");
     expect(causeLine(t("sharing_paused"))).toBe("Your agent stopped before it finished.");
+  });
+  it("tells the owner a stopped card needs sign-in, using the existing sign-in words", () => {
+    expect(causeLine(t("sign_in_required"))).toBe(SIGN_IN_NEEDS_ATTENTION);
   });
   it("names the person through personName, with the fallback", () => {
     expect(causeLine(t("approval_timeout", { requester_typed_name: "Maya" }))).toBe("Went back to Maya after a day.");
