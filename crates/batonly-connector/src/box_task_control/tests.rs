@@ -11,6 +11,9 @@ use crate::daemon::box_task_run::{Attachment, RunRequest, RunnerExit, TaskRunner
 
 const DAY: i64 = 20_000;
 
+// The Phase 3 box host is supported on macOS and Linux, not Windows;
+// Windows is kept building this test module without these Unix-only cases.
+#[cfg_attr(windows, allow(dead_code))]
 enum Script {
     Output { path: String, bytes: Vec<u8> },
     Exit(i32),
@@ -126,7 +129,7 @@ impl TaskRunner for FakeRunner {
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     control: BoxTaskControl,
     clock: ManualClock,
     runner: Arc<FakeRunner>,
@@ -145,7 +148,7 @@ fn fixture(policy: TaskPolicy, scripts: Vec<Script>) -> Fixture {
         policy,
     );
     Fixture {
-        _root: root,
+        root,
         control,
         clock,
         runner,
@@ -164,6 +167,8 @@ fn request(friend_id: &str, task_id: &str, timeout: Duration) -> TaskRequest {
     TaskRequest {
         friend_id: friend_id.to_string(),
         task_id: task_id.to_string(),
+        text: String::new(),
+        agent: None,
         attachments: Vec::new(),
         timeout,
     }
@@ -366,6 +371,9 @@ async fn daily_limit_resets_at_utc_midnight_and_is_per_friend() {
     assert_eq!(entries[1].day, DAY);
 }
 
+// Phase 3 box task runs are supported on macOS and Linux only; Windows is
+// not a supported box host (the task-run path separators differ there).
+#[cfg(unix)]
 #[tokio::test]
 async fn history_keeps_the_x5_record_shape_and_survives_restart() {
     let fx = fixture(
@@ -676,5 +684,119 @@ async fn corrupt_history_fails_closed_instead_of_resetting_the_day() {
             .history_entry("alice", "task-3")
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn erase_friend_removes_their_history_records_results_and_keeps_other_friends() {
+    let fx = fixture(
+        policy_with_daily(10),
+        vec![
+            Script::Output {
+                path: "report.txt".to_string(),
+                bytes: b"alice result".to_vec(),
+            },
+            Script::Output {
+                path: "report.txt".to_string(),
+                bytes: b"bob result".to_vec(),
+            },
+        ],
+    );
+    fx.control
+        .run(request("alice", "a1", Duration::from_secs(5)))
+        .await
+        .unwrap();
+    fx.control
+        .run(request("bob", "b1", Duration::from_secs(5)))
+        .await
+        .unwrap();
+    let alice_dir = fx.task_run.friend_dir("alice").unwrap();
+    let bob_dir = fx.task_run.friend_dir("bob").unwrap();
+    assert!(alice_dir.join("records/a1.json").is_file());
+    assert!(alice_dir.join("results/a1/report.txt").is_file());
+    assert!(fx.control.history_dir().join("alice/a1.json").is_file());
+
+    fx.control.erase_friend("alice").await.unwrap();
+
+    assert!(!alice_dir.exists(), "alice's run folder is gone");
+    assert!(
+        !fx.control.history_dir().join("alice").exists(),
+        "alice's history folder is gone"
+    );
+    assert_eq!(fx.control.history("alice").unwrap().len(), 0);
+    assert_eq!(fx.control.daily_usage("alice").unwrap().used, 0);
+    assert!(fx.control.history_entry("alice", "a1").unwrap().is_none());
+    assert!(!alice_dir.join("results/a1/report.txt").exists());
+
+    // Another friend's records, results, history and daily use stay.
+    assert!(bob_dir.join("records/b1.json").is_file());
+    assert_eq!(
+        std::fs::read(bob_dir.join("results/b1/report.txt")).unwrap(),
+        b"bob result"
+    );
+    assert_eq!(fx.control.history("bob").unwrap().len(), 1);
+    assert_eq!(fx.control.daily_usage("bob").unwrap().used, 1);
+
+    // Erasing again is harmless, and the freed daily slot can be used again.
+    fx.control.erase_friend("alice").await.unwrap();
+    let record = fx
+        .control
+        .run(request("alice", "a1", Duration::from_secs(5)))
+        .await
+        .unwrap();
+    assert_eq!(record.state, TaskState::Succeeded);
+}
+
+#[tokio::test]
+async fn erase_friend_stops_waits_for_an_active_task_and_leaves_no_folders() {
+    let fx = fixture(policy_with_daily(10), vec![Script::Wait]);
+    let control = fx.control.clone();
+    let run = tokio::spawn(async move {
+        control
+            .run(request("alice", "active", Duration::from_secs(30)))
+            .await
+    });
+    fx.runner.wait_started(1).await;
+    let alice_dir = fx.task_run.friend_dir("alice").unwrap();
+    assert!(alice_dir.join("records/active.json").is_file());
+    assert!(alice_dir.join("tasks/active").is_dir());
+
+    let erase_control = fx.control.clone();
+    let erase = tokio::spawn(async move { erase_control.erase_friend("alice").await });
+    let record = run.await.unwrap().unwrap();
+    assert_eq!(record.state, TaskState::Killed);
+    erase.await.unwrap().unwrap();
+
+    assert!(
+        fx.runner
+            .kills()
+            .iter()
+            .any(|(friend, task, force)| friend == "alice" && task == "active" && *force)
+    );
+    assert!(
+        !alice_dir.exists(),
+        "no task, result or record folder remains"
+    );
+    assert!(!fx.control.history_dir().join("alice").exists());
+    assert_eq!(fx.control.history("alice").unwrap().len(), 0);
+    assert_eq!(fx.control.daily_usage("alice").unwrap().used, 0);
+}
+
+#[tokio::test]
+async fn erase_friend_rejects_unsafe_friend_ids_without_touching_paths() {
+    let fx = fixture(policy_with_daily(10), vec![]);
+    let outside = fx.root.path().join("escape");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    for bad in ["", ".", "..", "../escape", "a/b", "a\\b", "bad."] {
+        let err = fx.control.erase_friend(bad).await.unwrap_err();
+        assert_eq!(err.code(), "invalid_name", "{bad:?}");
+        let err = fx.task_run.erase_friend(bad).await.unwrap_err();
+        assert!(matches!(err, TaskError::InvalidName(_)), "{bad:?}");
+    }
+    assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read_dir(fx.root.path().join("run/friends")).map_or(0, Iterator::count),
+        0
     );
 }

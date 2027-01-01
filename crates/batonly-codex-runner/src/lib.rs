@@ -25,8 +25,8 @@ pub use batonly_sandbox::boxed::{
     TaskStop,
 };
 pub use expiry::{
-    ExpiryReport, ExpiryStrategy, TokenExpiryError, codex_credential_path, expire_codex_token,
-    expire_codex_token_at,
+    ExpiryReport, ExpiryStrategy, TokenExpiryError, codex_auth_value_is_usable,
+    codex_credential_path, expire_codex_token, expire_codex_token_at, validate_codex_auth_value,
 };
 pub use runner::{
     CodexRunner, FriendTask, OutputFile, RunControl, RunOutcome, RunRecord, RunnerError, TaskFile,

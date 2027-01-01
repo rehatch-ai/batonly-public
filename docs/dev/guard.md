@@ -28,6 +28,7 @@ May call: its `WINDOW_ONLY` commands, one per line in byte order, each with the 
 - `sharing_open_page` (C16 part 2)
 - `sharing_programs` (C44 part 2b)
 - `sharing_see_why` (C44 part 2)
+- `sharing_show_box_setup` (legacy box setup prompt)
 - `sharing_show_check` (item 895)
 - `sharing_six_words` (C15)
 - `sharing_six_words_set` (C15)

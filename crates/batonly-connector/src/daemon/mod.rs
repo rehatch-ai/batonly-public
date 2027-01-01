@@ -9443,6 +9443,7 @@ pub fn check_fake_runtime_allowed(
 fn copies_blocker(kind: &RuntimeConfig) -> Option<&'static str> {
     match kind {
         RuntimeConfig::Openclaw { .. } | RuntimeConfig::Hermes { .. } => None,
+        RuntimeConfig::Boxed {} => Some("the boxed runtime serves one shared agent, not copies"),
         RuntimeConfig::Fake { .. } => {
             Some("the fake runtime serves no copies from `connector run`")
         }
@@ -9469,6 +9470,7 @@ pub fn check_copies_served(cfg: &ConnectorConfig) -> Result<(), String> {
         RuntimeConfig::Fake { .. } => "fake",
         RuntimeConfig::Openclaw { .. } => "openclaw",
         RuntimeConfig::Hermes { .. } => "hermes",
+        RuntimeConfig::Boxed {} => "boxed",
     };
     if let Some(why) = copies_blocker(&cfg.runtime) {
         return Err(format!(
@@ -9809,7 +9811,21 @@ async fn run_from_config_in(
     }
     // C19: a skill switched on whose source changed is withdrawn before
     // anything loads, and each one switched on is listed for the cards.
-    let owner_setup = owner_skills_at_start(&mut cfg, &cdir);
+    // The Phase 3 box setup keeps its switched-on skills in the canonical
+    // box data folder, so its one-time setup is synced into the connector's
+    // owner-skills store first.
+    let box_root = if matches!(cfg.runtime, RuntimeConfig::Boxed {}) {
+        match crate::box_paths::resolve_box_root(data_dir) {
+            Ok(root) => Some(root),
+            Err(e) => {
+                batonly_core::elog!("batonly-connector: box data folder: {}", e.code());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let owner_setup = owner_skills_at_start_with_box(&mut cfg, &cdir, box_root.as_deref());
     // #427: the shared skills, read once for the runtime and the cards.
     // #44: on a shared agent a skill a live Mode 1/2 grant holds back
     // (`never` or `ask`) is not loaded at all, so that friend's cards and
@@ -9879,7 +9895,15 @@ async fn run_from_config_in(
     o.friends_check = friends_check;
     o.clock = clock;
     if !matches!(cfg.runtime, RuntimeConfig::Fake { .. }) {
-        o.box_task_probe_gate = Some(crate::box_live::daemon_probe_gate(data_dir));
+        match crate::box_live::daemon_box_live(data_dir) {
+            Ok(live) => {
+                o.box_task_runner = Some(live.runner);
+                o.box_task_probe_gate = Some(live.probe_gate);
+            }
+            Err(error) => {
+                batonly_core::elog!("batonly-connector: live box tasks are unavailable: {error}");
+            }
+        }
     }
     batonly_core::elog!(
         "batonly-connector: {} paired device(s); Ctrl-C stops",
@@ -9895,11 +9919,39 @@ async fn run_from_config_in(
 /// [`crate::cards::readable_name`], its description its one line), so the
 /// card lists it as the terminal's listing would. The setup's `loaded`
 /// is filled once the skills are read.
+#[cfg(test)]
 fn owner_skills_at_start(cfg: &mut ConnectorConfig, cdir: &Path) -> Option<OwnerSkillsSetup> {
+    owner_skills_at_start_with_box(cfg, cdir, None)
+}
+
+/// [`owner_skills_at_start`], with the Phase 3 box's canonical data folder
+/// when the runtime is boxed: the box setup's switched-on skills are synced
+/// into the connector's owner-skills store and its cleaned switched-on
+/// folder is listed as an owner-skills root, so the Offer screen and the
+/// friend's cards include them (with their card files on to start).
+#[doc(hidden)]
+pub fn owner_skills_at_start_with_box(
+    cfg: &mut ConnectorConfig,
+    cdir: &Path,
+    box_root: Option<&Path>,
+) -> Option<OwnerSkillsSetup> {
     if let RuntimeConfig::Fake { .. } = cfg.runtime {
         return None;
     }
-    let roots = crate::owner_skills::roots(&cfg.runtime);
+    let mut roots = crate::owner_skills::roots(&cfg.runtime);
+    if matches!(cfg.runtime, RuntimeConfig::Boxed {})
+        && let Some(box_root) = box_root
+    {
+        if let Some(a) = cfg.agents.first()
+            && let Err(e) = crate::owner_skills::sync_box_skills(cdir, box_root, &a.id)
+        {
+            batonly_core::elog!("batonly-connector: box switched-on skills: {e}");
+        }
+        match crate::owner_skills::box_switched_on_root(box_root) {
+            Ok(root) => roots.push(root),
+            Err(e) => batonly_core::elog!("batonly-connector: box switched-on skills: {e}"),
+        }
+    }
     let mut listed = BTreeMap::new();
     for a in &mut cfg.agents {
         listed.insert(

@@ -123,6 +123,10 @@ pub struct ProfileRequest {
     pub agent_program: PathBuf,
     /// The folder holding the switched-on skills, read-only.
     pub skills_folder: PathBuf,
+    /// Probe-only: the exact own shipped binary allowed to run the hidden
+    /// network-probe helper inside a probe box. `None` for ordinary task and
+    /// sign-in profiles, which never allow it.
+    pub probe_helper_program: Option<PathBuf>,
     /// For Codex only: the one shell-installer program folder strictly below
     /// `~/.codex` to allow. `None` allows no part of `~/.codex`.
     pub codex_program_dir: Option<PathBuf>,
@@ -150,6 +154,24 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     validate_box_path("real home", &request.real_home)?;
     validate_box_path("switched-on skills folder", &request.skills_folder)?;
     validate_box_path("agent program", &request.agent_program)?;
+    if let Some(helper) = &request.probe_helper_program {
+        validate_box_path("probe helper program", helper)?;
+        reject_inside_sensitive(&request.real_home, helper, "probe helper program")?;
+        for (label, folder) in [
+            ("friend folder", &request.friend_folder),
+            ("settings home", &request.settings_home),
+            ("sharing sign-in folder", &request.signin_folder),
+            ("switched-on skills folder", &request.skills_folder),
+        ] {
+            if helper == folder || helper.starts_with(folder) {
+                return Err(BoxError::Invalid(format!(
+                    "probe helper program {} must not be inside the {label} {}",
+                    helper.display(),
+                    folder.display()
+                )));
+            }
+        }
+    }
 
     validate_write_roots(
         &request.real_home,
@@ -227,17 +249,19 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     let skills_q = quote_path(&request.skills_folder)?;
     let program_q = quote_path(&request.agent_program)?;
 
-    // Agent program: the exact binary plus its folder when that folder is not
-    // inside the real Codex settings. A Codex shell-installer folder is added
-    // separately only when the caller named it explicitly.
+    // Agent program: the exact binary plus its own folder, or its package
+    // folder when it is inside an npm `node_modules` tree, when that folder is
+    // not inside the real Codex settings. A Codex shell-installer folder is
+    // added separately only when the caller named it explicitly.
     let mut agent_exec_rules = vec![format!("    (literal {program_q})")];
     let mut agent_read_rules = vec![format!("    (literal {program_q})")];
-    if let Some(parent) = request.agent_program.parent()
-        && !parent.starts_with(&codex_root)
+    let agent_program_folder = agent_program_folder(&request.agent_program);
+    if let Some(folder) = agent_program_folder.as_deref()
+        && !folder.starts_with(&codex_root)
     {
-        let parent_q = quote_path(parent)?;
-        agent_exec_rules.push(format!("    (subpath {parent_q})"));
-        agent_read_rules.push(format!("    (subpath {parent_q})"));
+        let folder_q = quote_path(folder)?;
+        agent_exec_rules.push(format!("    (subpath {folder_q})"));
+        agent_read_rules.push(format!("    (subpath {folder_q})"));
     }
 
     // Metadata-only ancestor stats for the user and agent paths. System
@@ -261,6 +285,9 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     .chain(codex_program_dir.as_deref())
     {
         add_ancestors(path, &mut ancestors);
+    }
+    if let Some(helper) = &request.probe_helper_program {
+        add_ancestors(helper, &mut ancestors);
     }
     let mut metadata_rules = String::new();
     for path in &ancestors {
@@ -345,6 +372,17 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         }
     };
 
+    let (probe_helper_exec_rule, probe_helper_read_rule) = match &request.probe_helper_program {
+        Some(helper) => {
+            let helper_q = quote_path(helper)?;
+            (
+                format!("    (literal {helper_q})"),
+                format!("    (literal {helper_q})"),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+
     let profile = format!(
         r#";; Batonly box: production {agent_name} profile (macOS sandbox-exec / Seatbelt)
 ;;
@@ -372,6 +410,7 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (subpath "/Library/Developer/CommandLineTools")
     (subpath "/Library/Frameworks/Python.framework")
 {agent_exec_rules}
+{probe_helper_exec_rule}
 )
 (allow signal (target self))
 (deny process-exec
@@ -419,6 +458,7 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (subpath "/opt/homebrew")
     (subpath "/usr/local")
 {agent_read_rules}
+{probe_helper_read_rule}
     (subpath {friend_q})
     (subpath {settings_q})
     (subpath {signin_q})
@@ -523,6 +563,8 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         agent_name = request.agent.as_str(),
         agent_exec_rules = agent_exec_rules.join("\n"),
         agent_read_rules = agent_read_rules.join("\n"),
+        probe_helper_exec_rule = probe_helper_exec_rule,
+        probe_helper_read_rule = probe_helper_read_rule,
         friend_q = friend_q,
         settings_q = settings_q,
         signin_q = signin_q,
@@ -612,6 +654,47 @@ fn reject_inside_sensitive(real_home: &Path, path: &Path, label: &str) -> Result
         }
     }
     Ok(())
+}
+
+/// The one program folder the profile allows read and execute for:
+/// the npm package directory for a program inside a `node_modules` tree (the
+/// scoped package folder for `@scope/name`), otherwise the program's own
+/// folder. Nothing wider is returned.
+fn agent_program_folder(program: &Path) -> Option<PathBuf> {
+    let parent = program.parent()?;
+    if let Some(package) = npm_package_root(parent) {
+        return Some(package);
+    }
+    Some(parent.to_path_buf())
+}
+
+fn npm_package_root(path: &Path) -> Option<PathBuf> {
+    let components: Vec<Component<'_>> = path.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        if name.to_str() != Some("node_modules") {
+            continue;
+        }
+        let mut end = index + 1;
+        let Some(Component::Normal(first)) = components.get(end) else {
+            return None;
+        };
+        end += 1;
+        if first.to_str().is_some_and(|name| name.starts_with('@')) {
+            let Some(Component::Normal(_)) = components.get(end) else {
+                return None;
+            };
+            end += 1;
+        }
+        let mut root = PathBuf::new();
+        for component in &components[..end] {
+            root.push(component.as_os_str());
+        }
+        return Some(root);
+    }
+    None
 }
 
 fn validate_codex_program_dir(real_home: &Path, dir: &Path) -> Result<(), BoxError> {
@@ -715,6 +798,7 @@ mod tests {
                 ProfileAgent::Codex => "/opt/homebrew/bin/codex".into(),
             },
             skills_folder: "/Users/ada/box/skills-on".into(),
+            probe_helper_program: None,
             codex_program_dir: None,
             sign_in_flow: false,
         }

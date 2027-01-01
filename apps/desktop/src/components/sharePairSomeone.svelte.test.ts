@@ -85,6 +85,7 @@ beforeEach(() => {
   // installs goes to the sharing window instead).
   api.connectorState.mockImplementation(() => Promise.resolve(running ? { state: "running" } : { state: "disabled", setup: { state: "disabled" } }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null, set_up: true });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
   api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   api.sharingOpen.mockResolvedValue(undefined);
   api.connectorPeers.mockResolvedValue({ peers: [{ peer: "dev-1", name: "Ada", typed_name: "Ada", own_device: false }] });

@@ -275,6 +275,22 @@ describe("setup once screen", () => {
     expect(text("box-setup-sign-in-button")).toBe("Try again");
   });
 
+  it("keeps Sign in visible when a damaged credential reads as signed out", async () => {
+    await open(
+      fake(
+        base({
+          sign_in: { state: "signed_out", error: null },
+          blockers: ["not_accepted", "sign_in_required"],
+          can_continue: false,
+        }),
+      ),
+    );
+    expect(q("box-setup-sign-in-ready")).toBeNull();
+    expect(text("box-setup-sign-in-line")).toBe(SIGN_IN_LINE);
+    expect(text("box-setup-sign-in-button")).toBe("Sign in");
+    expect(q("box-setup-continue")?.hasAttribute("disabled")).toBe(true);
+  });
+
   it("shows a sign-in start failure in the app's words", async () => {
     const f = await open();
     f.signIn.mockRejectedValueOnce({ code: "no_real_box" });
@@ -283,6 +299,25 @@ describe("setup once screen", () => {
     expect(text("box-setup-sign-in-failed")).toBe(SIGN_IN_UNAVAILABLE);
   });
 
+  it("legacy record missing program is not all-set, shows Continue, and finishes on rewrite", async () => {
+    const legacy = base({
+      accepted: true,
+      sign_in: { state: "signed_in", error: null },
+      blockers: [],
+      can_continue: true,
+    });
+    const f = await open(fake(legacy));
+    expect(q("box-setup-complete")).toBeNull();
+    expect(document.getElementById("box-setup-title")?.textContent).not.toBe(COMPLETE_TITLE);
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(false);
+    expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
+    expect(q("box-setup-sign-in-ready")).not.toBeNull();
+    press(q("box-setup-continue"));
+    await settle();
+    expect(f.finish).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("box-setup-title")?.textContent).toBe(COMPLETE_TITLE);
+    expect(q("box-setup-screen")).toBeNull();
+  });
   it("finishes once on Continue and shows the completed screen with no more setup", async () => {
     const f = await open(fake(ready()));
     press(q("box-setup-continue"));

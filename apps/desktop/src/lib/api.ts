@@ -51,7 +51,7 @@ import type {
 import { RELAY_ERASE_PHASE_EVENT } from "./relayErase";
 import type { Program, Programs, TurnedOn } from "./shareStart";
 import type { FriendsPage } from "./friendsNotice";
-import type { BoxSetupView } from "./boxSetup";
+import type { BoxSetupRecord, BoxSetupView } from "./boxSetup";
 
 export const TASK_EVENT = "task-updated";
 export const AGENTS_EVENT = "agents-updated";
@@ -417,6 +417,8 @@ export const api = {
     invoke<BoxSetupView>("box_setup_accept", { accepted, wordsVersion }),
   /** Phase 3 setup once: finish setup and save the completion record (only switched-on skills are copied). */
   boxSetupContinue: () => invoke<BoxSetupView>("box_setup_continue"),
+  /** Phase 3 setup once: the saved completion summary only (no finder, skills or sign-in calls). */
+  boxSetupRecord: () => invoke<BoxSetupRecord>("box_setup_record"),
   /** Phase 3 setup once: start the one-time sign-in through the sharing folder/box interface. */
   boxSetupSignIn: () => invoke<BoxSetupView>("box_setup_sign_in"),
   /** Phase 3 setup once: switch one of the agent's skills on or off (all start off). */
@@ -891,6 +893,8 @@ export const api = {
   /** C15, `sharing` window only: the switch's state. */
   /** C44 part 2 (`sharing` only): "See why": the main window on Settings, Sharing, which says the cause. */
   sharingSeeWhy: () => invoke<void>("sharing_see_why"),
+  /** Legacy box setup prompt, `sharing` window only: "Continue": `main` opens on the box setup screen. */
+  sharingShowBoxSetup: () => invoke<void>("sharing_show_box_setup"),
   /** Item 895, `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
   sharingShowCheck: () => invoke<void>("sharing_show_check"),
   sharingSixWords: () => invoke<{ on: boolean }>("sharing_six_words"),

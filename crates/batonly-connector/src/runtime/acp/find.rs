@@ -1127,9 +1127,10 @@ mod tests {
         assert_eq!(tree(&home), before, "the owner's .codex changed");
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
         // The same program through the launcher link has the same profile folder.
+        let canonical_home = std::fs::canonicalize(&home).unwrap();
         assert_eq!(
             codex_program_dir(&home.join(".local/bin/codex")),
-            Some(home.join(".codex/packages/standalone"))
+            Some(canonical_home.join(".codex/packages/standalone"))
         );
     }
 

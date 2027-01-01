@@ -266,7 +266,7 @@ mod sealed_files {
 mod gate {
     use std::io::{Read as _, Write as _};
     use std::net::{Shutdown, TcpStream};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use batonly_network_gate::{
         Agent, AllowedHost, GateError, LocalGate, NetworkGate, allowed_hosts_for_agent,
@@ -285,6 +285,37 @@ mod gate {
         let mut out = Vec::new();
         let _ = stream.read_to_end(&mut out);
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn assert_gate_port_closed(port: u16) {
+        let addr = format!("127.0.0.1:{port}").parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                Err(_) => return,
+                Ok(mut stream) => {
+                    // A sibling test that forked a child while the gate was open
+                    // can leave the close-on-exec listener fd inherited until
+                    // that child execs. The kernel then completes a handshake
+                    // into the inherited backlog, but nothing accepts or serves
+                    // bytes from the stopped gate. Require no response, then
+                    // wait briefly for the inherited fd to close.
+                    stream
+                        .set_read_timeout(Some(Duration::from_millis(100)))
+                        .expect("read timeout");
+                    let _ = stream.write_all(b"CONNECT evil.example:443 HTTP/1.1\r\n\r\n");
+                    let mut byte = [0_u8; 1];
+                    if let Ok(n) = stream.read(&mut byte) {
+                        assert_eq!(n, 0, "gate served bytes after stop");
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the gate port still accepted connections after stop"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     #[test]
@@ -413,13 +444,7 @@ mod gate {
 
         gate.stop().expect("stop gate");
         assert_eq!(gate.port(), None);
-        assert!(
-            TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                Duration::from_millis(200)
-            )
-            .is_err()
-        );
+        assert_gate_port_closed(port);
 
         let serialized = serde_json::to_string(&gate.events()).unwrap();
         assert!(!serialized.contains("CANARY_PATH"));
@@ -637,7 +662,8 @@ mod signin {
         // A planted token visible to the provider is reported as labels only
         // and never appears in control state or the serialized report.
         let token = "FAKE-TOKEN-signin-canary-7a3f";
-        fs::write(manager.folder().home().join(".auth.json"), token).unwrap();
+        fs::write(manager.folder().signin().join(".auth.json"), token).unwrap();
+        assert!(!manager.folder().home().join(".auth.json").exists());
         let report = manager.report().unwrap();
         assert!(matches!(report.status, SignInStatus::SignedIn { .. }));
         let report_json = serde_json::to_string(&report).unwrap();
@@ -647,12 +673,13 @@ mod signin {
             let bytes = fs::read(entry.path()).unwrap_or_default();
             assert!(!String::from_utf8_lossy(&bytes).contains(token));
         }
-        // Starting again clears the old home before the box refuses.
+        // Starting again clears the old sign-in marker before the box refuses.
         let again = manager.start_sign_in().unwrap_err();
         assert!(
             matches!(again, SignInError::Box(BoxError::NoRealBox)),
             "{again:?}"
         );
+        assert!(!manager.folder().signin().join(".auth.json").exists());
         assert!(!manager.folder().home().join(".auth.json").exists());
         assert_eq!(
             fs::read(real.join(".auth.json")).unwrap(),
@@ -679,20 +706,25 @@ mod signin {
         let sign_in_context = SignInContext {
             friend_folder: unsigned.folder().work().to_path_buf(),
             settings_home: unsigned.folder().home().to_path_buf(),
-            sign_in_folder: unsigned.folder().home().to_path_buf(),
+            sign_in_folder: unsigned.folder().signin().to_path_buf(),
         };
         let state = X0SignIn::state(&unsigned, &sign_in_context).unwrap();
         assert_eq!(state, SignInState::SignedOut);
     }
 
     fn acquire_test_lock(file: &fs::File) {
-        for _ in 0..400 {
-            if file.try_lock().is_ok() {
-                return;
+        // A forked child from a parallel test can inherit this open file
+        // description until exec closes it; retry briefly instead of racing.
+        for _ in 0..200 {
+            match file.try_lock() {
+                Ok(()) => return,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("test lock failed: {error:?}"),
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("test lock stayed busy");
+        panic!("fresh test lock stayed busy");
     }
 
     #[test]
@@ -712,29 +744,8 @@ mod signin {
         let lease_path = manager.folder().control().join("refresh.lease");
         let _ = fs::remove_file(&lease_path);
 
-        // A parallel child forked while the lock was held can keep the
-        // inherited lock descriptor briefly after the owner removed its lease.
-        // That transient holder must not surface as Busy to the next caller.
-        let transient = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .unwrap();
-        acquire_test_lock(&transient);
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            drop(transient);
-        });
-        let refused = manager.start_sign_in().unwrap_err();
-        assert!(
-            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
-            "{refused:?}"
-        );
-        holder.join().unwrap();
-
-        // A real writer holds both the OS lock and its lease record: Busy.
+        // A real writer holds both the OS lock and its lease record: Busy
+        // immediately, with no wait.
         let real_lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -754,7 +765,35 @@ mod signin {
         .unwrap();
         let busy = manager.start_sign_in().unwrap_err();
         assert!(matches!(busy, SignInError::Busy), "{busy:?}");
+
+        // When that writer exits (lease removed, then lock released) the next
+        // caller must not stay Busy. No sleeps or thread ordering here: the
+        // deterministic retry-while-held check lives in the sign-in crate's
+        // lock unit tests, which release the transient holder synchronously.
+        fs::remove_file(&lease_path).unwrap();
         drop(real_lock);
+        let refused = manager.start_sign_in().unwrap_err();
+        assert!(
+            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
+            "{refused:?}"
+        );
+
+        // A lock with no lease from a transient holder that has already gone
+        // also leaves no Busy behind for the next caller.
+        let transient = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        acquire_test_lock(&transient);
+        drop(transient);
+        let refused = manager.start_sign_in().unwrap_err();
+        assert!(
+            matches!(refused, SignInError::Box(BoxError::NoRealBox)),
+            "{refused:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -771,11 +810,11 @@ mod signin {
             config(),
         )
         .unwrap();
-        let marker = manager.folder().home().join(".auth.json");
+        let marker = manager.folder().signin().join(".auth.json");
         fs::write(&marker, b"temporary").unwrap();
         fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink(real.join(".auth.json"), &marker).unwrap();
-        assert!(matches!(manager.report(), Err(SignInError::Provider(_))));
+        assert_eq!(manager.report().unwrap().status, SignInStatus::SignedOut);
         manager.sign_out().unwrap();
         assert!(!marker.exists());
         assert_eq!(
@@ -1160,6 +1199,8 @@ mod task_run {
         TaskRequest {
             friend_id: friend_id.to_owned(),
             task_id: task_id.to_owned(),
+            text: String::new(),
+            agent: None,
             attachments,
             timeout,
         }

@@ -42,6 +42,54 @@ fn a_chosen_program_is_set_up_only_while_it_is_ready() {
     assert!(none.params.get("runtime").is_none());
 }
 
+#[test]
+fn a_complete_box_setup_is_ready_and_preferred() {
+    let boxed = json!({
+        "openclaw": null,
+        "hermes": null,
+        "boxed": {"agent": "claude-code", "version": "2.1.358"}
+    });
+    assert_eq!(pick(&boxed), Some(RuntimeChoice::Boxed));
+    assert_eq!(pick_for(&boxed, None).unwrap(), RuntimeChoice::Boxed);
+    assert_eq!(programs(&boxed), Value::Null);
+    // A box setup wins over OpenClaw/Hermes when it is complete.
+    let both = json!({
+        "openclaw": oc(true),
+        "hermes": he(true),
+        "boxed": {"agent": "codex", "version": null}
+    });
+    assert_eq!(pick(&both), Some(RuntimeChoice::Boxed));
+    // Incomplete/absent record is not ready.
+    assert_eq!(
+        pick(&json!({"openclaw": null, "hermes": null, "boxed": null})),
+        None
+    );
+    assert_eq!(pick(&json!({"boxed": {}})), None);
+}
+
+#[test]
+fn a_legacy_box_setup_needs_finishing_and_never_falls_back() {
+    let legacy = json!({
+        "openclaw": oc(true),
+        "hermes": he(true),
+        "boxed": {"agent": "claude-code", "version": "2.1.358", "needs_finish": true}
+    });
+    assert!(!ready(&legacy, RuntimeChoice::Boxed));
+    assert_eq!(pick(&legacy), None);
+    // Even a chosen OpenClaw/Hermes is refused while the legacy box record
+    // waits to be finished, and the failure names the box setup.
+    for chosen in [
+        None,
+        Some(RuntimeChoice::Openclaw),
+        Some(RuntimeChoice::Hermes),
+    ] {
+        let e = pick_for(&legacy, chosen).unwrap_err();
+        assert_eq!(e.code, NOTHING_READY);
+        assert_eq!(e.params["runtime"], "boxed");
+    }
+    assert_eq!(programs(&legacy), Value::Null);
+}
+
 /// Dee's ruling (16 Dec, her 6b changed): (1) both programs FOUND, ready
 /// or not: the line and link; (3) one program found: neither. (2), a press
 /// with the named program not ready, is `pick_for`'s test above.

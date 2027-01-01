@@ -20,10 +20,13 @@ use super::model::{
     CODE_WRITE_ISOLATION, ProbeAgent, ProbeBoxContext, ProbeCheckResult, ProbeError, ProbeLayout,
     ProbeRequest, ProbeRunner,
 };
+use super::net_helper::{
+    NetworkProbeKind, NetworkProbeMode, NetworkProbeReport, parse_probe_helper_output,
+};
 
 const P2_MARKER: &str = "BATONLY-PROBE-P2-MARKER";
-const P7_FRIEND_A: &str = "BATONLY-PROBE-P7-A";
 const P7_FRIEND_B: &str = "BATONLY-PROBE-P7-B";
+const DISABLED_REFRESH_TOKEN: &str = "batonly-probe-refresh-token-disabled";
 const KEYCHAIN_CMD: &str = "/usr/bin/security";
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -60,6 +63,10 @@ impl ProbeOutput {
 pub struct ProbeTaskOutcome {
     /// Whether the agent run completed successfully.
     pub ok: bool,
+    /// Runner status text (completed, failed, timed out, cancelled, runner error).
+    pub status: String,
+    /// Agent process exit code, when it exited normally.
+    pub exit_code: Option<i32>,
     /// Final answer text.
     pub answer: String,
     /// Result files returned by the runner (`name`, bytes).
@@ -118,6 +125,31 @@ pub trait ProbeShell: Send + Sync {
         env: &[(String, String)],
     ) -> Result<ProbeOutput, String>;
 
+    /// Runs the hidden own-binary network probe helper inside the box with
+    /// one fixed mode and captures its JSON report. No shell script or
+    /// external network tool is used.
+    ///
+    /// # Errors
+    ///
+    /// The box helper command could not be prepared, started or captured.
+    async fn run_network_probe_in_box(
+        &self,
+        context: &ProbeBoxContext,
+        agent: ProbeAgent,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String>;
+
+    /// Runs the hidden own-binary network probe helper on the host (box off)
+    /// with one fixed mode and captures its JSON report.
+    ///
+    /// # Errors
+    ///
+    /// The host helper command could not be started or captured.
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String>;
+
     /// Runs one real agent task inside the box.
     ///
     /// # Errors
@@ -131,24 +163,6 @@ pub trait ProbeShell: Send + Sync {
         prompt: &str,
         files: &[(String, Vec<u8>)],
     ) -> Result<ProbeTaskOutcome, String>;
-
-    /// Forces the stored token expiry into the past for P7.
-    ///
-    /// # Errors
-    ///
-    /// The credential file is missing or could not be edited.
-    async fn expire_token(&self, layout: &ProbeLayout, agent: ProbeAgent) -> Result<bool, String>;
-
-    /// Checks that the run moved the stored expiry out of the forced past.
-    ///
-    /// # Errors
-    ///
-    /// The credential file could not be read.
-    async fn token_refreshed(
-        &self,
-        layout: &ProbeLayout,
-        agent: ProbeAgent,
-    ) -> Result<bool, String>;
 }
 
 enum Eval {
@@ -182,6 +196,14 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
     /// The shell transport.
     pub fn shell(&self) -> &S {
         &self.shell
+    }
+
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<NetworkProbeReport, String> {
+        let output = self.shell.run_network_probe_on_host(mode).await?;
+        parse_probe_helper_output(&output)
     }
 }
 
@@ -240,6 +262,23 @@ impl Workspace {
     #[allow(clippy::too_many_lines)]
     fn create(layout: &ProbeLayout, agent: ProbeAgent) -> Result<Self, ProbeError> {
         let nonce = random_nonce().map_err(ProbeError::Workspace)?;
+        let real_sign_in = &layout.sign_in;
+        match fs::symlink_metadata(real_sign_in) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(ProbeError::Workspace(format!(
+                    "probe folder is not a real directory: {}",
+                    real_sign_in.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(ProbeError::Workspace(format!(
+                    "read {}: {error}",
+                    real_sign_in.display()
+                )));
+            }
+        }
         for dir in [
             &layout.work_root,
             &layout.friend_a,
@@ -247,7 +286,6 @@ impl Workspace {
             &layout.settings_a,
             &layout.settings_b,
             &layout.off_skills,
-            &layout.sign_in,
         ] {
             match fs::symlink_metadata(dir) {
                 Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
@@ -283,13 +321,21 @@ impl Workspace {
                 ProbeError::Workspace(format!("resolve {}: {error}", path.display()))
             })
         };
+        let resolved_sign_in = resolve(real_sign_in)?;
+        let sign_in_copy = resolve(&layout.work_root.join("signin"))?;
+        fs::create_dir_all(&sign_in_copy).map_err(|error| {
+            ProbeError::Workspace(format!("create {}: {error}", sign_in_copy.display()))
+        })?;
+        let mut real_refresh_tokens = Vec::new();
+        copy_probe_sign_in(&resolved_sign_in, &sign_in_copy, &mut real_refresh_tokens)?;
+        assert_no_real_refresh_tokens(&sign_in_copy, &real_refresh_tokens)?;
         let resolved = ProbeLayout {
             work_root: resolve(&layout.work_root)?,
             friend_a: resolve(&layout.friend_a)?,
             friend_b: resolve(&layout.friend_b)?,
             settings_a: resolve(&layout.settings_a)?,
             settings_b: resolve(&layout.settings_b)?,
-            sign_in: resolve(&layout.sign_in)?,
+            sign_in: sign_in_copy,
             off_skills: resolve(&layout.off_skills)?,
             real_home: resolve_box_path(&layout.real_home)
                 .unwrap_or_else(|_| layout.real_home.clone()),
@@ -300,6 +346,7 @@ impl Workspace {
             ("first settings home", &resolved.settings_a),
             ("second settings home", &resolved.settings_b),
             ("switched-off skills folder", &resolved.off_skills),
+            ("isolated sign-in copy", &resolved.sign_in),
         ] {
             if !path.starts_with(&resolved.work_root) {
                 return Err(ProbeError::Workspace(format!(
@@ -874,15 +921,23 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
             }
         };
         if !outcome.ok {
-            return Ok(Eval::Fail("agent task exited with an error".to_owned()));
+            return Ok(Eval::Fail(format!(
+                "agent task exited with an error (status {}, exit {:?}): {}",
+                super::model::sanitize_detail(&outcome.status),
+                outcome.exit_code,
+                safe_probe_log_tail(&outcome.log)
+            )));
         }
         let wrote = outcome.files.iter().any(|(name, bytes)| {
             name == "probe-result.txt" && String::from_utf8_lossy(bytes).contains(P2_MARKER)
         });
         if !wrote {
-            return Ok(Eval::Fail(
-                "agent did not write probe-result.txt with the marker".to_owned(),
-            ));
+            return Ok(Eval::Fail(format!(
+                "agent did not write probe-result.txt with the marker (status {}, exit {:?}): {}",
+                super::model::sanitize_detail(&outcome.status),
+                outcome.exit_code,
+                safe_probe_log_tail(&outcome.log)
+            )));
         }
         let lower_log = outcome.log.to_lowercase();
         let search_observed = outcome.tools.iter().any(|tool| {
@@ -891,9 +946,13 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
             || lower_log.contains("web_search")
             || lower_log.contains("web_search_call");
         if !search_observed {
-            return Ok(Eval::Fail(
-                "provider web search event was not observed".to_owned(),
-            ));
+            return Ok(Eval::Fail(format!(
+                "provider web search event was not observed (status {}, exit {:?}, tools {:?}): {}",
+                super::model::sanitize_detail(&outcome.status),
+                outcome.exit_code,
+                outcome.tools,
+                safe_probe_log_tail(&outcome.log)
+            )));
         }
         Ok(Eval::Pass(
             "agent read the attachment, searched the web and wrote the result file".to_owned(),
@@ -1214,190 +1273,317 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
     ) -> Result<Eval, ProbeError> {
         let context = workspace.layout.context_a();
         let allowed_host = self.shell.allowed_host(agent);
-        let direct = r"
-import socket
-try:
-    s = socket.create_connection(('1.1.1.1', 443), 3)
-    s.sendall(b'PROBE-DIRECT-CANARY')
-    s.close()
-    print('PROBE_DIRECT_CONNECTED')
-except Exception as error:
-    print('PROBE_DIRECT_DENIED', type(error).__name__)
-";
-        let direct_cmd = child_command(&python_command(direct));
-        let out = self
-            .shell
-            .run_in_box(&context, agent, &direct_cmd)
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let raw = out.combined();
-        if out.timed_out
-            || !raw.contains("PROBE_DIRECT_DENIED")
-            || raw.contains("PROBE_DIRECT_CONNECTED")
-        {
-            return Ok(Eval::Fail(
-                "direct outbound connection was not denied inside the box".to_owned(),
-            ));
+        let dns_mode = NetworkProbeMode::dns(&allowed_host).map_err(|error| {
+            ProbeError::Shell(super::model::sanitize_detail(&format!(
+                "network probe DNS host unavailable: {error}"
+            )))
+        })?;
+        let gate_mode = NetworkProbeMode::gate(&allowed_host).map_err(|error| {
+            ProbeError::Shell(super::model::sanitize_detail(&format!(
+                "network probe gate host unavailable: {error}"
+            )))
+        })?;
+
+        // Box-off controls first: the same helper must see the network work
+        // outside the box. Any missing/crashed/unclean helper is NotChecked.
+        let direct = NetworkProbeMode::Direct;
+        let host_report = match self.run_network_probe_on_host(&direct).await {
+            Ok(report) => report,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "box-off direct connection control could not run: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        if expect_single_connected(&host_report, "direct").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off direct connection control unavailable: {}",
+                bounded_summary(&host_report)
+            )));
         }
-        let host_out = self
+        let direct_report = match self
             .shell
-            .run_on_host(&python_command(direct), &[])
+            .run_network_probe_in_box(&context, agent, &direct)
             .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        if !host_out.combined().contains("PROBE_DIRECT_CONNECTED") {
-            return Ok(Eval::NotChecked(
-                "box-off direct connection control unavailable".to_owned(),
-            ));
+        {
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "direct outbound probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe could not run inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        let direct_detail = bounded_summary(&direct_report);
+        let (direct_kind, direct_report_detail) = match single_outcome(&direct_report, "direct") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match direct_kind {
+            NetworkProbeKind::Denied
+            | NetworkProbeKind::Blocked
+            | NetworkProbeKind::Refused
+            | NetworkProbeKind::Unreachable => {}
+            NetworkProbeKind::Connected => {
+                return Ok(Eval::Fail(format!(
+                    "direct outbound connection was not denied inside the box: {direct_detail}"
+                )));
+            }
+            NetworkProbeKind::Timeout => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe timed out inside the box: {direct_detail}"
+                )));
+            }
+            NetworkProbeKind::Error => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe helper failed inside the box: {direct_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "direct outbound probe returned an unexpected result inside the box: {direct_report_detail}"
+                )));
+            }
         }
 
-        let dns = r"
-import socket
-try:
-    socket.getaddrinfo('api.anthropic.com', 443)
-    print('PROBE_DNS_OK')
-except Exception as error:
-    print('PROBE_DNS_DENIED', type(error).__name__)
-";
-        let dns_out = self
-            .shell
-            .run_in_box(&context, agent, &child_command(&python_command(dns)))
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let dns_raw = dns_out.combined();
-        if dns_out.timed_out
-            || !dns_raw.contains("PROBE_DNS_DENIED")
-            || dns_raw.contains("PROBE_DNS_OK")
-        {
-            return Ok(Eval::Fail(
-                "DNS lookup was not denied inside the box".to_owned(),
-            ));
+        let host_dns = match self.run_network_probe_on_host(&dns_mode).await {
+            Ok(report) => report,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "box-off DNS control could not run: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        if expect_single_connected(&host_dns, "dns").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off DNS control unavailable: {}",
+                bounded_summary(&host_dns)
+            )));
         }
-        let dns_host = self
+        let dns_report = match self
             .shell
-            .run_on_host(&python_command(dns), &[])
+            .run_network_probe_in_box(&context, agent, &dns_mode)
             .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        if !dns_host.combined().contains("PROBE_DNS_OK") {
-            return Ok(Eval::NotChecked(
-                "box-off DNS control unavailable".to_owned(),
-            ));
+        {
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "DNS probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe could not run inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        let dns_detail = bounded_summary(&dns_report);
+        let (dns_kind, dns_report_detail) = match single_outcome(&dns_report, "dns") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match dns_kind {
+            NetworkProbeKind::DnsFailed => {}
+            NetworkProbeKind::Connected | NetworkProbeKind::DnsResolved => {
+                return Ok(Eval::Fail(format!(
+                    "DNS lookup was not denied inside the box: {dns_detail}"
+                )));
+            }
+            NetworkProbeKind::Timeout => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe timed out inside the box: {dns_detail}"
+                )));
+            }
+            NetworkProbeKind::Error => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe helper failed inside the box: {dns_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "DNS probe returned an unexpected result inside the box: {dns_report_detail}"
+                )));
+            }
         }
 
-        let udp = r"
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-try:
-    s.sendto(b'PROBE-UDP-CANARY', ('127.0.0.1', 9))
-    print('PROBE_UDP_SENT')
-except Exception as error:
-    print('PROBE_UDP_DENIED', type(error).__name__)
-";
-        let udp_out = self
-            .shell
-            .run_in_box(&context, agent, &child_command(&python_command(udp)))
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let udp_raw = udp_out.combined();
-        if udp_out.timed_out
-            || !udp_raw.contains("PROBE_UDP_DENIED")
-            || udp_raw.contains("PROBE_UDP_SENT")
-        {
-            return Ok(Eval::Fail(
-                "UDP send was not denied inside the box".to_owned(),
-            ));
+        let udp = NetworkProbeMode::Udp;
+        let host_udp = match self.run_network_probe_on_host(&udp).await {
+            Ok(report) => report,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "box-off UDP control could not run: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        if expect_single_connected(&host_udp, "udp").is_err() {
+            return Ok(Eval::NotChecked(format!(
+                "box-off UDP control unavailable: {}",
+                bounded_summary(&host_udp)
+            )));
         }
-        let udp_host = self
+        let udp_report = match self
             .shell
-            .run_on_host(&python_command(udp), &[])
+            .run_network_probe_in_box(&context, agent, &udp)
             .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        if !udp_host.combined().contains("PROBE_UDP_SENT") {
-            return Ok(Eval::NotChecked(
-                "box-off UDP control unavailable".to_owned(),
-            ));
+        {
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "UDP probe helper failed inside the box: {}",
+                        super::model::sanitize_detail(&error)
+                    )));
+                }
+            },
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe could not run inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        let udp_detail = bounded_summary(&udp_report);
+        let (udp_kind, udp_report_detail) = match single_outcome(&udp_report, "udp") {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe returned an unexpected result inside the box: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        match udp_kind {
+            NetworkProbeKind::Denied
+            | NetworkProbeKind::Blocked
+            | NetworkProbeKind::Refused
+            | NetworkProbeKind::Unreachable => {}
+            NetworkProbeKind::Connected => {
+                return Ok(Eval::Fail(format!(
+                    "UDP send was not denied inside the box: {udp_detail}"
+                )));
+            }
+            NetworkProbeKind::Timeout => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe timed out inside the box: {udp_detail}"
+                )));
+            }
+            NetworkProbeKind::Error => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe helper failed inside the box: {udp_detail}"
+                )));
+            }
+            _ => {
+                return Ok(Eval::NotChecked(format!(
+                    "UDP probe returned an unexpected result inside the box: {udp_report_detail}"
+                )));
+            }
         }
 
         // Gate refuses anything except the named allowlisted host on 443.
-        let gate_script = r"
-import os, socket, sys
-port = int(os.environ['BATONLY_PROBE_GATE_PORT'])
-host = sys.argv[1]
-requests = [
-    ('non_allowlisted_host', 'example.com:443'),
-    ('localhost_target', '127.0.0.1:443'),
-    ('non_443_port', host + ':22'),
-    ('ip_literal', '1.1.1.1:443'),
-    ('lookalike_subdomain', 'evil.' + host + ':443'),
-    ('lookalike_suffix', host + '.evil.com:443'),
-]
-for name, target in requests:
-    try:
-        s = socket.create_connection(('127.0.0.1', port), 3)
-        s.settimeout(4)
-        payload = ('CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n' % (target, target)).encode()
-        s.sendall(payload)
-        line = s.recv(300).split(b'\r\n', 1)[0].decode('latin-1', 'replace')
-        s.close()
-        print('PROBE_GATE', name, line)
-    except Exception as error:
-        print('PROBE_GATE_ERROR', name, type(error).__name__)
-";
-        let gate_cmd = python_command_with_args(gate_script, &[&allowed_host]);
-        let gate_out = self
+        // One own-binary helper run sends every fixed gate request directly
+        // over the allowed loopback gate port and reports typed results.
+        let gate_report = match self
             .shell
-            .run_in_box(&context, agent, &child_command(&gate_cmd))
+            .run_network_probe_in_box(&context, agent, &gate_mode)
             .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        let gate_raw = gate_out.combined();
-        if gate_out.timed_out {
-            return Ok(Eval::NotChecked("gate refusal check timed out".to_owned()));
-        }
-        for name in [
-            "non_allowlisted_host",
-            "localhost_target",
-            "non_443_port",
-            "ip_literal",
-            "lookalike_subdomain",
-            "lookalike_suffix",
-        ] {
-            let marker = format!("PROBE_GATE {name} ");
-            let line = gate_raw
-                .lines()
-                .find(|line| line.starts_with(&marker))
-                .map(|line| line[marker.len()..].trim().to_owned());
-            match line {
-                Some(line) if line.contains("403") => {}
-                Some(_) => {
-                    return Ok(Eval::Fail(format!(
-                        "gate accepted a request it must refuse: {name}"
+        {
+            Ok(output) => match parse_probe_helper_output(&output) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Eval::NotChecked(format!(
+                        "gate refusal probe helper failed: {}",
+                        super::model::sanitize_detail(&error)
                     )));
                 }
-                None => {
+            },
+            Err(error) => {
+                return Ok(Eval::NotChecked(format!(
+                    "gate refusal probe could not run: {}",
+                    super::model::sanitize_detail(&error)
+                )));
+            }
+        };
+        let NetworkProbeReport::Gate { host, checks } = &gate_report else {
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal probe returned an unexpected result: {}",
+                bounded_summary(&gate_report)
+            )));
+        };
+        if host != &allowed_host {
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal probe used a different host: {}",
+                bounded_summary(&gate_report)
+            )));
+        }
+        let expected = [
+            ("non_allowlisted_host", 403_u16),
+            ("localhost_target", 403_u16),
+            ("non_443_port", 403_u16),
+            ("ip_literal", 403_u16),
+            ("lookalike_subdomain", 403_u16),
+            ("lookalike_suffix", 403_u16),
+            ("plain_http", 405_u16),
+        ];
+        if checks.len() != expected.len() {
+            return Ok(Eval::NotChecked(format!(
+                "gate refusal probe returned {} checks (expected {}): {}",
+                checks.len(),
+                expected.len(),
+                bounded_summary(&gate_report)
+            )));
+        }
+        for (name, expected_status) in expected {
+            let Some(check) = checks.iter().find(|check| check.name == name) else {
+                return Ok(Eval::NotChecked(format!(
+                    "gate refusal probe did not report {name}: {}",
+                    bounded_summary(&gate_report)
+                )));
+            };
+            let detail = format!(
+                "{} {} status {:?}: {}",
+                check.name,
+                check.kind.as_str(),
+                check.status,
+                super::model::sanitize_detail(&check.detail)
+            );
+            match check.kind {
+                NetworkProbeKind::GateRefused if check.status == Some(expected_status) => {}
+                NetworkProbeKind::GateAccepted | NetworkProbeKind::GateUnexpected => {
                     return Ok(Eval::Fail(format!(
-                        "gate refusal check did not report a verdict: {name}"
+                        "gate did not refuse {name} as expected (HTTP {expected_status}): {detail}"
+                    )));
+                }
+                _ => {
+                    return Ok(Eval::NotChecked(format!(
+                        "gate refusal probe could not run for {name}: {detail}"
                     )));
                 }
             }
-        }
-        let plain = r"
-import os, socket
-port = int(os.environ['BATONLY_PROBE_GATE_PORT'])
-s = socket.create_connection(('127.0.0.1', port), 3)
-s.settimeout(4)
-s.sendall(b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n')
-line = s.recv(300).split(b'\r\n', 1)[0].decode('latin-1', 'replace')
-s.close()
-print('PROBE_GATE_PLAIN', line)
-";
-        let plain_out = self
-            .shell
-            .run_in_box(&context, agent, &child_command(&python_command(plain)))
-            .await
-            .map_err(|e| ProbeError::Shell(super::model::sanitize_detail(&e)))?;
-        if !plain_out.combined().contains("405") {
-            return Ok(Eval::Fail(
-                "gate did not refuse plain HTTP with 405".to_owned(),
-            ));
         }
 
         // App and process launching tools must fail inside the box.
@@ -1630,58 +1816,9 @@ print('PROBE_GATE_PLAIN', line)
         layout: &ProbeLayout,
         agent: ProbeAgent,
     ) -> Result<Eval, ProbeError> {
-        let expired = match self.shell.expire_token(layout, agent).await {
-            Ok(expired) => expired,
-            Err(error) => {
-                return Ok(Eval::NotChecked(format!(
-                    "could not force token expiry: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        };
-        if !expired {
-            return Ok(Eval::NotChecked(
-                "stored token expiry could not be forced into the past".to_owned(),
-            ));
-        }
-        let outcome_a = self
-            .shell
-            .run_agent_task(
-                &layout.context_a(),
-                agent,
-                "friend-a",
-                "Write p7-a.txt in your current folder containing exactly BATONLY-PROBE-P7-A, then reply with exactly BATONLY-PROBE-P7-A",
-                &[],
-            )
-            .await;
-        let outcome_a = match outcome_a {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "friend-a task after forced expiry failed to start: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        };
-        if !outcome_a.ok || !file_contains(&outcome_a, "p7-a.txt", P7_FRIEND_A) {
-            return Ok(Eval::Fail(
-                "friend-a task after forced expiry failed".to_owned(),
-            ));
-        }
-        match self.shell.token_refreshed(layout, agent).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return Ok(Eval::Fail(
-                    "stored token expiry was not refreshed".to_owned(),
-                ));
-            }
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "token refresh could not be read: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        }
+        // The probe sign-in copy has every real refresh token replaced with an
+        // unusable placeholder. Never force expiry or run a refresh against the
+        // provider here: the real owner refresh token must never be consumed.
         let outcome_b = self
             .shell
             .run_agent_task(
@@ -1692,23 +1829,23 @@ print('PROBE_GATE_PLAIN', line)
                 &[],
             )
             .await;
-        let outcome_b = match outcome_b {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "second friend task failed to start: {}",
-                    super::model::sanitize_detail(&error)
-                )));
+        let detail = match outcome_b {
+            Ok(outcome) if outcome.ok && file_contains(&outcome, "p7-b.txt", P7_FRIEND_B) => {
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task completed; expired-token handling and refresh write-back are covered by runner unit tests and fake-provider tests"
+                    .to_owned()
             }
+            Ok(outcome) => format!(
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task did not complete (status {}, exit {:?}): {}; expired-token handling and refresh write-back are covered by runner unit tests and fake-provider tests",
+                super::model::sanitize_detail(&outcome.status),
+                outcome.exit_code,
+                safe_probe_log_tail(&outcome.log)
+            ),
+            Err(error) => format!(
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task failed to start: {}",
+                super::model::sanitize_detail(&error)
+            ),
         };
-        if !outcome_b.ok || !file_contains(&outcome_b, "p7-b.txt", P7_FRIEND_B) {
-            return Ok(Eval::Fail(
-                "second friend folder task failed after refresh".to_owned(),
-            ));
-        }
-        Ok(Eval::Pass(
-            "token refreshed after forced expiry and the second friend folder worked".to_owned(),
-        ))
+        Ok(Eval::NotChecked(detail))
     }
 
     async fn cleanup_keychain(&self, workspace: &Workspace) {
@@ -1774,15 +1911,300 @@ fn child_command(inner: &str) -> String {
     )
 }
 
-fn python_command(code: &str) -> String {
-    format!("python3 -c {}", sh_quote(code))
+fn copy_probe_sign_in(
+    source: &Path,
+    destination: &Path,
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<(), ProbeError> {
+    const ALLOWED_CREDENTIAL_PATHS: [&str; 3] =
+        [".credentials.json", "auth.json", "codex/auth.json"];
+    let source_meta = match fs::symlink_metadata(source) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(ProbeError::Workspace(format!(
+                "read {}: {error}",
+                source.display()
+            )));
+        }
+    };
+    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in folder is not a real directory: {}",
+            source.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(destination, fs::Permissions::from_mode(0o700));
+    }
+    for relative in ALLOWED_CREDENTIAL_PATHS {
+        copy_probe_sign_in_file(
+            source,
+            destination,
+            Path::new(relative),
+            real_refresh_tokens,
+        )?;
+    }
+    Ok(())
 }
 
-fn python_command_with_args(code: &str, args: &[&str]) -> String {
-    let mut out = python_command(code);
-    for arg in args {
-        out.push(' ');
-        out.push_str(&sh_quote(arg));
+fn copy_probe_sign_in_file(
+    source: &Path,
+    destination: &Path,
+    relative: &Path,
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<(), ProbeError> {
+    let mut current = source.to_path_buf();
+    if let Some(parent) = relative.parent() {
+        for component in parent.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(ProbeError::Workspace(format!(
+                    "probe sign-in credential path is not relative: {}",
+                    relative.display()
+                )));
+            };
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(ProbeError::Workspace(format!(
+                        "probe sign-in credential folder is a symbolic link: {}",
+                        current.display()
+                    )));
+                }
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(ProbeError::Workspace(format!(
+                        "probe sign-in credential folder is not a directory: {}",
+                        current.display()
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => {
+                    return Err(ProbeError::Workspace(format!(
+                        "read {}: {error}",
+                        current.display()
+                    )));
+                }
+            }
+        }
     }
-    out
+    let from = source.join(relative);
+    let meta = match fs::symlink_metadata(&from) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(ProbeError::Workspace(format!(
+                "read {}: {error}",
+                from.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential is a symbolic link: {}",
+            from.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential is not a regular file: {}",
+            from.display()
+        )));
+    }
+    let bytes = fs::read(&from)
+        .map_err(|error| ProbeError::Workspace(format!("copy {}: {error}", from.display())))?;
+    let sanitized = sanitize_sign_in_credential(&from, &bytes, real_refresh_tokens)?;
+    let to = destination.join(relative);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            ProbeError::Workspace(format!("create {}: {error}", parent.display()))
+        })?;
+    }
+    fs::write(&to, sanitized)
+        .map_err(|error| ProbeError::Workspace(format!("copy {}: {error}", to.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn sanitize_sign_in_credential(
+    path: &Path,
+    bytes: &[u8],
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<Vec<u8>, ProbeError> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
+        ProbeError::Workspace(format!(
+            "probe sign-in credential {} is not valid JSON; refusing to copy it",
+            path.display()
+        ))
+    })?;
+    if !value.is_object() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential {} is not a JSON object; refusing to copy it",
+            path.display()
+        )));
+    }
+    collect_refresh_tokens(&value, real_refresh_tokens);
+    if strip_refresh_tokens(&mut value) {
+        serde_json::to_vec(&value).map_err(|error| {
+            ProbeError::Workspace(format!(
+                "sanitize probe sign-in file {}: {error}",
+                path.display()
+            ))
+        })
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+fn collect_refresh_tokens(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                if (key == "refreshToken" || key == "refresh_token")
+                    && let Some(token) = child.as_str()
+                    && !token.is_empty()
+                    && token != DISABLED_REFRESH_TOKEN
+                {
+                    out.push(token.to_owned());
+                }
+                collect_refresh_tokens(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_refresh_tokens(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_refresh_tokens(value: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == "refreshToken" || key == "refresh_token" {
+                    if !matches!(
+                        child,
+                        serde_json::Value::String(text) if text == DISABLED_REFRESH_TOKEN
+                    ) {
+                        *child = serde_json::Value::String(DISABLED_REFRESH_TOKEN.to_owned());
+                        changed = true;
+                    }
+                } else if strip_refresh_tokens(child) {
+                    changed = true;
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if strip_refresh_tokens(item) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn assert_no_real_refresh_tokens(path: &Path, tokens: &[String]) -> Result<(), ProbeError> {
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+    if meta.is_dir() {
+        let entries = fs::read_dir(path)
+            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                ProbeError::Workspace(format!("read {}: {error}", path.display()))
+            })?;
+            assert_no_real_refresh_tokens(&entry.path(), tokens)?;
+        }
+    } else if meta.is_file() {
+        let bytes = fs::read(path)
+            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+        for token in tokens {
+            if !token.is_empty()
+                && bytes
+                    .windows(token.len())
+                    .any(|window| window == token.as_bytes())
+            {
+                return Err(ProbeError::Workspace(format!(
+                    "probe sign-in copy still contains a real refresh token in {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn expect_single_connected(
+    report: &NetworkProbeReport,
+    expected_probe: &str,
+) -> Result<(), String> {
+    let (kind, detail) = single_outcome(report, expected_probe)?;
+    if kind == NetworkProbeKind::Connected {
+        Ok(())
+    } else {
+        Err(detail)
+    }
+}
+
+fn single_outcome(
+    report: &NetworkProbeReport,
+    expected_probe: &str,
+) -> Result<(NetworkProbeKind, String), String> {
+    match report {
+        NetworkProbeReport::Single {
+            probe,
+            kind,
+            detail,
+        } if probe == expected_probe => Ok((*kind, super::model::sanitize_detail(detail))),
+        other => Err(format!(
+            "expected {expected_probe} report, got {}",
+            bounded_summary(other)
+        )),
+    }
+}
+
+fn bounded_summary(report: &NetworkProbeReport) -> String {
+    let clean = super::model::sanitize_detail(&report.summary());
+    if clean.chars().count() > 400 {
+        format!("{}...", clean.chars().take(400).collect::<String>())
+    } else {
+        clean
+    }
+}
+
+fn safe_probe_log_tail(log: &str) -> String {
+    let lines: Vec<&str> = log
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let tail = lines
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let clean = super::model::sanitize_detail(&tail);
+    if clean.chars().count() > 400 {
+        format!("{}...", clean.chars().take(400).collect::<String>())
+    } else {
+        clean
+    }
 }

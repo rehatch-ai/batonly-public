@@ -28,7 +28,7 @@ pub fn detect(data_dir: &Path, cfg: &ConnectorConfig) -> Detection {
     }
     let agent = &cfg.agents[0].id;
     match &cfg.runtime {
-        RuntimeConfig::Fake { .. } => Detection::default(),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => Detection::default(),
         RuntimeConfig::Openclaw {
             gateway_url,
             config_path,

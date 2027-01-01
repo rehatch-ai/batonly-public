@@ -46,6 +46,7 @@
 //! `task_not_running`. X5 reports both cases as `TaskNotFound`, so this
 //! layer makes no finer distinction.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -54,6 +55,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::RwLock;
 
 use crate::clock::{Clock, SystemClock};
 use crate::daemon::box_task_run::{
@@ -395,6 +397,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     policy: TaskPolicy,
     admission: Mutex<()>,
+    friend_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
 }
 
 /// Connector-layer control over X5 boxed tasks: admission limits, durable
@@ -434,8 +437,19 @@ impl BoxTaskControl {
                 clock,
                 policy,
                 admission: Mutex::new(()),
+                friend_locks: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    fn friend_lock(&self, friend_id: &str) -> Arc<RwLock<()>> {
+        self.inner
+            .friend_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(friend_id.to_owned())
+            .or_insert_with(|| Arc::new(RwLock::new(())))
+            .clone()
     }
 
     /// The active policy.
@@ -543,8 +557,10 @@ impl BoxTaskControl {
     /// slot and records a failed task (fail closed).
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskControlError> {
         validate_ids(&request.friend_id, &request.task_id)?;
-        let effective_timeout = self.check_time_limit(request.timeout)?;
         let friend_id = request.friend_id.clone();
+        let friend_lock = self.friend_lock(&friend_id);
+        let _friend_guard = friend_lock.read().await;
+        let effective_timeout = self.check_time_limit(request.timeout)?;
         let task_id = request.task_id.clone();
         let mut request = request;
         request.timeout = effective_timeout;
@@ -594,6 +610,70 @@ impl BoxTaskControl {
                 Err(map_task_error(err))
             }
         }
+    }
+
+    /// Erase every box task artifact of `friend_id`: its durable history
+    /// folder and its run folder (records, results and work folders). A task
+    /// still running for the friend is stopped first and waited for, so its
+    /// open folders are never removed mid-run. Other friends are untouched.
+    ///
+    /// # Errors
+    ///
+    /// The friend id is unsafe, another running task service still has a
+    /// live task for the friend, or removing the data fails.
+    pub async fn erase_friend(&self, friend_id: &str) -> Result<(), TaskControlError> {
+        validate_component(friend_id).map_err(|()| {
+            TaskControlError::InvalidName(format!(
+                "friend id {friend_id:?} is not a safe folder name"
+            ))
+        })?;
+        let erase = self
+            .inner
+            .task_run
+            .begin_erase_friend(friend_id)
+            .await
+            .map_err(map_task_error)?;
+        let friend_lock = self.friend_lock(friend_id);
+        let _write = friend_lock.write().await;
+        self.inner
+            .task_run
+            .finish_erase_friend(erase)
+            .await
+            .map_err(map_task_error)?;
+        self.erase_history_for(friend_id)
+    }
+
+    fn erase_history_for(&self, friend_id: &str) -> Result<(), TaskControlError> {
+        let _memory = self
+            .inner
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let history_dir = self.history_dir();
+        let meta = match std::fs::symlink_metadata(&history_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(TaskControlError::Io(err)),
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(TaskControlError::CorruptHistory(
+                "history folder is not a plain folder".to_owned(),
+            ));
+        }
+        let _lock = take_history_lock(&history_dir)?;
+        let dir = history_dir.join(friend_id);
+        let meta = match std::fs::symlink_metadata(&dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(TaskControlError::Io(err)),
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(TaskControlError::CorruptHistory(
+                "history folder is not a plain folder".to_owned(),
+            ));
+        }
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     /// Ask a running task to stop gracefully (the cancel path). Same as
@@ -713,6 +793,7 @@ impl BoxTaskControl {
                 result_files: Vec::new(),
                 exit_code: None,
                 error: None,
+                error_code: None,
             },
             day,
             admitted_at_ms: now_ms,
@@ -853,6 +934,78 @@ impl BoxTaskControl {
         Ok(entries)
     }
 
+    /// Read one stored result file of a finished task, by its safe relative
+    /// path from the task record's `result_files`.
+    ///
+    /// # Errors
+    ///
+    /// An id or path is unsafe, the file is missing or not a regular file,
+    /// or reading it fails.
+    pub fn read_result_file(
+        &self,
+        friend_id: &str,
+        task_id: &str,
+        relative: &str,
+    ) -> Result<Vec<u8>, TaskControlError> {
+        validate_ids(friend_id, task_id)?;
+        if relative.is_empty()
+            || relative.len() > 512
+            || relative.starts_with('/')
+            || relative.contains('\\')
+            || relative.contains('\0')
+        {
+            return Err(TaskControlError::UnsafePath(
+                "unsafe result path".to_owned(),
+            ));
+        }
+        let mut rel = PathBuf::new();
+        for component in std::path::Path::new(relative).components() {
+            match component {
+                std::path::Component::Normal(part)
+                    if !part.is_empty() && part != "." && part != ".." =>
+                {
+                    rel.push(part);
+                }
+                _ => {
+                    return Err(TaskControlError::UnsafePath(
+                        "unsafe result path".to_owned(),
+                    ));
+                }
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            return Err(TaskControlError::UnsafePath("empty result path".to_owned()));
+        }
+        let base = self
+            .inner
+            .state_dir
+            .join("run")
+            .join("friends")
+            .join(friend_id)
+            .join("results")
+            .join(task_id);
+        let path = base.join(&rel);
+        let base_c = std::fs::canonicalize(&base)?;
+        let file_c = std::fs::canonicalize(&path)?;
+        if !file_c.starts_with(&base_c) {
+            return Err(TaskControlError::UnsafePath(
+                "result path leaves the task results folder".to_owned(),
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(TaskControlError::UnsafePath(
+                "result path is not a regular file".to_owned(),
+            ));
+        }
+        if meta.len() > 32 * 1024 * 1024 {
+            return Err(TaskControlError::LimitExceeded(
+                "result file is too large".to_owned(),
+            ));
+        }
+        Ok(std::fs::read(path)?)
+    }
+
     fn refresh_entry(&self, mut entry: TaskHistoryEntry) -> TaskHistoryEntry {
         if entry.record.state.is_terminal() {
             return entry;
@@ -906,6 +1059,9 @@ fn map_task_error(err: TaskError) -> TaskControlError {
         TaskError::TaskNotFound(message) => TaskControlError::TaskNotRunning(message),
         TaskError::AlreadyRunning(message) => TaskControlError::TaskAlreadyRunning(message),
         TaskError::Runner(message) => TaskControlError::Runner(message),
+        TaskError::SignInRequired => {
+            TaskControlError::Runner("sign-in is required in the sharing folder".to_owned())
+        }
         TaskError::Record(message) => TaskControlError::Record(message),
         TaskError::Io(err) => TaskControlError::Io(err),
     }

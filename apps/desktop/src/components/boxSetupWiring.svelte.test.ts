@@ -23,7 +23,7 @@ const api = vi.hoisted(() => {
 vi.mock("../lib/api", () => ({ api }));
 
 import App from "../App.svelte";
-import { SET_UP_SHARING } from "./SideList.svelte";
+import { MY_AGENT, SET_UP_SHARING } from "./SideList.svelte";
 import {
   COMPLETE_TITLE,
   SHARING_STEP_TICK,
@@ -173,5 +173,72 @@ describe("setup once in the app's navigation", () => {
     await settle();
     expect(api.boxSetupContinue).toHaveBeenCalledTimes(1);
     expect(document.getElementById("box-setup-title")?.textContent).toBe(COMPLETE_TITLE);
+  });
+
+  it("finishes a legacy box setup from My agent, then My agent becomes box-ready", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+    let complete = false;
+    api.boxSetupRecord.mockImplementation(async () => ({
+      complete,
+      agent: "claude-code",
+      version: "2.1.358",
+      needs_finish: !complete,
+    }));
+    const legacyView = view({
+      accepted: true,
+      sign_in: { state: "signed_in", error: null },
+      blockers: [],
+      can_continue: true,
+    });
+    api.boxSetupState.mockResolvedValue(legacyView);
+    api.boxSetupContinue.mockImplementation(async () => {
+      complete = true;
+      return {
+        ...view(),
+        complete: true,
+        can_continue: false,
+        blockers: [],
+        completed: { agent: "claude-code", version: "2.1.358", words_version: 1 },
+      };
+    });
+    api.connectorState.mockResolvedValue({ state: "not_set_up", setup: null, source: null, notes: [] });
+
+    app = mount(App, { target: document.body });
+    flushSync();
+    await settle();
+
+    // My agent shows the box setup prompt, never the OpenClaw/Hermes fallback.
+    expect(text("my-agent-title")).toBe("Set up sharing once");
+    expect(text("my-agent-box-setup")).toBe("Continue");
+    expect(document.body.textContent).not.toContain("No agent found on this computer");
+    expect(document.body.textContent).not.toContain("OpenClaw or Hermes");
+    expect(api.boxSetupState).not.toHaveBeenCalled();
+
+    (q("my-agent-box-setup") as HTMLButtonElement).click();
+    flushSync();
+    await settle();
+
+    expect(q("box-setup-page")).not.toBeNull();
+    expect(q("box-setup-complete")).toBeNull();
+    expect(api.boxSetupState).toHaveBeenCalledTimes(1);
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(false);
+
+    (q("box-setup-continue") as HTMLButtonElement).click();
+    flushSync();
+    await settle();
+    expect(api.boxSetupContinue).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("box-setup-title")?.textContent).toBe(COMPLETE_TITLE);
+    expect(complete).toBe(true);
+
+    [...document.body.querySelectorAll<HTMLButtonElement>("nav button")]
+      .find((b) => b.textContent?.trim() === MY_AGENT)!
+      .click();
+    flushSync();
+    await settle();
+    expect(q("my-agent-box-setup")).toBeNull();
+    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
+    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(api.shareDetect).not.toHaveBeenCalled();
+    ua.mockRestore();
   });
 });

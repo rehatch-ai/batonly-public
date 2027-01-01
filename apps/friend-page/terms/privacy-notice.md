@@ -72,6 +72,7 @@ In Settings, "What was sent" lists the last 100 events Batonly tried to send, ex
 - Once a day Batonly notes how many times the home page, the download page and each short link were asked for. These are totals only, with no single visitor in them. We keep them for 12 months. Cloudflare handles the usual details of a visit (internet address, page, kind of browser, time) to deliver and protect the pages, and keeps them under its own privacy rules. Batonly can see traffic totals for about 31 days, with no single visitor in them.
 - An invite link carries its details after the "#". Browsers never send that part to any server.
 - The pages follow nobody across other sites, so a "Do Not Track" or Global Privacy Control signal changes nothing they do. Batonly treats such a signal as a request not to sell or share your data, which it does not do anyway.
+- If a page on batonly.ai fails to load, your browser may report it to Cloudflare, which hosts the site.
 
 ## Email you send us
 
@@ -99,9 +100,9 @@ Nothing is sold, and nothing is shared for advertising.
 - Batonly gives data to authorities only when the law requires it and after checking the request. All it could give is the travel details above, for the times above. It cannot give what a card says.
 - To report a security problem: security@batonly.ai
 
-## Age
+## Children
 
-Batonly is for people who are 18 or older. Batonly does not knowingly collect information from anyone younger, and deletes it if it learns it has. If you think it has, write to privacy@batonly.ai.
+A child may use Batonly when their parent or guardian invites them. The parent can see what the child sends. It goes to an AI company to do the work, and a search service may get parts of it. To ask for a child's information to be deleted, write to privacy@batonly.ai.
 
 ## Changes
 

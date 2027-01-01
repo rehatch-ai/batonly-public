@@ -200,6 +200,11 @@ fn saving_dir(results_dir: Option<PathBuf>, chosen: bool) -> Result<PathBuf, Str
 
 fn main() -> ExitCode {
     batonly_core::panic_hook::install_location_only();
+    if let Some(code) =
+        batonly_connector::box_probe::run_probe_helper_cli(std::env::args_os().skip(1))
+    {
+        return ExitCode::from(code);
+    }
     let cli = Cli::parse();
     let json = cli.json;
     let results_dir = || cli.results_dir.clone().or_else(default_results_dir);

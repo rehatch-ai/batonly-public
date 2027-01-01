@@ -216,6 +216,7 @@ pub(crate) fn runtime_of(place: &Place) -> Value {
     match daemon::ConnectorConfig::load(&daemon::config_path(&place.dir)).map(|c| c.runtime) {
         Ok(RuntimeConfig::Hermes { .. }) => json!("hermes"),
         Ok(RuntimeConfig::Openclaw { .. }) => json!("openclaw"),
+        Ok(RuntimeConfig::Boxed { .. }) => json!("boxed"),
         _ => Value::Null,
     }
 }

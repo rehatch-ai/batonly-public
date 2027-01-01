@@ -163,11 +163,12 @@ fn unit_paths() {
 }
 
 #[test]
-fn spec_sets_the_data_dir_and_refuses_bad_values() {
+fn spec_leaves_baton_data_dir_out_and_refuses_bad_values() {
     let s = spec();
     let names: Vec<&str> = s.env.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["BATONLY_DATA_DIR", "OPENCLAW_CONFIG_PATH", "PATH"]);
-    assert_eq!(s.env[0].1, "/Users/b/Data & 100%/batonly");
+    assert_eq!(names, ["OPENCLAW_CONFIG_PATH", "PATH"]);
+    assert!(!s.env.iter().any(|(k, _)| k == "BATONLY_DATA_DIR"));
+    assert_eq!(s.env[0].1, "/Users/b/oc/\"$x\".json");
     assert!(ServiceSpec::new("batonly".into(), "/d".into(), vec![]).is_err());
     assert!(ServiceSpec::new("/b".into(), "d".into(), vec![]).is_err());
     assert!(ServiceSpec::new("/b".into(), "/d\nx".into(), vec![]).is_err());
@@ -193,7 +194,7 @@ fn launchd_plist_text() {
     assert!(p.contains(
         "<key>OPENCLAW_CONFIG_PATH</key>\n    <string>/Users/b/oc/&quot;$x&quot;.json</string>"
     ));
-    assert!(p.contains("<key>BATONLY_DATA_DIR</key>"));
+    assert!(!p.contains("BATONLY_DATA_DIR"));
     // Never a system daemon: no UserName, no root.
     assert!(!p.contains("UserName") && !p.contains("GroupName"));
     // XML comments may not hold "--".
@@ -208,13 +209,46 @@ fn launchd_plist_text() {
 }
 
 #[test]
+fn an_old_unit_with_baton_data_dir_is_ours_and_rewritten_without_it() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+    let old = s.launchd_plist().replace(
+        "<key>EnvironmentVariables</key>\n  <dict>\n",
+        "<key>EnvironmentVariables</key>\n  <dict>\n    <key>BATONLY_DATA_DIR</key>\n    <string>/old/provider</string>\n",
+    );
+    assert!(old.contains("<key>BATONLY_DATA_DIR</key>"));
+    assert_eq!(classify(Some(&old), &s, Platform::Launchd), Existing::Ours);
+    let unit = unit_path(Platform::Launchd, home.path(), None);
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for dir in [
+            home.path().to_path_buf(),
+            home.path().join("Library"),
+            unit.parent().unwrap().to_path_buf(),
+        ] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    std::fs::write(&unit, old).unwrap();
+    let mut fake = Fake::default();
+    let mut e = env(Platform::Launchd, home.path(), &mut fake);
+    install(&mut e, &s, true).unwrap();
+    let written = std::fs::read_to_string(&unit).unwrap();
+    assert!(!written.contains("BATONLY_DATA_DIR"), "{written}");
+    assert!(written.contains("--data-dir"));
+}
+
+#[test]
 fn systemd_unit_text() {
     let u = spec().systemd_unit();
     assert!(u.starts_with("# batonly-connector-service v1 data-dir-hex="));
     assert!(u.contains(
         "ExecStart=\"/opt/batonly/bin/batonly\" \"connector\" \"run\" \"--data-dir\" \"/Users/b/Data & 100%%/batonly\"\n"
     ));
-    assert!(u.contains("Environment=\"BATONLY_DATA_DIR=/Users/b/Data & 100%%/batonly\"\n"));
+    assert!(!u.contains("BATONLY_DATA_DIR"));
     assert!(u.contains("Environment=\"OPENCLAW_CONFIG_PATH=/Users/b/oc/\\\"$x\\\".json\"\n"));
     assert!(u.contains("Restart=on-failure\n"));
     assert!(u.contains("KillMode=mixed\nKillSignal=SIGTERM\nTimeoutStopSec=60\n"));
@@ -721,10 +755,12 @@ fn env_may_not_name_managed_variables_and_exe_keeps_a_path_symlink() {
         let e = spec_of(dir.path(), &[k.to_owned()]).unwrap_err();
         assert_eq!(e.code, Code::BadEnv);
         assert_eq!(e.params, json!({"name": k, "problem": "set_by_service"}));
-        assert_eq!(
-            e.to_string(),
-            format!("--env {k}: the service sets {k} itself; leave it out")
-        );
+        let why = if k == "BATONLY_DATA_DIR" {
+            "the service passes the data directory itself; leave it out"
+        } else {
+            "the service sets it itself; leave it out"
+        };
+        assert_eq!(e.to_string(), format!("--env {k}: {why}"));
     }
 
     // A symlink on PATH that resolves to this executable is kept.

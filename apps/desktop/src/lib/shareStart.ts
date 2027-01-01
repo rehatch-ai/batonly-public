@@ -109,5 +109,5 @@ export function turnOnFailureCode(e: unknown, code: string): string {
   // Item 895: OpenClaw set up, its program found nowhere Batonly looks.
   const why = typeof p === "object" && p !== null && "why" in p ? (p as { why: unknown }).why : null;
   if (r === "openclaw" && why === "program_not_found") return `${code}.openclaw_not_found`;
-  return r === "openclaw" || r === "hermes" ? `${code}.${r}` : code;
+  return r === "openclaw" || r === "hermes" || r === "boxed" ? `${code}.${r}` : code;
 }

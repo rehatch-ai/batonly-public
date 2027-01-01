@@ -6,6 +6,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MyAgentStart from "./MyAgentStart.svelte";
 import type { MyAgentReads } from "../lib/myAgent";
+import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "../lib/boxSetup";
 import type { DetectView } from "../lib/shareSetup";
 import type { SharePlatform } from "../lib/shareFlow";
 
@@ -63,13 +64,20 @@ function show(o: {
   const openFirst = vi.fn(async () => true);
   const openTurnOn = vi.fn(async () => {});
   const openOffers = vi.fn(async () => {});
+  const openBoxSetup = vi.fn();
   const reads: MyAgentReads = {
     running: async () => false,
     setUpOff: async () => false,
     detect: async () => found({}),
     ...o.reads,
   };
-  const spied = { running: vi.fn(reads.running), setUpOff: vi.fn(reads.setUpOff), detect: vi.fn(reads.detect) };
+  const spied = {
+    running: vi.fn(reads.running),
+    setUpOff: vi.fn(reads.setUpOff),
+    detect: vi.fn(reads.detect),
+    ...(reads.boxReady ? { boxReady: vi.fn(reads.boxReady) } : {}),
+    ...(reads.boxNeedsFinish ? { boxNeedsFinish: vi.fn(reads.boxNeedsFinish) } : {}),
+  };
   mounted.push(
     mount(MyAgentStart, {
       target: document.body,
@@ -78,6 +86,7 @@ function show(o: {
         hasCards: o.hasCards,
         backend: o.backend ?? "relay",
         onHandOver,
+        openBoxSetup,
         reads: spied,
         anybody: o.anybody ?? (async () => false),
         openFirst,
@@ -86,7 +95,7 @@ function show(o: {
       },
     }),
   );
-  return { onHandOver, openFirst, openTurnOn, openOffers, reads: spied };
+  return { onHandOver, openBoxSetup, openFirst, openTurnOn, openOffers, reads: spied };
 }
 
 describe("finding the agent", () => {
@@ -141,6 +150,37 @@ describe("a working agent", () => {
     expect(openTurnOn).toHaveBeenCalledTimes(1);
     expect(onHandOver).not.toHaveBeenCalled();
     // Nothing to offer yet: no window by itself.
+    expect(openFirst).not.toHaveBeenCalled();
+  });
+  it("legacy box setup needing finish: shows the box setup prompt, never OpenClaw/Hermes, and Continue opens it", async () => {
+    const detect = vi.fn(async () => found({}));
+    const { openBoxSetup, openFirst, openTurnOn } = show({
+      reads: { boxNeedsFinish: async () => true, boxReady: async () => false, detect },
+    });
+    await settle();
+    expect(text("my-agent-title")).toBe(BOX_SETUP_TITLE);
+    expect(q("my-agent-text")).toBeNull();
+    expect(document.body.textContent).not.toContain("No agent found on this computer");
+    expect(document.body.textContent).not.toContain("Batonly lends an agent you already run with OpenClaw or Hermes");
+    expect(q("my-agent-show-where")).toBeNull();
+    expect(q("my-agent-offers")).toBeNull();
+    expect(text("my-agent-box-setup")).toBe(BOX_SETUP_CONTINUE);
+    expect(detect).not.toHaveBeenCalled();
+    await press("my-agent-box-setup");
+    expect(openBoxSetup).toHaveBeenCalledTimes(1);
+    expect(openTurnOn).not.toHaveBeenCalled();
+    expect(openFirst).not.toHaveBeenCalled();
+  });
+  it("box setup complete: shows the ready card state and offers the friend link without OpenClaw or Hermes", async () => {
+    const detect = vi.fn(async () => found({}));
+    const { openFirst, openTurnOn } = show({ reads: { boxReady: async () => true, detect } });
+    await settle();
+    expect(q("my-agent-title")).toBeNull();
+    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
+    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(detect).not.toHaveBeenCalled();
+    await press("my-agent-offers");
+    expect(openTurnOn).toHaveBeenCalledTimes(1);
     expect(openFirst).not.toHaveBeenCalled();
   });
 });

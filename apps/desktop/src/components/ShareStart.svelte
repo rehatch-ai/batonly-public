@@ -44,6 +44,7 @@
     turnOn = (program?: Program) => (program === undefined ? api.sharingTurnOn() : api.sharingTurnOn(program)),
     programs = () => api.sharingPrograms(),
     showCheck = () => api.sharingShowCheck(),
+    showBoxSetup = () => api.sharingShowBoxSetup(),
     read = () => api.offerView(),
     times = SHARING_WATCH,
     recheckMs = ON_RECHECK_MS,
@@ -60,6 +61,8 @@
     programs?: () => Promise<Programs>;
     /** Item 895: "Show these settings" opens main on "Is everything ready?". */
     showCheck?: () => Promise<void>;
+    /** Legacy box setup record: "Continue" opens main on the box setup screen. */
+    showBoxSetup?: () => Promise<void>;
     /** The offer screen's read: it answers once the connector runs. */
     read?: () => Promise<OfferView>;
     times?: WatchTimes;
@@ -326,7 +329,15 @@
       <FailureBox
         {failure}
         busy={busy}
-        onFix={() => (again === "watch" ? watch() : void press())}
+        onFix={() => {
+          if (failure?.fix.action === "open_box_setup") {
+            void Promise.resolve().then(() => showBoxSetup()).catch(() => {});
+          } else if (again === "watch") {
+            watch();
+          } else {
+            void press();
+          }
+        }}
         testid="share-start-failed" />
       {#if !versionNotice}{@render programLine()}{/if}
   {:else}

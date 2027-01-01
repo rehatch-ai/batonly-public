@@ -232,7 +232,7 @@ pub fn can_take_key_on(dir: &Path, windows: bool) -> Result<(), &'static str> {
             Ok(())
         }
         RuntimeConfig::Openclaw { .. } | RuntimeConfig::Hermes { .. } => Err(code::CONFIG_CHANGED),
-        RuntimeConfig::Fake { .. } => Err(code::NOT_HERMES),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => Err(code::NOT_HERMES),
     }
 }
 
@@ -284,7 +284,9 @@ where
     {
         RuntimeConfig::Hermes { .. } => true,
         RuntimeConfig::Openclaw { .. } => false,
-        RuntimeConfig::Fake { .. } => return Err(E::from(code::NOT_HERMES)),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => {
+            return Err(E::from(code::NOT_HERMES));
+        }
     };
     let key_path = daemon::connector_dir(dir).join(KEY_FILE);
     // The folder's own owner-only setting is made sure of before a key goes

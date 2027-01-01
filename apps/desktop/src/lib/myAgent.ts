@@ -44,6 +44,10 @@ export const PROGRAM_ORDER: readonly ShareRuntime[] = ["openclaw", "hermes"];
  * - `ready`: sharing runs; the offer screen is in the `sharing` window.
  * - `new`: a program with an agent is ready and Batonly's sharing is not set up. No screen of its own (Dee): until
  *   part 3b its button opens today's setup dialog.
+ * - `box`: the box setup-once flow is complete (Claude Code or Codex signed in for sharing) and sharing is not set up
+ *   yet: the same button opens "Share your agent" without needing OpenClaw or Hermes.
+ * - `box_finish`: a box setup record exists but is legacy/incomplete (no program yet): "Set up sharing once" shows
+ *   "Continue" to finish it, never the OpenClaw/Hermes fallback.
  * - `off`: set up, and the owner turned it off.
  * - `unsupported`: a program is there, and its version is one Batonly does not support yet (A0b, #68): Dee's words
  *   name the version found and the one that works, with "Check again" and no setup button.
@@ -55,6 +59,8 @@ export const PROGRAM_ORDER: readonly ShareRuntime[] = ["openclaw", "hermes"];
 export type MyAgentState =
   | { at: "ready" }
   | { at: "new"; runtime: ShareRuntime }
+  | { at: "box" }
+  | { at: "box_finish" }
   | { at: "off" }
   | { at: "unsupported"; runtime: ShareRuntime; problem: VersionProblem; version: string | null; title: string; text: string }
   | { at: "not_set_up"; runtime: ShareRuntime }
@@ -67,6 +73,10 @@ export interface MyAgentReads {
   running: () => Promise<boolean>;
   /** Set up, with no service running. */
   setUpOff: () => Promise<boolean>;
+  /** Box setup completed (box-setup.json): read only; absent in older callers/tests means false. */
+  boxReady?: () => Promise<boolean>;
+  /** A readable box setup record needs finishing (legacy record without `program`). */
+  boxNeedsFinish?: () => Promise<boolean>;
   detect: () => Promise<DetectView>;
 }
 
@@ -84,7 +94,9 @@ export function firstFoundInOrder(list: readonly FoundRuntime[]): FoundRuntime |
 export async function readMyAgent(reads: MyAgentReads): Promise<MyAgentState> {
   try {
     if (await reads.running()) return { at: "ready" };
+    if (reads.boxNeedsFinish && (await reads.boxNeedsFinish())) return { at: "box_finish" };
     if (await reads.setUpOff()) return { at: "off" };
+    if (reads.boxReady && (await reads.boxReady())) return { at: "box" };
     const view = await reads.detect();
     // Set up already (here or from the command line) with no service running: today's "Turn sharing on" path.
     if (view.setUp || view.existing) return { at: "off" };

@@ -15,7 +15,7 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 
 ## Who can use it
 
-- You are 18 or older, and old enough to accept these terms where you live.
+- You are old enough to accept these terms where you live.
 - Using Batonly is legal where you live, you are legally allowed to use it, and you are not on a sanctions list.
 - You don't live in Quebec. The beta isn't open there yet.
 
@@ -29,7 +29,7 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 
 ## The people you let in
 
-- You choose who gets an invite link. Invite only people who are 18 or older. They agree to the Terms for using a friend's agent.
+- You choose who gets an invite link. You may invite your own child. You accept the Friend terms for them and answer for how they use it. If they are under 13, sit with them. Otherwise invite only adults. Friends agree to the Terms for using a friend's agent.
 - Friends get only what you switch on. You answer for your agent and for the people you invite.
 - You can read what friends send. It is theirs. Use it only to do their card, and don't pass it on.
 - Friends can get your agent to repeat what a skill says. Keep anything secret out of the skills you switch on.

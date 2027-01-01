@@ -92,6 +92,12 @@ describe("check words", () => {
     expect(doctor).toContain(JSON.stringify(checkWords("openclaw_no_account")));
   });
 
+  it("says a completed box setup without claiming Batonly checked the agent version", () => {
+    const line = checkWords("box_setup_complete");
+    expect(line).toBe("The box setup for sharing this agent is complete.");
+    expect(line).not.toMatch(/checked|reviewed/i);
+  });
+
   it("words each runtime release status and names the runtime", () => {
     const w = (runtime: string, status: string, version = "2026.12.24") => checkWords("runtime_release", { runtime, version, status });
     expect(w("hermes", "reviewed")).toContain("Hermes");

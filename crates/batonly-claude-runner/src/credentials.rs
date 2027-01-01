@@ -206,14 +206,144 @@ pub fn share_credentials(
     link_or_copy(&source, &target)
 }
 
+/// Prepare the per-friend credential link before a task run.
+///
+/// This is the runner's entry point. Unlike [`share_credentials`], it also
+/// recovers a previous run that left a regular refreshed credential in the
+/// per-friend settings home: when that file is newer than the sharing file it
+/// is copied back atomically to the one shared sign-in file, then the
+/// per-friend entry is replaced by the link again. A stale regular file is
+/// replaced by the link to the sharing file without overwriting it.
+///
+/// # Errors
+///
+/// The sharing file is not a regular file, a different link or unexpected
+/// file type is present, or linking/copying fails.
+pub fn prepare_credentials(
+    settings_home: &Path,
+    sign_in_folder: &Path,
+) -> Result<ShareOutcome, CredentialsError> {
+    sync_credentials_impl(settings_home, sign_in_folder, false)
+}
+
+/// Sync refreshed credentials back to the sharing sign-in after a task run.
+///
+/// The boxed agent can replace the per-friend `.credentials.json` symlink
+/// with a regular file when it refreshes the token. Left alone, the sharing sign-in
+/// file keeps the expired token and the next friend (or next task) can fail
+/// its refresh. This copies the refreshed regular file back to the sharing
+/// file atomically with private permissions, then restores the per-friend
+/// symlink so every friend keeps reading the one shared sign-in.
+///
+/// # Errors
+///
+/// The refreshed file is not valid credential JSON, the sharing file is not a
+/// regular file, a different link is present, or linking/copying fails.
+pub fn sync_credentials_after(
+    settings_home: &Path,
+    sign_in_folder: &Path,
+) -> Result<ShareOutcome, CredentialsError> {
+    sync_credentials_impl(settings_home, sign_in_folder, true)
+}
+
+fn sync_credentials_impl(
+    settings_home: &Path,
+    sign_in_folder: &Path,
+    always_copy_regular: bool,
+) -> Result<ShareOutcome, CredentialsError> {
+    let source = sign_in_folder.join(CREDENTIALS_FILE);
+    let target = settings_home.join(CREDENTIALS_FILE);
+    let source_meta = match fs::symlink_metadata(&source) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(&target).is_ok() {
+                return Err(CredentialsError::Conflict(format!(
+                    "{} exists while the sharing credential {} is missing",
+                    target.display(),
+                    source.display()
+                )));
+            }
+            return Ok(ShareOutcome::NotPresent);
+        }
+        Err(e) => return Err(io_error(&source, &e)),
+    };
+    if !source_meta.file_type().is_file() {
+        return Err(CredentialsError::Conflict(format!(
+            "sharing credential {} is not a regular file",
+            source.display()
+        )));
+    }
+    harden_credential_permissions(&source, &source_meta)?;
+    fs::create_dir_all(settings_home).map_err(|e| io_error(settings_home, &e))?;
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => link_or_copy(&source, &target),
+        Ok(meta) if meta.is_file() => {
+            let target_newer = meta
+                .modified()
+                .ok()
+                .zip(fs::metadata(&source).and_then(|m| m.modified()).ok())
+                .is_some_and(|(target, source)| target > source);
+            if always_copy_regular || target_newer {
+                copy_refreshed_credentials(&source, &target)?;
+            }
+            fs::remove_file(&target).map_err(|e| io_error(&target, &e))?;
+            link_or_copy(&source, &target)
+        }
+        Ok(_) => Err(CredentialsError::Conflict(format!(
+            "{} exists and is not a regular file or the shared link",
+            target.display()
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => link_or_copy(&source, &target),
+        Err(e) => Err(io_error(&target, &e)),
+    }
+}
+
+fn copy_refreshed_credentials(source: &Path, target: &Path) -> Result<(), CredentialsError> {
+    let bytes = fs::read(target).map_err(|e| io_error(target, &e))?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| CredentialsError::Malformed(format!("{}: {e}", target.display())))?;
+    if !credential_value_is_usable(&value) {
+        return Err(CredentialsError::Malformed(format!(
+            "{}: refreshed credential has no usable tokens; keeping the sharing sign-in",
+            target.display()
+        )));
+    }
+    write_json_following_symlink(source, &value)
+}
+
+/// Whether a Claude credential JSON value holds a usable sign-in: both a
+/// non-empty access token and a non-empty refresh token. Only the field shapes
+/// are checked; no token value is returned or logged.
+#[must_use]
+pub fn credential_value_is_usable(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let oauth = match object.get("claudeAiOauth") {
+        Some(value) => match value.as_object() {
+            Some(oauth) => oauth,
+            None => return false,
+        },
+        None => object,
+    };
+    let non_empty = |key: &str| {
+        oauth
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|token| !token.trim().is_empty())
+    };
+    non_empty("accessToken") && non_empty("refreshToken")
+}
+
 #[cfg(unix)]
 fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, CredentialsError> {
     use std::os::unix::fs::symlink;
     match fs::symlink_metadata(target) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            let linked = fs::read_link(target);
-            match linked {
-                Ok(dest) if dest == source => Ok(ShareOutcome::AlreadyLinked),
+            if symlink_points_to(target, source) {
+                return Ok(ShareOutcome::AlreadyLinked);
+            }
+            match fs::read_link(target) {
                 Ok(dest) => Err(CredentialsError::Conflict(format!(
                     "{} links to {} rather than {}",
                     target.display(),
@@ -232,6 +362,22 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
             Ok(ShareOutcome::Linked)
         }
         Err(e) => Err(io_error(target, &e)),
+    }
+}
+
+#[cfg(unix)]
+fn symlink_points_to(link: &Path, source: &Path) -> bool {
+    // A raw string comparison is not enough on macOS: `/var` and other
+    // system paths are symlinks to their `/private/var` canonical forms, and
+    // the runner resolves its context folders while an earlier link may keep
+    // the unresolved path as its target. Resolve both sides before deciding;
+    // a broken link or a genuinely different target still fails closed.
+    if fs::read_link(link).is_ok_and(|points| points == source) {
+        return true;
+    }
+    match (fs::canonicalize(link), fs::canonicalize(source)) {
+        (Ok(linked), Ok(source)) => linked == source,
+        _ => false,
     }
 }
 

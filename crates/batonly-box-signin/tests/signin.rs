@@ -1001,7 +1001,7 @@ fn symlinked_marker_is_refused_and_sign_out_does_not_follow_it() {
     .unwrap();
     let marker = manager.folder().signin().join(".auth.json");
     std::os::unix::fs::symlink(real.join(".auth.json"), &marker).unwrap();
-    assert!(matches!(manager.report(), Err(SignInError::Provider(_))));
+    assert_eq!(manager.report().unwrap().status, SignInStatus::SignedOut);
     manager.sign_out().unwrap();
     assert!(!marker.exists());
     assert_eq!(

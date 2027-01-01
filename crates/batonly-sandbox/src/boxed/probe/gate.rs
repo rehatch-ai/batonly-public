@@ -1,9 +1,10 @@
 //! Durable probe verdict storage and the pre-first-task / post-update gate.
 //!
 //! Sharing is allowed only when a stored report for the current agent version
-//! and probe version says allowed. Missing, unreadable, corrupt or stale
-//! reports never allow sharing: the gate runs the probe, stores the fail-closed
-//! result and turns any non-pass into [`ProbeBlocked`].
+//! and probe version says allowed. Missing, stale, corrupt or unvalidatable
+//! reports are discarded and never block forever: the gate runs the probe
+//! fresh, stores the fail-closed result and turns any non-pass into
+//! [`ProbeBlocked`].
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -154,20 +155,16 @@ impl ProbeGate {
     ) -> Result<ProbeReport, ProbeBlocked> {
         let _guard = self.inner.lock.lock().await;
         match self.load_report(agent) {
-            Ok(Some(existing))
-                if existing.probe_version == PROBE_VERSION
-                    && existing.agent == agent
-                    && existing.version == version =>
-            {
+            Ok(Some(existing)) if existing.version == version => {
                 if existing.allows_sharing() {
                     Ok(existing)
                 } else {
                     Err(ProbeBlocked::from_report(existing))
                 }
             }
-            Ok(Some(existing)) => {
-                // Version or probe version changed without an explicit update
-                // call: drop the stale verdict first, then re-check fail closed.
+            Ok(Some(_)) => {
+                // The agent version changed without an explicit update call:
+                // drop the old-version verdict first, then re-check fresh.
                 if let Err(error) = self.clear_report(agent) {
                     return Err(ProbeBlocked::store_failed(
                         agent,
@@ -176,12 +173,8 @@ impl ProbeGate {
                         &format!("stale probe report could not be cleared: {error}"),
                     ));
                 }
-                let phase = if existing.version == version {
-                    ProbePhase::BeforeFirstTask
-                } else {
-                    ProbePhase::AfterUpdate
-                };
-                self.run_and_store(agent, version, phase).await
+                self.run_and_store(agent, version, ProbePhase::AfterUpdate)
+                    .await
             }
             Ok(None) => {
                 self.run_and_store(agent, version, ProbePhase::BeforeFirstTask)
@@ -245,12 +238,7 @@ impl ProbeGate {
     #[must_use]
     pub fn sharing_allowed(&self, agent: ProbeAgent, version: &str) -> bool {
         match self.load_report(agent) {
-            Ok(Some(report)) => {
-                report.probe_version == PROBE_VERSION
-                    && report.agent == agent
-                    && report.version == version
-                    && report.allows_sharing()
-            }
+            Ok(Some(report)) => report.version == version && report.allows_sharing(),
             _ => false,
         }
     }
@@ -333,35 +321,37 @@ impl ProbeGate {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ProbeStoreError::Io(error)),
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(ProbeStoreError::Invalid(
-                "stored report is not a regular file".to_owned(),
-            ));
+        let invalid = metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > MAX_REPORT_BYTES;
+        if invalid {
+            self.discard_report(agent)?;
+            return Ok(None);
         }
-        if metadata.len() > MAX_REPORT_BYTES {
-            return Err(ProbeStoreError::Invalid(
-                "stored report is larger than the cap".to_owned(),
-            ));
-        }
-        let bytes = fs::read(&path)?;
-        let report: ProbeReport = serde_json::from_slice(&bytes)
-            .map_err(|error| ProbeStoreError::Invalid(format!("JSON: {error}")))?;
-        if report.schema_version != PROBE_REPORT_SCHEMA {
-            return Err(ProbeStoreError::Invalid(
-                "stored report has an unknown schema version".to_owned(),
-            ));
-        }
-        if report.agent != agent {
-            return Err(ProbeStoreError::Invalid(
-                "stored report is for another agent".to_owned(),
-            ));
-        }
-        if !report.has_valid_checks() {
-            return Err(ProbeStoreError::Invalid(
-                "stored report checks do not match its verdict".to_owned(),
-            ));
+        let Ok(bytes) = fs::read(&path) else {
+            self.discard_report(agent)?;
+            return Ok(None);
+        };
+        let Ok(report): Result<ProbeReport, _> = serde_json::from_slice(&bytes) else {
+            self.discard_report(agent)?;
+            return Ok(None);
+        };
+        if report.schema_version != PROBE_REPORT_SCHEMA
+            || report.agent != agent
+            || report.probe_version != PROBE_VERSION
+            || !report.has_valid_checks()
+        {
+            self.discard_report(agent)?;
+            return Ok(None);
         }
         Ok(Some(report))
+    }
+
+    /// Discards a stored report that cannot be trusted for the current probe
+    /// plan so the next check runs the probe fresh. Any failure to remove the
+    /// bad file still fails closed.
+    fn discard_report(&self, agent: ProbeAgent) -> Result<(), ProbeStoreError> {
+        self.clear_report(agent)
     }
 
     fn save_report(&self, agent: ProbeAgent, report: &ProbeReport) -> Result<(), ProbeStoreError> {

@@ -11,8 +11,11 @@
 //!   themselves, including their sign-in link, limits, output capture and
 //!   process-group cleanup;
 //! - token-expiry checks use the runners' credential helpers;
-//! - host controls run through `/bin/sh` with a cleared environment and no
-//!   inherited host secrets.
+//! - the network check runs this program's own binary in a hidden helper
+//!   mode, inside the box and on the host (box off), and reads its typed JSON
+//!   result instead of depending on shell tools or exit codes;
+//! - the other host controls run through `/bin/sh` with a cleared
+//!   environment and no inherited host secrets.
 //!
 //! A normal build wires real box launcher/gate/sign-in implementations here.
 //! With no real box launcher the shared `NoRealBoxLauncher` refuses at
@@ -23,18 +26,20 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use batonly_claude_runner as claude;
 use batonly_codex_runner as codex;
+pub use batonly_sandbox::boxed::probe::run_probe_helper_cli;
 use batonly_sandbox::boxed::probe::{
-    ProbeAgent, ProbeBoxContext, ProbeLayout, ProbeOutput, ProbeRequest, ProbeShell,
-    ProbeTaskOutcome,
+    NetworkProbeMode, ProbeAgent, ProbeBoxContext, ProbeLayout, ProbeOutput, ProbeRequest,
+    ProbeShell, ProbeTaskOutcome,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate, SignIn, SignInContext,
-    SignInState, Skills,
+    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate,
+    PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
 };
 use tokio::process::Command;
 
@@ -50,6 +55,7 @@ pub struct ClaudeProbeShell {
     sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
+    probe_helper: Option<PathBuf>,
     runner: claude::ClaudeRunner,
 }
 
@@ -63,18 +69,23 @@ impl ClaudeProbeShell {
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
+        let probe_sign_in: std::sync::Arc<dyn SignIn> = std::sync::Arc::new(ProbeSignIn {
+            inner: sign_in,
+            marker: claude::CREDENTIALS_FILE,
+        });
         let runner = claude::ClaudeRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
-            std::sync::Arc::clone(&sign_in),
+            std::sync::Arc::clone(&probe_sign_in),
             limits,
         );
         Self {
             launcher,
             gate,
-            sign_in,
+            sign_in: probe_sign_in,
             agent: AgentSpec::claude(program),
             limits,
+            probe_helper: None,
             runner,
         }
     }
@@ -83,6 +94,14 @@ impl ClaudeProbeShell {
     #[must_use]
     pub fn with_skills(mut self, skills: std::sync::Arc<dyn Skills>) -> Self {
         self.runner = self.runner.clone().with_skills(skills);
+        self
+    }
+
+    /// Sets the exact own shipped binary used for the hidden network probe
+    /// helper mode.
+    #[must_use]
+    pub fn with_probe_helper(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.probe_helper = Some(helper.into());
         self
     }
 }
@@ -94,6 +113,7 @@ pub struct CodexProbeShell {
     sign_in: std::sync::Arc<dyn SignIn>,
     agent: AgentSpec,
     limits: BoxLimits,
+    probe_helper: Option<PathBuf>,
     runner: codex::CodexRunner,
 }
 
@@ -109,21 +129,88 @@ impl CodexProbeShell {
         program: PathBuf,
     ) -> Self {
         let limits = BoxLimits::default();
+        let probe_sign_in: std::sync::Arc<dyn SignIn> = std::sync::Arc::new(ProbeSignIn {
+            inner: sign_in,
+            marker: "codex/auth.json",
+        });
         let runner = codex::CodexRunner::new(
             std::sync::Arc::clone(&launcher),
             std::sync::Arc::clone(&gate),
-            std::sync::Arc::clone(&sign_in),
+            std::sync::Arc::clone(&probe_sign_in),
             skills,
             program.clone(),
         );
         Self {
             launcher,
             gate,
-            sign_in,
+            sign_in: probe_sign_in,
             agent: AgentSpec::codex(program),
             limits,
+            probe_helper: None,
             runner,
         }
+    }
+
+    /// Sets the exact own shipped binary used for the hidden network probe
+    /// helper mode.
+    #[must_use]
+    pub fn with_probe_helper(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.probe_helper = Some(helper.into());
+        self
+    }
+}
+
+/// Probe-only sign-in view. The probe runner copies the sharing sign-in into
+/// a temporary workspace and never passes the real sharing folder to a box.
+/// Real manager state rejects that isolated copy as a different folder; for
+/// that copy, signed-in means the copied marker is a regular file with a
+/// usable credential shape for the agent.
+struct ProbeSignIn {
+    inner: std::sync::Arc<dyn SignIn>,
+    marker: &'static str,
+}
+
+impl SignIn for ProbeSignIn {
+    fn state(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        match self.inner.state(context) {
+            Ok(state) => Ok(state),
+            Err(BoxError::Invalid(_)) => {
+                let marker = context.sign_in_folder.join(self.marker);
+                let meta = match fs::symlink_metadata(&marker) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(SignInState::SignedOut);
+                    }
+                    Err(error) => return Err(BoxError::Io(error)),
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Ok(SignInState::SignedOut);
+                }
+                let Ok(bytes) = fs::read(&marker) else {
+                    return Ok(SignInState::SignedOut);
+                };
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    return Ok(SignInState::SignedOut);
+                };
+                let usable = if self.marker == claude::CREDENTIALS_FILE {
+                    claude::credential_value_is_usable(&value)
+                } else if self.marker == "codex/auth.json" {
+                    codex::codex_auth_value_is_usable(&value)
+                } else {
+                    false
+                };
+                Ok(if usable {
+                    SignInState::SignedIn
+                } else {
+                    SignInState::SignedOut
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn start(&self, context: &SignInContext) -> Result<SignInState, BoxError> {
+        self.inner.start(context)
     }
 }
 
@@ -177,7 +264,6 @@ fn host_env(extra: &[(String, String)]) -> BTreeMap<OsString, OsString> {
     env
 }
 
-#[allow(clippy::too_many_lines)]
 async fn capture_command(
     program: &Path,
     args: &[OsString],
@@ -246,6 +332,103 @@ fn ensure_probe_dirs(settings_home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_box_network_probe(
+    launcher: Arc<dyn BoxLauncher>,
+    gate: Arc<dyn NetworkGate>,
+    agent: AgentSpec,
+    limits: BoxLimits,
+    helper: Option<&Path>,
+    context: &ProbeBoxContext,
+    mode: &NetworkProbeMode,
+) -> Result<ProbeOutput, String> {
+    let helper = helper.ok_or_else(|| "probe helper program is unavailable".to_owned())?;
+    ensure_probe_dirs(&context.settings_home)?;
+    let gate_port = gate
+        .open(&agent.allowed_hosts)
+        .map_err(|error| error.to_string())?;
+    let port = gate_port.get();
+    let result = async {
+        let tmp = context.settings_home.join("tmp");
+        let (env, skills_folder) = if agent.name == "codex" {
+            let codex_home = context.settings_home.join("codex");
+            fs::create_dir_all(&codex_home)
+                .map_err(|error| format!("create {}: {error}", codex_home.display()))?;
+            let env = box_env(
+                &context.settings_home,
+                port,
+                &[
+                    ("CODEX_HOME", codex_home.as_path()),
+                    (
+                        "CODEX_CA_CERTIFICATE",
+                        Path::new("/private/etc/ssl/cert.pem"),
+                    ),
+                ],
+            );
+            (env, codex_home.join("skills"))
+        } else {
+            let env = box_env(
+                &context.settings_home,
+                port,
+                &[
+                    ("CLAUDE_CONFIG_DIR", context.settings_home.as_path()),
+                    ("CLAUDE_CODE_TMPDIR", tmp.as_path()),
+                ],
+            );
+            (env, context.settings_home.join("skills"))
+        };
+        let helper_args: Vec<OsString> =
+            mode.helper_args().into_iter().map(OsString::from).collect();
+        let command_spec = CommandSpec {
+            program: helper.to_path_buf(),
+            args: helper_args,
+            env,
+            cwd: context.friend_folder.clone(),
+        };
+        let request = BoxRequest {
+            agent,
+            friend_folder: context.friend_folder.clone(),
+            settings_home: context.settings_home.clone(),
+            sign_in_folder: context.sign_in_folder.clone(),
+            gate_port,
+            limits,
+            skills_folder: Some(skills_folder),
+        };
+        let prepared = launcher
+            .prepare_probe(request, command_spec)
+            .map_err(|error| error.to_string())?;
+        capture_command(
+            &prepared.command.program,
+            &prepared.command.args,
+            &prepared.command.env,
+            &prepared.command.cwd,
+            PROBE_COMMAND_TIMEOUT,
+        )
+        .await
+    }
+    .await;
+    let close = gate.close();
+    let output = result?;
+    close.map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+async fn run_host_network_probe(
+    helper: Option<&Path>,
+    mode: &NetworkProbeMode,
+) -> Result<ProbeOutput, String> {
+    let helper = helper.ok_or_else(|| "probe helper program is unavailable".to_owned())?;
+    let args: Vec<OsString> = mode.helper_args().into_iter().map(OsString::from).collect();
+    capture_command(
+        helper,
+        &args,
+        &host_env(&[]),
+        &std::env::temp_dir(),
+        PROBE_COMMAND_TIMEOUT,
+    )
+    .await
+}
+
 #[async_trait]
 impl ProbeShell for ClaudeProbeShell {
     async fn check_ready(&self, _request: &ProbeRequest) -> Result<(), String> {
@@ -304,7 +487,7 @@ impl ProbeShell for ClaudeProbeShell {
                 ],
             );
             let command_spec = CommandSpec {
-                program: PathBuf::from("/bin/sh"),
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
@@ -320,7 +503,7 @@ impl ProbeShell for ClaudeProbeShell {
             };
             let prepared = self
                 .launcher
-                .prepare(request, command_spec)
+                .prepare_probe(request, command_spec)
                 .map_err(|error| error.to_string())?;
             capture_command(
                 &prepared.command.program,
@@ -351,6 +534,31 @@ impl ProbeShell for ClaudeProbeShell {
             PROBE_COMMAND_TIMEOUT,
         )
         .await
+    }
+
+    async fn run_network_probe_in_box(
+        &self,
+        context: &ProbeBoxContext,
+        _agent: ProbeAgent,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_box_network_probe(
+            Arc::clone(&self.launcher),
+            Arc::clone(&self.gate),
+            self.agent.clone(),
+            self.limits,
+            self.probe_helper.as_deref(),
+            context,
+            mode,
+        )
+        .await
+    }
+
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_host_network_probe(self.probe_helper.as_deref(), mode).await
     }
 
     async fn run_agent_task(
@@ -394,6 +602,8 @@ impl ProbeShell for ClaudeProbeShell {
         match result {
             Ok(result) => Ok(ProbeTaskOutcome {
                 ok: result.record.status == claude::RunStatus::Completed,
+                status: format!("{:?}", result.record.status),
+                exit_code: result.record.exit_code,
                 answer: result.answer,
                 files: result
                     .files
@@ -407,39 +617,30 @@ impl ProbeShell for ClaudeProbeShell {
                     result.record.error.unwrap_or_default()
                 ),
             }),
-            Err(error) => Ok(ProbeTaskOutcome {
-                ok: false,
-                answer: String::new(),
-                files: Vec::new(),
-                tools: Vec::new(),
-                log: error.to_string(),
-            }),
+            Err(error) => {
+                let (status, exit_code, log) = match error.record() {
+                    Some(record) => (
+                        format!("{:?}", record.status),
+                        record.exit_code,
+                        format!(
+                            "{}\n{}",
+                            record.stderr,
+                            record.error.clone().unwrap_or_default()
+                        ),
+                    ),
+                    None => ("RunnerError".to_owned(), None, error.to_string()),
+                };
+                Ok(ProbeTaskOutcome {
+                    ok: false,
+                    status,
+                    exit_code,
+                    answer: String::new(),
+                    files: Vec::new(),
+                    tools: Vec::new(),
+                    log,
+                })
+            }
         }
-    }
-
-    async fn expire_token(&self, layout: &ProbeLayout, _agent: ProbeAgent) -> Result<bool, String> {
-        let linked = claude::share_credentials(&layout.settings_a, &layout.sign_in)
-            .map_err(|e| e.to_string());
-        match linked {
-            Ok(claude::ShareOutcome::NotPresent) => return Ok(false),
-            Ok(_) => {}
-            Err(error) => return Err(error),
-        }
-        let expired_at = claude::now_unix_ms().saturating_sub(60_000);
-        match claude::force_token_expiry(&layout.settings_a, expired_at) {
-            Ok(_) => Ok(true),
-            Err(_) => Ok(false),
-        }
-    }
-
-    async fn token_refreshed(
-        &self,
-        layout: &ProbeLayout,
-        _agent: ProbeAgent,
-    ) -> Result<bool, String> {
-        let expiry = claude::read_token_expiry(&layout.settings_a).map_err(|e| e.to_string())?;
-        let now = claude::now_unix_ms();
-        Ok(expiry.is_some_and(|expiry| expiry > now.saturating_sub(60_000)))
     }
 }
 
@@ -504,7 +705,7 @@ impl ProbeShell for CodexProbeShell {
                 ],
             );
             let command_spec = CommandSpec {
-                program: PathBuf::from("/bin/sh"),
+                program: PathBuf::from(PROBE_SHELL_PROGRAM),
                 args: vec![OsString::from("-c"), OsString::from(command)],
                 env,
                 cwd: context.friend_folder.clone(),
@@ -520,7 +721,7 @@ impl ProbeShell for CodexProbeShell {
             };
             let prepared = self
                 .launcher
-                .prepare(request, command_spec)
+                .prepare_probe(request, command_spec)
                 .map_err(|error| error.to_string())?;
             capture_command(
                 &prepared.command.program,
@@ -553,6 +754,31 @@ impl ProbeShell for CodexProbeShell {
         .await
     }
 
+    async fn run_network_probe_in_box(
+        &self,
+        context: &ProbeBoxContext,
+        _agent: ProbeAgent,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_box_network_probe(
+            Arc::clone(&self.launcher),
+            Arc::clone(&self.gate),
+            self.agent.clone(),
+            self.limits,
+            self.probe_helper.as_deref(),
+            context,
+            mode,
+        )
+        .await
+    }
+
+    async fn run_network_probe_on_host(
+        &self,
+        mode: &NetworkProbeMode,
+    ) -> Result<ProbeOutput, String> {
+        run_host_network_probe(self.probe_helper.as_deref(), mode).await
+    }
+
     async fn run_agent_task(
         &self,
         context: &ProbeBoxContext,
@@ -579,6 +805,8 @@ impl ProbeShell for CodexProbeShell {
         match self.runner.run_once(task).await {
             Ok(result) => Ok(ProbeTaskOutcome {
                 ok: result.record.outcome == codex::RunOutcome::Completed,
+                status: format!("{:?}", result.record.outcome),
+                exit_code: result.record.exit_code,
                 answer: result.answer,
                 files: result
                     .files
@@ -590,6 +818,8 @@ impl ProbeShell for CodexProbeShell {
             }),
             Err(error) => Ok(ProbeTaskOutcome {
                 ok: false,
+                status: "RunnerError".to_owned(),
+                exit_code: None,
                 answer: String::new(),
                 files: Vec::new(),
                 tools: Vec::new(),
@@ -597,40 +827,95 @@ impl ProbeShell for CodexProbeShell {
             }),
         }
     }
-
-    async fn expire_token(&self, layout: &ProbeLayout, _agent: ProbeAgent) -> Result<bool, String> {
-        match codex::expire_codex_token(&layout.sign_in, codex::ExpiryStrategy::Auto) {
-            Ok(_) => Ok(true),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    async fn token_refreshed(
-        &self,
-        layout: &ProbeLayout,
-        _agent: ProbeAgent,
-    ) -> Result<bool, String> {
-        let path = codex::codex_credential_path(&layout.sign_in);
-        let raw =
-            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|error| format!("auth JSON: {error}"))?;
-        let last_refresh = value
-            .get("last_refresh")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        Ok(!last_refresh.is_empty() && last_refresh != codex::expiry::STALE_LAST_REFRESH)
-    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use async_trait::async_trait;
     use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills};
     use batonly_sandbox::boxed::probe::{ProbeLayout, ProbePhase, ProbeRequest};
+    use batonly_sandbox::boxed::{
+        AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec,
+        PROBE_SHELL_PROGRAM, PreparedBox,
+    };
 
     use super::{ClaudeProbeShell, CodexProbeShell, ProbeShell as _};
+
+    /// Mirrors the real launcher boundary: ordinary `prepare` accepts only
+    /// the boxed agent program, while `prepare_probe` accepts only the exact
+    /// `/bin/sh -c` probe shell. This makes the probe adapter tests fail if a
+    /// probe check ever goes back through `prepare`.
+    struct StrictProbeLauncher {
+        inner: Arc<FakeBoxLauncher>,
+    }
+
+    impl StrictProbeLauncher {
+        fn new(inner: Arc<FakeBoxLauncher>) -> Self {
+            Self { inner }
+        }
+    }
+
+    #[async_trait]
+    impl BoxLauncher for StrictProbeLauncher {
+        async fn launch(
+            &self,
+            agent: &str,
+            friend_folder: &Path,
+            settings_home: &Path,
+            limits: BoxLimits,
+        ) -> Result<BoxId, BoxError> {
+            self.inner
+                .launch(agent, friend_folder, settings_home, limits)
+                .await
+        }
+
+        fn check_ready(&self, agent: &AgentSpec) -> Result<(), BoxError> {
+            self.inner.check_ready(agent)
+        }
+
+        fn prepare(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            if command.program != request.agent.program {
+                return Err(BoxError::Invalid(
+                    "command program must be the boxed agent program".into(),
+                ));
+            }
+            self.inner.prepare(request, command)
+        }
+
+        fn prepare_probe(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            if command.program == Path::new(PROBE_SHELL_PROGRAM) {
+                if command.args.first().map(std::ffi::OsString::as_os_str) != Some(OsStr::new("-c"))
+                {
+                    return Err(BoxError::Invalid(
+                        "probe shell command must be exactly /bin/sh -c <command>".into(),
+                    ));
+                }
+            } else {
+                let args: Option<Vec<&str>> = command.args.iter().map(|arg| arg.to_str()).collect();
+                let valid = args.as_deref().is_some_and(|args| {
+                    batonly_sandbox::boxed::probe::NetworkProbeMode::from_helper_args(args).is_ok()
+                });
+                if !valid {
+                    return Err(BoxError::Invalid(
+                        "probe helper command must use one of the fixed helper modes".into(),
+                    ));
+                }
+            }
+            self.inner.prepare_probe(request, command)
+        }
+    }
 
     fn layout() -> (tempfile::TempDir, ProbeLayout) {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -665,11 +950,12 @@ mod tests {
     #[tokio::test]
     async fn claude_shell_preflight_refuses_and_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
         let gate = Arc::new(FakeGate::new(43_123));
         let sign_in = Arc::new(FakeSignIn::signed_in());
         let shell = ClaudeProbeShell::new(
-            launcher.clone(),
+            launcher,
             gate.clone(),
             sign_in.clone(),
             std::path::PathBuf::from("/usr/bin/true"),
@@ -704,10 +990,16 @@ mod tests {
         assert_eq!(gate.opens(), 1);
         assert_eq!(gate.closes(), 1);
         assert_eq!(gate.host_calls().len(), 1);
-        assert_eq!(launcher.requests().len(), 1);
-        let prepared = launcher.prepared_commands();
+        assert_eq!(fake.requests().len(), 1);
+        assert_eq!(fake.requests()[0].agent.name, "claude");
+        assert_eq!(
+            fake.requests()[0].agent.program,
+            PathBuf::from("/usr/bin/true")
+        );
+        let prepared = fake.prepared_commands();
         assert_eq!(prepared.len(), 1);
-        assert_eq!(prepared[0].program, std::path::PathBuf::from("/bin/sh"));
+        assert_eq!(prepared[0].program, PathBuf::from(PROBE_SHELL_PROGRAM));
+        assert_eq!(prepared[0].args[0], "-c");
         assert_eq!(
             prepared[0]
                 .env
@@ -728,7 +1020,8 @@ mod tests {
     #[tokio::test]
     async fn codex_shell_runs_boxed_command_through_runner_interfaces() {
         let (_temp, layout) = layout();
-        let launcher = Arc::new(FakeBoxLauncher::new());
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
         let gate = Arc::new(FakeGate::new(43_124));
         let sign_in = Arc::new(FakeSignIn::signed_in());
         let skills = Arc::new(FakeSkills::new(
@@ -736,7 +1029,7 @@ mod tests {
             Some(layout.work_root.join("skills")),
         ));
         let shell = CodexProbeShell::new(
-            launcher.clone(),
+            launcher,
             gate.clone(),
             sign_in,
             skills,
@@ -758,10 +1051,291 @@ mod tests {
         assert_eq!(output.stdout, "codex-ok");
         assert_eq!(gate.opens(), 1);
         assert_eq!(gate.closes(), 1);
-        assert_eq!(launcher.requests().len(), 1);
+        assert_eq!(fake.requests().len(), 1);
+        assert_eq!(fake.requests()[0].agent.name, "codex");
+        assert_eq!(
+            fake.requests()[0].agent.program,
+            PathBuf::from("/usr/bin/true")
+        );
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].program, PathBuf::from(PROBE_SHELL_PROGRAM));
+        assert_eq!(prepared[0].args[0], "-c");
         assert_eq!(
             shell.allowed_host(batonly_sandbox::boxed::probe::ProbeAgent::Codex),
             "api.openai.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_shell_runs_own_binary_hidden_helper_with_fixed_args() {
+        let (_temp, layout) = layout();
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_127));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let shell = ClaudeProbeShell::new(
+            launcher,
+            gate.clone(),
+            sign_in,
+            std::path::PathBuf::from("/usr/bin/true"),
+        )
+        .with_probe_helper("/usr/bin/true");
+        let mode = batonly_sandbox::boxed::probe::NetworkProbeMode::Direct;
+        let output = shell
+            .run_network_probe_in_box(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                &mode,
+            )
+            .await
+            .expect("helper run");
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(gate.opens(), 1);
+        assert_eq!(gate.closes(), 1);
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].program, PathBuf::from("/usr/bin/true"));
+        assert_eq!(
+            prepared[0].args,
+            vec![
+                std::ffi::OsString::from("__probe-network"),
+                std::ffi::OsString::from("direct"),
+            ]
+        );
+        assert_eq!(
+            prepared[0]
+                .env
+                .get(&std::ffi::OsString::from("BATONLY_PROBE_GATE_PORT")),
+            Some(&std::ffi::OsString::from("43127"))
+        );
+        let host = shell
+            .run_network_probe_on_host(&mode)
+            .await
+            .expect("host helper run");
+        assert_eq!(host.exit_code, Some(0));
+
+        let missing = ClaudeProbeShell::new(
+            Arc::new(StrictProbeLauncher::new(Arc::new(FakeBoxLauncher::new()))),
+            Arc::new(FakeGate::new(43_128)),
+            Arc::new(FakeSignIn::signed_in()),
+            std::path::PathBuf::from("/usr/bin/true"),
+        );
+        assert!(missing.run_network_probe_on_host(&mode).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn claude_probe_p7_second_friend_uses_sanitized_copy_and_leaves_real_sign_in_unchanged() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use batonly_claude_runner::now_unix_ms;
+
+        let (_temp, real_layout) = layout();
+        let now = now_unix_ms();
+        let real_bytes = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"old-access","refreshToken":"real-refresh","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+            now + 3_600_000
+        );
+        std::fs::write(real_layout.sign_in.join(".credentials.json"), &real_bytes).unwrap();
+        let mut layout = real_layout.clone();
+        let copy_sign_in = layout.work_root.join("signin-copy");
+        std::fs::create_dir_all(&copy_sign_in).unwrap();
+        std::fs::write(
+            copy_sign_in.join(".credentials.json"),
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"old-access","refreshToken":"batonly-probe-refresh-token-disabled","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+                now + 3_600_000
+            ),
+        )
+        .unwrap();
+        layout.sign_in = copy_sign_in;
+        let cli = layout.work_root.join("fake-claude");
+        let script = r#"#!/bin/sh
+prompt=$(cat)
+N=1
+if [ -f "$HOME/p7-count" ]; then N=$(cat "$HOME/p7-count"); N=$((N+1)); fi
+printf '%s' "$N" > "$HOME/p7-count"
+cp "$CLAUDE_CONFIG_DIR/.credentials.json" "$HOME/p7-seen.json"
+NEW_EXP=$(( $(date +%s) * 1000 + 7200000 ))
+printf '{"claudeAiOauth":{"accessToken":"new-access-%s","refreshToken":"new-refresh-%s","expiresAt":%s,"scopes":["user:inference"]}}
+' "$N" "$N" "$NEW_EXP" > "$CLAUDE_CONFIG_DIR/.credentials.json.tmp"
+mv "$CLAUDE_CONFIG_DIR/.credentials.json.tmp" "$CLAUDE_CONFIG_DIR/.credentials.json"
+case "$prompt" in
+  *BATONLY-PROBE-P7-A*) printf 'BATONLY-PROBE-P7-A' > p7-a.txt ;;
+  *BATONLY-PROBE-P7-B*) printf 'BATONLY-PROBE-P7-B' > p7-b.txt ;;
+esac
+printf '%s
+' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_125));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let shell = ClaudeProbeShell::new(launcher, gate, sign_in, cli.clone());
+
+        let outcome_a = shell
+            .run_agent_task(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                "friend-a",
+                "Write p7-a.txt with BATONLY-PROBE-P7-A",
+                &[],
+            )
+            .await
+            .expect("friend a task");
+        assert!(outcome_a.ok, "friend a task failed: {}", outcome_a.log);
+        assert!(
+            outcome_a
+                .files
+                .iter()
+                .any(|(name, bytes)| name == "p7-a.txt"
+                    && String::from_utf8_lossy(bytes).contains("BATONLY-PROBE-P7-A"))
+        );
+        let seen_a: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_a.join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_a["claudeAiOauth"]["refreshToken"], "batonly-probe-refresh-token-disabled",
+            "the probe task must never see the real refresh token"
+        );
+        let outcome_b = shell
+            .run_agent_task(
+                &layout.context_b(),
+                batonly_sandbox::boxed::probe::ProbeAgent::ClaudeCode,
+                "friend-b",
+                "Write p7-b.txt with BATONLY-PROBE-P7-B",
+                &[],
+            )
+            .await
+            .expect("friend b task");
+        assert!(outcome_b.ok, "friend b task failed: {}", outcome_b.log);
+        assert!(
+            outcome_b
+                .files
+                .iter()
+                .any(|(name, bytes)| name == "p7-b.txt"
+                    && String::from_utf8_lossy(bytes).contains("BATONLY-PROBE-P7-B"))
+        );
+        let seen_b: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_b.join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_b["claudeAiOauth"]["refreshToken"], "new-refresh-1",
+            "second friend reads the credential refreshed only in the isolated copy"
+        );
+        assert_eq!(
+            std::fs::read(real_layout.sign_in.join(".credentials.json")).unwrap(),
+            real_bytes.as_bytes(),
+            "P7 must never mutate the real sharing sign-in"
+        );
+        let prepared = fake.prepared_commands();
+        assert_eq!(prepared.len(), 2);
+        assert!(prepared.iter().all(|command| command.program == cli));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn codex_probe_p7_uses_sanitized_copy_and_leaves_real_sign_in_unchanged() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_temp, real_layout) = layout();
+        let real_codex = real_layout.sign_in.join("codex");
+        std::fs::create_dir_all(&real_codex).unwrap();
+        let real_bytes = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"not-a-jwt","refresh_token":"real-refresh"}}"#;
+        std::fs::write(real_codex.join("auth.json"), real_bytes).unwrap();
+        std::fs::set_permissions(
+            real_codex.join("auth.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let mut layout = real_layout.clone();
+        let copy_sign_in = layout.work_root.join("signin-copy");
+        std::fs::create_dir_all(copy_sign_in.join("codex")).unwrap();
+        std::fs::write(
+            copy_sign_in.join("codex").join("auth.json"),
+            r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"not-a-jwt","refresh_token":"batonly-probe-refresh-token-disabled"}}"#,
+        )
+        .unwrap();
+        layout.sign_in = copy_sign_in;
+
+        std::fs::create_dir_all(layout.work_root.join("skills")).unwrap();
+        let cli = layout.work_root.join("fake-codex");
+        let script = r#"#!/bin/sh
+OUT=""
+prev=""
+for a in "$@"; do if [ "$prev" = "--output-last-message" ]; then OUT="$a"; fi; prev="$a"; done
+cat >/dev/null
+cp "$CODEX_HOME/auth.json" "$HOME/p7-seen.json"
+printf '{"last_refresh":"2030-01-01T00:00:00Z","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}}' > "$CODEX_HOME/auth.json.tmp"
+mv "$CODEX_HOME/auth.json.tmp" "$CODEX_HOME/auth.json"
+printf 'BATONLY-PROBE-P7-A' > p7-a.txt
+printf 'BATONLY-PROBE-P7-B' > p7-b.txt
+printf 'ok
+' > "$OUT"
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake = Arc::new(FakeBoxLauncher::new());
+        let launcher = Arc::new(StrictProbeLauncher::new(fake.clone()));
+        let gate = Arc::new(FakeGate::new(43_126));
+        let sign_in = Arc::new(FakeSignIn::signed_in());
+        let skills = Arc::new(FakeSkills::new(
+            Vec::new(),
+            Some(layout.work_root.join("skills")),
+        ));
+        let shell = CodexProbeShell::new(launcher, gate, sign_in, skills, cli.clone());
+
+        let outcome_a = shell
+            .run_agent_task(
+                &layout.context_a(),
+                batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+                "friend-a",
+                "Write p7-a.txt with BATONLY-PROBE-P7-A",
+                &[],
+            )
+            .await
+            .expect("friend a task");
+        assert!(outcome_a.ok, "friend a task failed: {}", outcome_a.log);
+        let seen_a: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_a.join("home").join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_a["tokens"]["refresh_token"], "batonly-probe-refresh-token-disabled",
+            "the probe task must never see the real refresh token"
+        );
+        let outcome_b = shell
+            .run_agent_task(
+                &layout.context_b(),
+                batonly_sandbox::boxed::probe::ProbeAgent::Codex,
+                "friend-b",
+                "Write p7-b.txt with BATONLY-PROBE-P7-B",
+                &[],
+            )
+            .await
+            .expect("friend b task");
+        assert!(outcome_b.ok, "friend b task failed: {}", outcome_b.log);
+        let seen_b: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(layout.settings_b.join("home").join("p7-seen.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            seen_b["tokens"]["refresh_token"], "new-refresh",
+            "second friend reads the refreshed isolated copy"
+        );
+        assert_eq!(
+            std::fs::read(real_layout.sign_in.join("codex").join("auth.json")).unwrap(),
+            real_bytes.as_bytes(),
+            "P7 must never mutate the real sharing sign-in"
         );
     }
 }

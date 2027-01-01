@@ -18,6 +18,7 @@ use crate::{
 #[derive(Debug)]
 pub struct FakeFinder {
     reply: Mutex<Result<Option<FoundAgent>, FindError>>,
+    program: Mutex<Option<(AgentKind, PathBuf)>>,
     calls: AtomicUsize,
 }
 
@@ -25,8 +26,10 @@ impl FakeFinder {
     /// A finder returning `agent` (or `None`).
     #[must_use]
     pub fn new(agent: Option<FoundAgent>) -> Self {
+        let program = agent.as_ref().map(|a| (a.kind, default_program(a.kind)));
         Self {
             reply: Mutex::new(Ok(agent)),
+            program: Mutex::new(program),
             calls: AtomicUsize::new(0),
         }
     }
@@ -36,6 +39,7 @@ impl FakeFinder {
     pub fn failing() -> Self {
         Self {
             reply: Mutex::new(Err(FindError::Unavailable("fake finder failed".into()))),
+            program: Mutex::new(None),
             calls: AtomicUsize::new(0),
         }
     }
@@ -44,6 +48,24 @@ impl FakeFinder {
     #[must_use]
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Removes the program path returned by [`AgentFinder::program`].
+    pub fn clear_program(&self) {
+        *self
+            .program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Sets the selected program path returned by [`AgentFinder::program`].
+    #[must_use]
+    pub fn with_program(self, kind: AgentKind, program: impl Into<PathBuf>) -> Self {
+        *self
+            .program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((kind, program.into()));
+        self
     }
 
     /// Changes the next replies.
@@ -55,6 +77,10 @@ impl FakeFinder {
     }
 }
 
+fn default_program(kind: AgentKind) -> PathBuf {
+    std::env::temp_dir().join(format!("batonly-fake-{}", kind.id()))
+}
+
 impl AgentFinder for FakeFinder {
     fn find(&self) -> Result<Option<FoundAgent>, FindError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -62,6 +88,15 @@ impl AgentFinder for FakeFinder {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    fn program(&self, kind: AgentKind) -> Option<PathBuf> {
+        self.program
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| p.clone())
     }
 }
 

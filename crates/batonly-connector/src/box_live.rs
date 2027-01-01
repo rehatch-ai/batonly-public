@@ -22,7 +22,9 @@
 //! [`NoRealBoxLauncher`], whose `check_ready` refuses so the probe blocks
 //! before any task runs.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -60,6 +62,75 @@ pub const SESSION_DIR: &str = "box-sessions";
 /// Folder under the connector data folder holding the skills switches and
 /// switched-on copies.
 pub const SKILLS_DIR: &str = "box-skills";
+
+/// Agent folder names under the box sessions root: both supported boxed
+/// agents.
+const SESSION_AGENT_DIRS: [&str; 2] = ["claude-code", "codex"];
+
+/// Remove every per-friend, per-task settings folder the boxed agents kept
+/// under `<box_root>/box-sessions/<agent>/<friend_id>/`, for both supported
+/// agents. Other friends and owner-level folders are never touched; an
+/// unsafe friend id or a symlinked path fails closed.
+///
+/// # Errors
+///
+/// The friend id is unsafe, a path is a symlink or not a folder, or removing
+/// a friend's folder fails.
+pub(crate) fn erase_friend_box_sessions(box_root: &Path, friend_id: &str) -> Result<(), String> {
+    if friend_id.is_empty()
+        || friend_id.len() > 128
+        || friend_id == "."
+        || friend_id == ".."
+        || friend_id.ends_with('.')
+        || !friend_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("the friend id is not a safe folder name".to_owned());
+    }
+    let sessions = box_root.join(SESSION_DIR);
+    match fs::symlink_metadata(&sessions) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("the box sessions folder could not be read: {err}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err("the box sessions folder is not a plain folder".to_owned());
+        }
+        Ok(_) => {}
+    }
+    for agent in SESSION_AGENT_DIRS {
+        let agent_dir = sessions.join(agent);
+        match fs::symlink_metadata(&agent_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!(
+                    "the box session agent folder could not be read: {err}"
+                ));
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("a box session agent folder is not a plain folder".to_owned());
+            }
+            Ok(_) => {}
+        }
+        let friend_dir = agent_dir.join(friend_id);
+        match fs::symlink_metadata(&friend_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "the friend's box session folder could not be read: {err}"
+                ));
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("the friend's box session path is not a plain folder".to_owned());
+            }
+            Ok(_) => {
+                fs::remove_dir_all(&friend_dir).map_err(|err| {
+                    format!("the friend's box session folder could not be removed: {err}")
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Why the live box wiring could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +175,11 @@ pub struct BoxLiveConfig {
     pub claude_home: Option<PathBuf>,
     /// Codex's owner settings home (defaults to `<real_home>/.codex`).
     pub codex_home: Option<PathBuf>,
+    /// Exact own shipped binary used for the hidden network-probe helper.
+    /// `None` resolves this process's own executable (the bundled `batonly`
+    /// or `batonly-connector` program); tests can point it at the built
+    /// binary explicitly.
+    pub probe_helper_program: Option<PathBuf>,
 }
 
 impl BoxLiveConfig {
@@ -183,6 +259,15 @@ impl BoxLauncher for LiveBoxLauncher {
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
         let launcher = self.pick(&request.agent.name)?;
         launcher.prepare(request, command)
+    }
+
+    fn prepare_probe(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        let launcher = self.pick(&request.agent.name)?;
+        launcher.prepare_probe(request, command)
     }
 }
 
@@ -292,6 +377,21 @@ enum VersionSource {
     Read(Arc<dyn Fn() -> Result<String, String> + Send + Sync>),
 }
 
+impl VersionSource {
+    fn read(&self) -> Result<String, String> {
+        match self {
+            Self::Fixed(version) => Ok(version.clone()),
+            Self::Read(read) => read().and_then(|version| {
+                if version.trim().is_empty() {
+                    Err("installed agent version is empty".to_owned())
+                } else {
+                    Ok(version)
+                }
+            }),
+        }
+    }
+}
+
 impl ProductProbeGate {
     /// Builds the gate for one agent at a fixed version.
     #[must_use]
@@ -325,16 +425,7 @@ impl ProductProbeGate {
     }
 
     fn current_version(&self) -> Result<String, String> {
-        match &self.version {
-            VersionSource::Fixed(version) => Ok(version.clone()),
-            VersionSource::Read(read) => read().and_then(|version| {
-                if version.trim().is_empty() {
-                    Err("installed agent version is empty".to_owned())
-                } else {
-                    Ok(version)
-                }
-            }),
-        }
+        self.version.read()
     }
 }
 
@@ -357,6 +448,380 @@ impl BoxTaskProbeGate for ProductProbeGate {
             .map(|_| ())
             .map_err(|blocked| blocked.to_string())
     }
+}
+
+/// The dual-agent live probe gate attached to the daemon's box task path.
+struct BothProductProbeGate {
+    probes: Arc<BoxProbes>,
+    claude: Option<VersionSource>,
+    codex: Option<VersionSource>,
+    app_dir: PathBuf,
+}
+
+impl BothProductProbeGate {
+    fn source(&self, agent: ProbeAgent) -> Option<&VersionSource> {
+        match agent {
+            ProbeAgent::ClaudeCode => self.claude.as_ref(),
+            ProbeAgent::Codex => self.codex.as_ref(),
+        }
+    }
+
+    fn pick_agent(&self, explicit: Option<&str>) -> Result<ProbeAgent, String> {
+        let agent = match explicit {
+            Some(value) => parse_agent_name(value)?,
+            None => setup_agent(&self.app_dir).unwrap_or({
+                if self.claude.is_some() {
+                    ProbeAgent::ClaudeCode
+                } else if self.codex.is_some() {
+                    ProbeAgent::Codex
+                } else {
+                    return Err("no installed box agent is available".to_owned());
+                }
+            }),
+        };
+        if self.source(agent).is_none() {
+            return Err(format!("the {} program was not found", agent.id()));
+        }
+        Ok(agent)
+    }
+
+    fn version(&self, agent: ProbeAgent) -> Result<String, String> {
+        let source = self
+            .source(agent)
+            .ok_or_else(|| format!("the {} program was not found", agent.id()))?;
+        source.read()
+    }
+
+    async fn recheck(&self, agent: ProbeAgent) -> Result<(), String> {
+        let version = self.version(agent)?;
+        self.probes
+            .after_agent_update(agent, &version)
+            .await
+            .map(|_| ())
+            .map_err(|blocked| blocked.to_string())
+    }
+}
+
+#[async_trait]
+impl BoxTaskProbeGate for BothProductProbeGate {
+    async fn before_task(&self, request: &TaskRequest) -> Result<(), String> {
+        let agent = self.pick_agent(request.agent.as_deref())?;
+        let version = self.version(agent)?;
+        self.probes
+            .before_task(agent, &version)
+            .await
+            .map(|_| ())
+            .map_err(|blocked| blocked.to_string())
+    }
+
+    async fn agent_updated(&self) -> Result<(), String> {
+        let mut ran = false;
+        let mut first_error = None;
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            if self.source(agent).is_none() {
+                continue;
+            }
+            ran = true;
+            if let Err(error) = self.recheck(agent).await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        if !ran {
+            return Err("no installed box agent is available".to_owned());
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+}
+
+fn parse_agent_name(value: &str) -> Result<ProbeAgent, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => Ok(ProbeAgent::ClaudeCode),
+        "codex" => Ok(ProbeAgent::Codex),
+        other => Err(format!("unknown box agent {other:?}")),
+    }
+}
+
+fn setup_agent(app_dir: &Path) -> Option<ProbeAgent> {
+    let raw = fs::read_to_string(app_dir.join("box-setup.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    if value.get("completed").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    parse_agent_name(value.get("agent").and_then(serde_json::Value::as_str)?).ok()
+}
+
+/// The live daemon task runner over both real box runners.
+struct LiveDaemonRunner {
+    claude: Arc<dyn TaskRunner>,
+    codex: Arc<dyn TaskRunner>,
+    claude_program: Option<PathBuf>,
+    codex_program: Option<PathBuf>,
+    claude_sign_in: PathBuf,
+    codex_sign_in: PathBuf,
+    app_dir: PathBuf,
+    controls: Mutex<HashMap<(String, String), TaskControl>>,
+}
+
+impl LiveDaemonRunner {
+    fn select_agent(&self, explicit: Option<&str>) -> Result<ProbeAgent, TaskError> {
+        let agent = match explicit {
+            Some(value) => parse_agent_name(value).map_err(TaskError::Runner)?,
+            None => setup_agent(&self.app_dir).unwrap_or({
+                if self.claude_program.is_some() {
+                    ProbeAgent::ClaudeCode
+                } else if self.codex_program.is_some() {
+                    ProbeAgent::Codex
+                } else {
+                    return Err(TaskError::Runner(
+                        "no installed box agent is available".to_owned(),
+                    ));
+                }
+            }),
+        };
+        let program = match agent {
+            ProbeAgent::ClaudeCode => &self.claude_program,
+            ProbeAgent::Codex => &self.codex_program,
+        };
+        if program.is_none() {
+            return Err(TaskError::Runner(format!(
+                "the {} program was not found",
+                agent.id()
+            )));
+        }
+        Ok(agent)
+    }
+
+    fn runner_for(&self, agent: ProbeAgent) -> Arc<dyn TaskRunner> {
+        match agent {
+            ProbeAgent::ClaudeCode => Arc::clone(&self.claude),
+            ProbeAgent::Codex => Arc::clone(&self.codex),
+        }
+    }
+
+    fn program_for(&self, agent: ProbeAgent) -> PathBuf {
+        match agent {
+            ProbeAgent::ClaudeCode => self.claude_program.clone(),
+            ProbeAgent::Codex => self.codex_program.clone(),
+        }
+        .unwrap_or_else(|| PathBuf::from("/nonexistent/agent"))
+    }
+
+    fn sign_in_for(&self, agent: ProbeAgent) -> PathBuf {
+        match agent {
+            ProbeAgent::ClaudeCode => self.claude_sign_in.clone(),
+            ProbeAgent::Codex => self.codex_sign_in.clone(),
+        }
+    }
+
+    fn task_dirs(
+        &self,
+        agent: ProbeAgent,
+        request: &RunRequest,
+    ) -> Result<(PathBuf, PathBuf), TaskError> {
+        task_dirs_at(&self.app_dir, agent, &request.friend_id, &request.task_id)
+    }
+}
+
+/// The per-friend, per-task root under the canonical box sessions tree:
+/// `<box_root>/box-sessions/<agent>/<friend>/<task>`. Its `settings` folder
+/// is the task's settings home and its sibling `sessions` folder is the
+/// launcher's private session root, so the two never overlap and `erase_friend`
+/// removes both with the friend folder.
+fn task_dirs_at(
+    app_dir: &Path,
+    agent: ProbeAgent,
+    friend_id: &str,
+    task_id: &str,
+) -> Result<(PathBuf, PathBuf), TaskError> {
+    let root = app_dir
+        .join(SESSION_DIR)
+        .join(agent.id())
+        .join(friend_id)
+        .join(task_id);
+    fs::create_dir_all(&root)?;
+    project_private_dir(&root)?;
+    let settings = root.join("settings");
+    fs::create_dir_all(&settings)?;
+    project_private_dir(&settings)?;
+    Ok((root, settings))
+}
+
+#[cfg(unix)]
+fn project_private_dir(dir: &Path) -> Result<(), TaskError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // fallible signature beside the unix implementation
+fn project_private_dir(_dir: &Path) -> Result<(), TaskError> {
+    Ok(())
+}
+
+#[async_trait]
+impl DaemonTaskRunner for LiveDaemonRunner {
+    async fn wait(&self, request: RunRequest) -> Result<RunnerExit, TaskError> {
+        let agent = self.select_agent(request.agent.as_deref())?;
+        let program = self.program_for(agent);
+        let (_task_root, settings_home) = self.task_dirs(agent, &request)?;
+        let files = read_input_files(&request.input_dir)?;
+        let spec = match agent {
+            ProbeAgent::ClaudeCode => AgentSpec::claude(program),
+            ProbeAgent::Codex => AgentSpec::codex(program),
+        };
+        let control = TaskControl::new();
+        let key = (request.friend_id.clone(), request.task_id.clone());
+        self.controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), control.clone());
+        let run = TaskRunRequest {
+            id: request.task_id.clone(),
+            agent: spec,
+            context: batonly_sandbox::boxed::SignInContext {
+                friend_folder: request.workspace.clone(),
+                settings_home,
+                sign_in_folder: self.sign_in_for(agent),
+            },
+            text: request.text.clone(),
+            files,
+            timeout: None,
+        };
+        let runner = self.runner_for(agent);
+        let result = runner.run_task(run, control).await;
+        self.controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        let result = result.map_err(|error| {
+            let message = error.to_string();
+            if is_sign_in_required_error(&message) {
+                TaskError::SignInRequired
+            } else {
+                TaskError::Runner(message)
+            }
+        })?;
+        write_results(&request.output_dir, &result.files, &result.answer)?;
+        Ok(RunnerExit { code: 0 })
+    }
+
+    async fn terminate_group(&self, request: &RunRequest, force: bool) -> Result<(), TaskError> {
+        let key = (request.friend_id.clone(), request.task_id.clone());
+        let control = self
+            .controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(control) = control {
+            if force {
+                control.cancel();
+            } else {
+                control.stop();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a boxed runner error means the owner's sign-in is missing,
+/// empty or unusable, so the owner sees a sign-in-needed state instead of a
+/// generic failure.
+fn is_sign_in_required_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("sign-in required") || lower.contains("sign-in is required")
+}
+
+fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<TaskFile>) -> Result<(), TaskError> {
+        let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(TaskError::UnsafePath(
+                    "an attachment is a symbolic link".to_owned(),
+                ));
+            }
+            if meta.is_dir() {
+                walk(root, &path, out)?;
+            } else if meta.is_file() {
+                let rel = path.strip_prefix(root).map_err(|_| {
+                    TaskError::UnsafePath("attachment left input folder".to_owned())
+                })?;
+                let mut name = String::new();
+                for component in rel.components() {
+                    let Component::Normal(part) = component else {
+                        return Err(TaskError::UnsafePath("unsafe attachment path".to_owned()));
+                    };
+                    let part = part.to_str().ok_or_else(|| {
+                        TaskError::UnsafePath("attachment name is not UTF-8".to_owned())
+                    })?;
+                    if !name.is_empty() {
+                        name.push('/');
+                    }
+                    name.push_str(part);
+                }
+                out.push(TaskFile::new(name, fs::read(&path)?));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    if !input_dir.exists() {
+        return Ok(out);
+    }
+    walk(input_dir, input_dir, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn write_results(output_dir: &Path, files: &[TaskFile], answer: &str) -> Result<(), TaskError> {
+    fs::create_dir_all(output_dir)?;
+    let mut names = std::collections::BTreeSet::new();
+    for file in files {
+        let rel = safe_relative(&file.path)?;
+        if !names.insert(rel.clone()) {
+            continue;
+        }
+        let dest = output_dir.join(&rel);
+        if !dest.starts_with(output_dir) {
+            return Err(TaskError::UnsafePath(
+                "result left output folder".to_owned(),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, &file.bytes)?;
+    }
+    if !answer.trim().is_empty() && !names.contains(Path::new("answer.md")) {
+        fs::write(output_dir.join("answer.md"), answer.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn safe_relative(name: &str) -> Result<PathBuf, TaskError> {
+    if name.is_empty() || name.starts_with('/') || name.contains('\\') || name.contains('\0') {
+        return Err(TaskError::UnsafePath("unsafe result name".to_owned()));
+    }
+    let mut out = PathBuf::new();
+    for component in Path::new(name).components() {
+        match component {
+            Component::Normal(part) if !part.is_empty() && part != "." && part != ".." => {
+                out.push(part);
+            }
+            _ => return Err(TaskError::UnsafePath("unsafe result name".to_owned())),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(TaskError::UnsafePath("empty result name".to_owned()));
+    }
+    Ok(out)
 }
 
 /// Probe-gated runner over the shared box [`TaskRunner`].
@@ -582,6 +1047,7 @@ fn build_daemon_probe_gate(data_dir: &Path) -> Result<ProductProbeGate, BoxLiveE
         codex_program: None,
         claude_home: None,
         codex_home: None,
+        probe_helper_program: None,
     };
     let live = LiveBox::new(&config)?;
     let scratch = data_dir.join(PROBE_DIR).join("version");
@@ -604,6 +1070,11 @@ pub struct LiveBox {
     probes: Arc<BoxProbes>,
     claude_runner: Arc<dyn TaskRunner>,
     codex_runner: Arc<dyn TaskRunner>,
+    claude_program: Option<PathBuf>,
+    codex_program: Option<PathBuf>,
+    claude_sign_in: PathBuf,
+    codex_sign_in: PathBuf,
+    app_dir: PathBuf,
 }
 
 impl LiveBox {
@@ -626,12 +1097,18 @@ impl LiveBox {
             ..config.clone()
         };
         let config = &resolved;
+        let probe_helper_program = match &config.probe_helper_program {
+            Some(path) => Some(resolve_box_path(path).map_err(BoxError::Io)?),
+            None => std::env::current_exe()
+                .ok()
+                .and_then(|path| resolve_box_path(&path).ok()),
+        };
         let probe_root = config.data_dir.join(PROBE_DIR);
         let store_dir = probe_root.join("reports");
         let work_dir = probe_root.join("work");
         let sessions = config.data_dir.join(SESSION_DIR);
         let sharing = SharingSignInHome::new(config.data_dir.join(SHARING_ROOT_DIR))?;
-        let skills_store = BoxSkills::new(config.data_dir.join(SKILLS_DIR));
+        let skills_store = BoxSkills::new(config.data_dir.clone());
 
         let claude = build_agent(
             config,
@@ -646,6 +1123,7 @@ impl LiveBox {
             &sessions,
             &store_dir,
             &work_dir,
+            probe_helper_program.as_deref(),
         )?;
         let codex = build_agent(
             config,
@@ -660,6 +1138,7 @@ impl LiveBox {
             &sessions,
             &store_dir,
             &work_dir,
+            probe_helper_program.as_deref(),
         )?;
 
         let claude_runner: Arc<dyn TaskRunner> = Arc::new(
@@ -682,11 +1161,19 @@ impl LiveBox {
                 .unwrap_or_else(|| PathBuf::from("/nonexistent/codex")),
         ));
 
-        let probes = Arc::new(BoxProbes::new(claude.probe_gate, codex.probe_gate));
+        let probes = Arc::new(BoxProbes::new(
+            claude.probe_gate.clone(),
+            codex.probe_gate.clone(),
+        ));
         Ok(Self {
             probes,
             claude_runner,
             codex_runner,
+            claude_program: claude.program.clone(),
+            codex_program: codex.program.clone(),
+            claude_sign_in: claude.sign_in_folder.clone(),
+            codex_sign_in: codex.sign_in_folder.clone(),
+            app_dir: config.data_dir.clone(),
         })
     }
 
@@ -715,6 +1202,56 @@ impl LiveBox {
         version: &str,
     ) -> ProbeGatedTaskRunner {
         ProbeGatedTaskRunner::new(Arc::clone(&self.probes), inner, agent, version)
+    }
+
+    /// The live daemon box-task runner over both real agent runners.
+    ///
+    /// Each task runs through the real Claude Code or Codex box runner with
+    /// the sharing sign-in folder, the switched-on skills and the task's
+    /// staged inputs; the answer and result files are written to the task's
+    /// output folder so the daemon's task-run core returns them.
+    #[must_use]
+    pub fn live_daemon_runner(&self) -> Arc<dyn DaemonTaskRunner> {
+        Arc::new(LiveDaemonRunner {
+            claude: Arc::clone(&self.claude_runner),
+            codex: Arc::clone(&self.codex_runner),
+            claude_program: self.claude_program.clone(),
+            codex_program: self.codex_program.clone(),
+            claude_sign_in: self.claude_sign_in.clone(),
+            codex_sign_in: self.codex_sign_in.clone(),
+            app_dir: self.app_dir.clone(),
+            controls: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The dual-agent product probe gate for the live daemon.
+    ///
+    /// It resolves the task's agent (or the box setup's completed agent),
+    /// reads the installed version for that agent on each call, and runs the
+    /// durable before-task or post-update probe for it. Missing programs and
+    /// unknown agents fail closed.
+    #[must_use]
+    pub fn both_product_probe_gate(&self) -> Arc<dyn BoxTaskProbeGate> {
+        let scratch = self.app_dir.join(PROBE_DIR).join("version");
+        let reader = |program: &Option<PathBuf>| {
+            program.as_ref().map(|program| {
+                let program = program.clone();
+                let scratch = scratch.clone();
+                VersionSource::Read(Arc::new(move || {
+                    crate::runtime::acp::find::read_version(
+                        &program,
+                        &scratch,
+                        crate::runtime::acp::find::VERSION_WAIT,
+                    )
+                }))
+            })
+        };
+        Arc::new(BothProductProbeGate {
+            probes: Arc::clone(&self.probes),
+            claude: reader(&self.claude_program),
+            codex: reader(&self.codex_program),
+            app_dir: self.app_dir.clone(),
+        })
     }
 
     /// The product probe gate adapter for the live daemon's box task path.
@@ -780,6 +1317,7 @@ struct AgentWiring {
     skills: Arc<dyn Skills>,
     probe_gate: ProbeGate,
     program: Option<PathBuf>,
+    sign_in_folder: PathBuf,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -793,13 +1331,21 @@ fn build_agent(
     sessions: &Path,
     store_dir: &Path,
     work_dir: &Path,
+    probe_helper_program: Option<&Path>,
 ) -> Result<AgentWiring, BoxLiveError> {
     let kind = match agent {
         ProbeAgent::ClaudeCode => AgentKind::ClaudeCode,
         ProbeAgent::Codex => AgentKind::Codex,
     };
     let managed_skills = skills_store.managed_folder(kind);
-    let launcher = build_launcher(config, agent, program, &managed_skills, sessions);
+    let launcher = build_launcher(
+        config,
+        agent,
+        program,
+        &managed_skills,
+        sessions,
+        probe_helper_program,
+    );
     let gate: Arc<dyn NetworkGate> = Arc::new(LocalGate::new());
     let provider: Arc<dyn SignInProvider> = Arc::new(provider_for(agent, &config.real_home)?);
     let upstream = Arc::new(BoxedUpstream::new(
@@ -814,7 +1360,7 @@ fn build_agent(
         Arc::new(SystemClock),
         BoxSignInConfig::default(),
     )?;
-    let sign_in_folder = manager.folder().home().to_path_buf();
+    let sign_in_folder = manager.folder().signin().to_path_buf();
     let sign_in: Arc<dyn SignIn> = Arc::new(manager);
     let skills: Arc<dyn Skills> = Arc::new(AgentSkills::new(
         skills_store.clone(),
@@ -829,27 +1375,33 @@ fn build_agent(
         store_dir: store_dir.to_path_buf(),
         work_dir: work_dir.to_path_buf(),
         real_home: config.real_home.clone(),
-        sign_in_root: sign_in_folder,
+        sign_in_root: sign_in_folder.clone(),
     };
     let probe_gate = match agent {
         ProbeAgent::ClaudeCode => {
-            let shell = ClaudeProbeShell::new(
+            let mut shell = ClaudeProbeShell::new(
                 Arc::clone(&launcher),
                 Arc::clone(&gate),
                 Arc::clone(&sign_in),
                 shell_program,
             )
             .with_skills(Arc::clone(&skills));
+            if let Some(helper) = probe_helper_program {
+                shell = shell.with_probe_helper(helper);
+            }
             ProbeGate::new(probe_config, Arc::new(TrialProbeRunner::new(shell)))
         }
         ProbeAgent::Codex => {
-            let shell = CodexProbeShell::new(
+            let mut shell = CodexProbeShell::new(
                 Arc::clone(&launcher),
                 Arc::clone(&gate),
                 Arc::clone(&sign_in),
                 Arc::clone(&skills),
                 shell_program,
             );
+            if let Some(helper) = probe_helper_program {
+                shell = shell.with_probe_helper(helper);
+            }
             ProbeGate::new(probe_config, Arc::new(TrialProbeRunner::new(shell)))
         }
     };
@@ -860,7 +1412,23 @@ fn build_agent(
         skills,
         probe_gate,
         program: program.map(Path::to_path_buf),
+        sign_in_folder,
     })
+}
+
+/// The credential-shape validator for one boxed agent's sharing sign-in.
+/// The runner crate owns the validation; it checks only field shapes and
+/// never returns or logs token values.
+#[must_use]
+pub fn boxed_credential_validator(agent: ProbeAgent) -> fn(&serde_json::Value) -> bool {
+    match agent {
+        ProbeAgent::ClaudeCode => {
+            batonly_claude_runner::credential_value_is_usable as fn(&serde_json::Value) -> bool
+        }
+        ProbeAgent::Codex => {
+            batonly_codex_runner::codex_auth_value_is_usable as fn(&serde_json::Value) -> bool
+        }
+    }
 }
 
 fn provider_for(
@@ -883,13 +1451,14 @@ fn provider_for(
             "https://chatgpt.com/",
         ),
     };
-    FileSignInProvider::new(
+    let provider = FileSignInProvider::new(
         agent_name,
         profile,
         vec![real_home.join(real_dir)],
         marker,
         sign_in_url,
-    )
+    )?;
+    Ok(provider.with_validator(boxed_credential_validator(agent)))
 }
 
 fn build_launcher(
@@ -898,18 +1467,14 @@ fn build_launcher(
     program: Option<&Path>,
     managed_skills: &Path,
     sessions: &Path,
+    probe_helper_program: Option<&Path>,
 ) -> Arc<dyn BoxLauncher> {
     #[cfg(target_os = "macos")]
     if let Some(program) = program {
         use batonly_sandbox::boxed::profile::{MacBoxLauncher, ProfileAgent, ProfileRequest};
         let placeholder = config.data_dir.join("box-placeholder");
         let codex_program_dir = if agent == ProbeAgent::Codex {
-            let codex_root = config.real_home.join(".codex");
-            program
-                .starts_with(&codex_root)
-                .then(|| program.parent().map(Path::to_path_buf))
-                .flatten()
-                .filter(|parent| parent != &codex_root)
+            crate::runtime::acp::find::codex_program_dir(program)
         } else {
             None
         };
@@ -925,12 +1490,268 @@ fn build_launcher(
             real_home: config.real_home.clone(),
             agent_program: program.to_path_buf(),
             skills_folder: managed_skills.to_path_buf(),
+            probe_helper_program: None,
             codex_program_dir,
             sign_in_flow: false,
         };
         let session_root = sessions.join(agent.id());
-        return Arc::new(MacBoxLauncher::new(template).with_session_root(session_root));
+        let mut launcher = MacBoxLauncher::new(template)
+            .with_session_root(session_root)
+            .with_session_root_beside_settings();
+        if let Some(helper) = probe_helper_program {
+            launcher = launcher.with_probe_helper_program(helper);
+        }
+        return Arc::new(launcher);
     }
-    let _ = (config, program, managed_skills, sessions, agent);
+    let _ = (
+        config,
+        program,
+        managed_skills,
+        sessions,
+        agent,
+        probe_helper_program,
+    );
     Arc::new(NoRealBoxLauncher)
+}
+
+/// The live daemon's box task runner and dual-agent probe gate.
+pub struct DaemonBoxLive {
+    /// The runner attached to `DaemonOptions::box_task_runner`.
+    pub runner: Arc<dyn DaemonTaskRunner>,
+    /// The probe gate attached to `DaemonOptions::box_task_probe_gate`.
+    pub probe_gate: Arc<dyn BoxTaskProbeGate>,
+}
+
+/// The app's data folder for box sign-in, skills, setup, probes and
+/// sessions: the same canonical box-root resolution as
+/// [`crate::box_paths::resolve_box_root`].
+///
+/// The desktop app stores these under `~/.config/batonly`; the connector's
+/// own state lives under `~/.config/batonly-provider`. Using one resolver
+/// means the daemon's box writers and the friend erase agree on the folder
+/// for every layout, including all box state (setup, sharing, skills
+/// switches, switched-on skills, probes and sessions), custom data folders
+/// and an explicit environment override.
+///
+/// # Errors
+///
+/// [`crate::box_paths::BoxSetupError`] when the box root is unsafe.
+pub fn box_app_data_dir(
+    connector_data_dir: &Path,
+) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
+    crate::box_paths::resolve_box_root(connector_data_dir)
+}
+
+/// Builds the live daemon box wiring for `data_dir`, discovering both
+/// installed agent programs through the real finder.
+///
+/// Missing programs or adapters fail closed by returning an error, so the
+/// daemon attaches no runner and refuses every box task.
+///
+/// # Errors
+///
+/// [`BoxLiveError`] when no program is found or the live configuration is
+/// invalid.
+pub fn daemon_box_live(data_dir: &Path) -> Result<DaemonBoxLive, BoxLiveError> {
+    use crate::runtime::acp::find;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| BoxLiveError::Invalid("the user home folder is unavailable".into()))?;
+    let real_home = resolve_box_path(&home).map_err(BoxError::Io)?;
+    let app_dir = box_app_data_dir(data_dir)
+        .map_err(|error| BoxLiveError::Invalid(format!("box data folder: {}", error.code())))?;
+    let app_dir = resolve_box_path(&app_dir).map_err(BoxError::Io)?;
+    let scratch = app_dir.join("agent-version-check");
+    batonly_relay_client::device_dir::private_dir(&scratch)
+        .map_err(|error| BoxLiveError::Invalid(error.to_string()))?;
+    let path_env = std::env::var_os("PATH");
+    let found = find::find_both(
+        path_env.as_deref(),
+        &find::usual_dirs(Some(&real_home)),
+        &find::usual_codex_dirs(Some(&real_home)),
+        &scratch,
+        find::SEARCH_BUDGET,
+        find::VERSION_WAIT,
+    );
+    let pick = |agent: find::Agent| {
+        let mut installs = found.iter().filter(|install| install.kind == agent);
+        installs
+            .clone()
+            .find(|install| install.verdict == find::Verdict::Supported)
+            .or_else(|| installs.next())
+            .map(|install| install.program.clone())
+    };
+    let claude_program = pick(find::Agent::ClaudeCode);
+    let codex_program = pick(find::Agent::Codex);
+    if claude_program.is_none() && codex_program.is_none() {
+        return Err(BoxLiveError::Invalid(
+            "no installed box agent program was found".into(),
+        ));
+    }
+    daemon_box_live_with_programs(&real_home, &app_dir, claude_program, codex_program)
+}
+
+/// Builds the live daemon box wiring from explicit paths (tests and callers
+/// that already ran the finder).
+///
+/// # Errors
+///
+/// [`BoxLiveError`] for an invalid configuration or sign-in folder setup
+/// failure.
+pub fn daemon_box_live_with_programs(
+    real_home: &Path,
+    data_dir: &Path,
+    claude_program: Option<PathBuf>,
+    codex_program: Option<PathBuf>,
+) -> Result<DaemonBoxLive, BoxLiveError> {
+    if claude_program.is_none() && codex_program.is_none() {
+        return Err(BoxLiveError::Invalid(
+            "no installed box agent program was found".into(),
+        ));
+    }
+    let config = BoxLiveConfig {
+        real_home: real_home.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
+        friend_id: "owner".to_owned(),
+        claude_program,
+        codex_program,
+        claude_home: None,
+        codex_home: None,
+        probe_helper_program: None,
+    };
+    let live = LiveBox::new(&config)?;
+    Ok(DaemonBoxLive {
+        runner: live.live_daemon_runner(),
+        probe_gate: live.both_product_probe_gate(),
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn box_app_data_dir_in(
+        connector_data_dir: &Path,
+        data_dir_env: Option<std::ffi::OsString>,
+        home: Option<&Path>,
+    ) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
+        crate::box_paths::box_data_dir_in(connector_data_dir, data_dir_env, home)
+    }
+
+    fn owner_only(root: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+            if meta.is_dir()
+                && let Ok(entries) = fs::read_dir(&path)
+            {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn task_layout_is_isolated_per_friend_and_erase_removes_settings_and_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = std::fs::canonicalize(temp.path()).unwrap();
+        let (root, settings) =
+            task_dirs_at(&app, ProbeAgent::ClaudeCode, "friend-a", "task-1").expect("task dirs");
+        assert_eq!(
+            settings,
+            app.join("box-sessions/claude-code/friend-a/task-1/settings")
+        );
+        let sessions = root.join("sessions");
+        assert!(settings.is_dir());
+        assert!(!paths_overlap_test(&settings, &sessions));
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("profile.sb"), b"profile").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            for (friend, marker) in [("friend-a", "a"), ("friend-b", "b")] {
+                let task = app
+                    .join(SESSION_DIR)
+                    .join(agent)
+                    .join(friend)
+                    .join("task-1");
+                fs::create_dir_all(task.join("settings")).unwrap();
+                fs::create_dir_all(task.join("sessions")).unwrap();
+                fs::write(task.join("settings/note.txt"), marker.as_bytes()).unwrap();
+                fs::write(task.join("sessions/profile.sb"), b"profile").unwrap();
+            }
+        }
+        crate::box_live::erase_friend_box_sessions(&app, "friend-a").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            assert!(!app.join(SESSION_DIR).join(agent).join("friend-a").exists());
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/settings/note.txt")
+                    .is_file()
+            );
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/sessions/profile.sb")
+                    .is_file()
+            );
+        }
+    }
+
+    fn paths_overlap_test(a: &Path, b: &Path) -> bool {
+        a == b || a.starts_with(b) || b.starts_with(a)
+    }
+
+    #[test]
+    fn legacy_layout_with_only_probe_and_session_artifacts_erases_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let app = home.join(".config/batonly");
+        let provider = home.join(".config/batonly-provider");
+        let friend = "friend-a";
+        let other = "friend-b";
+        fs::create_dir_all(app.join("box-probes/reports")).unwrap();
+        fs::create_dir_all(provider.join("connector")).unwrap();
+        fs::write(app.join("box-probes/reports/report.json"), b"owner").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            for (id, marker) in [(friend, "a"), (other, "b")] {
+                let settings = app
+                    .join(SESSION_DIR)
+                    .join(agent)
+                    .join(id)
+                    .join("task-1/settings");
+                fs::create_dir_all(&settings).unwrap();
+                fs::write(settings.join("note.txt"), marker.as_bytes()).unwrap();
+            }
+        }
+        owner_only(&home);
+
+        // The app folder holds only probe and session artifacts: both the
+        // live writer and the friend erase must resolve it as the box root.
+        let writer_root = box_app_data_dir_in(&provider, None, Some(home.as_path())).unwrap();
+        let erase_root =
+            crate::box_paths::box_data_dir_in(&provider, None, Some(home.as_path())).unwrap();
+        assert_eq!(writer_root, app);
+        assert_eq!(erase_root, app);
+
+        erase_friend_box_sessions(&erase_root, friend).unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            assert!(!app.join(SESSION_DIR).join(agent).join(friend).exists());
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join(other)
+                    .join("task-1/settings/note.txt")
+                    .is_file()
+            );
+        }
+        assert!(app.join("box-probes/reports/report.json").is_file());
+        assert!(!provider.join(SESSION_DIR).exists());
+    }
 }
