@@ -20,6 +20,9 @@ use tokio::sync::{OwnedMutexGuard, RwLock, watch};
 /// The default grace period between a graceful stop and a forced kill, and
 /// between a forced kill and giving up on the runner's exit notification.
 const DEFAULT_STOP_GRACE: Duration = Duration::from_millis(250);
+/// How long after a forced stop/timeout kill to wait for the runner to confirm
+/// its whole process tree is gone before returning the task record.
+const CLEANUP_WAIT: Duration = Duration::from_secs(20);
 
 const DEFAULT_MAX_ATTACHMENT_FILES: usize = 32;
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
@@ -189,6 +192,14 @@ pub enum TaskError {
     Record(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Whether a runner error reports that process-tree cleanup did not confirm
+/// the task's descendants gone (as opposed to the ordinary timeout/cancel
+/// result the runner returns after a clean stop).
+fn reports_cleanup_failure(error: &TaskError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("cleanup") || text.contains("process tree") || text.contains("descendant")
 }
 
 type TaskKey = (String, String);
@@ -683,7 +694,23 @@ impl BoxTaskRun {
                 if let Err(err) = self.inner.runner.terminate_group(&run_request, true).await {
                     record.error = Some(format!("timeout cleanup: {err}"));
                 }
-                let _ = tokio::time::timeout(self.inner.stop_grace, &mut wait_fut).await;
+                match tokio::time::timeout(CLEANUP_WAIT, &mut wait_fut).await {
+                    Ok(Err(err)) if reports_cleanup_failure(&err) => {
+                        let detail = err.to_string();
+                        record.error = Some(match record.error.take() {
+                            Some(previous) => format!("{previous}; timeout cleanup: {detail}"),
+                            None => format!("timeout cleanup: {detail}"),
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        let detail = "timeout cleanup did not finish in time".to_owned();
+                        record.error = Some(match record.error.take() {
+                            Some(previous) => format!("{previous}; {detail}"),
+                            None => detail,
+                        });
+                    }
+                }
             }
             Chosen::Stop(StopMode::Stop) => {
                 match self.inner.runner.terminate_group(&run_request, false).await {
@@ -704,8 +731,16 @@ impl BoxTaskRun {
                                 {
                                     record.error = Some(format!("stop cleanup: {err}"));
                                 }
-                                let _ = tokio::time::timeout(self.inner.stop_grace, &mut wait_fut)
-                                    .await;
+                                match tokio::time::timeout(CLEANUP_WAIT, &mut wait_fut).await {
+                                    Ok(Err(err)) if reports_cleanup_failure(&err) => {
+                                        record.error = Some(format!("stop cleanup: {err}"));
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => {
+                                        record.error =
+                                            Some("stop cleanup did not finish in time".to_owned());
+                                    }
+                                }
                             }
                         }
                     }
@@ -720,7 +755,19 @@ impl BoxTaskRun {
                 if let Err(err) = self.inner.runner.terminate_group(&run_request, true).await {
                     record.error = Some(format!("kill cleanup: {err}"));
                 }
-                let _ = tokio::time::timeout(self.inner.stop_grace, &mut wait_fut).await;
+                match tokio::time::timeout(CLEANUP_WAIT, &mut wait_fut).await {
+                    Ok(Err(err)) if reports_cleanup_failure(&err) => {
+                        record.error = Some(format!("kill cleanup: {err}"));
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        let detail = "kill cleanup did not finish in time".to_owned();
+                        record.error = Some(match record.error.take() {
+                            Some(previous) => format!("{previous}; {detail}"),
+                            None => detail,
+                        });
+                    }
+                }
             }
         }
 

@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -189,17 +190,29 @@ fn process_tree_helper() {
             fs::write(log.join("child.pid"), std::process::id().to_string())
                 .expect("write child pid");
             spawn_role("grandchild");
+            exec_term_ignoring_shell();
         }
         "grandchild" => {
             rustix::process::setsid().expect("grandchild setsid");
             fs::write(log.join("grandchild.pid"), std::process::id().to_string())
                 .expect("write grandchild pid");
+            exec_term_ignoring_shell();
         }
         other => panic!("unknown helper role {other}"),
     }
     loop {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn exec_term_ignoring_shell() -> ! {
+    let error = Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; while :; do /bin/sleep 1; done"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .exec();
+    panic!("exec term-ignoring shell: {error}");
 }
 
 #[tokio::test]
@@ -301,4 +314,98 @@ async fn normal_exit_cleanup_kills_leftover_children_and_keeps_success() {
         process_alive(unrelated.pid()),
         "unrelated process was killed"
     );
+}
+
+#[tokio::test]
+async fn stop_graceful_kills_setsid_descendants() {
+    let fixture = Fixture::new();
+    let unrelated = Unrelated::spawn();
+    let runner = Fixture::runner();
+    let request = fixture.request(Duration::from_secs(30));
+    let running = runner.start_task(&request).expect("start task");
+    let control = running.control();
+    assert!(wait_for_file(&fixture.capture.join("child.pid")).await);
+    assert!(wait_for_file(&fixture.capture.join("grandchild.pid")).await);
+    let root_pid = read_pid(&fixture.capture.join("root.pid"));
+    let child_pid = read_pid(&fixture.capture.join("child.pid"));
+    let grandchild_pid = read_pid(&fixture.capture.join("grandchild.pid"));
+    control.stop();
+    let error = running.wait().await.expect_err("stop fails the run");
+    let record = error.record().expect("stop record");
+    assert_eq!(record.status, RunStatus::Cancelled);
+    assert!(!process_alive(root_pid), "root survived stop");
+    assert!(!process_alive(child_pid), "child survived stop");
+    assert!(!process_alive(grandchild_pid), "grandchild survived stop");
+    assert!(process_alive(unrelated.pid()), "unrelated killed");
+}
+
+#[tokio::test]
+async fn normal_exit_kills_reparented_own_session_child_and_grandchild() {
+    let fixture = Fixture::new();
+    let unrelated = Unrelated::spawn();
+    let cap = fixture.capture.to_str().expect("capture path");
+    let cap_q = sh_quote(cap);
+    let exe_q = sh_quote(
+        std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("exe path"),
+    );
+    fixture.write_raw_cli(&format!(
+        "printf '%s' \"$$\" > {cap_q}/root.pid\n\
+         /usr/bin/env BATONLY_PROCESS_TREE_ROLE=child BATONLY_PROCESS_TREE_LOG={cap_q} {exe_q} process_tree_helper --exact --nocapture >/dev/null 2>&1 &\n\
+         while [ ! -s {cap_q}/child.pid ]; do /bin/sleep 0.02; done\n\
+         while [ ! -s {cap_q}/grandchild.pid ]; do /bin/sleep 0.02; done\n\
+         /bin/sleep 1\n\
+         printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}}'\n\
+         exit 0"
+    ));
+    let runner = Fixture::runner();
+    let result = runner
+        .run_task(fixture.request(Duration::from_secs(30)))
+        .await
+        .expect("normal exit succeeds");
+    assert_eq!(result.record.status, RunStatus::Completed);
+    let root_pid = read_pid(&fixture.capture.join("root.pid"));
+    let child_pid = read_pid(&fixture.capture.join("child.pid"));
+    let grandchild_pid = read_pid(&fixture.capture.join("grandchild.pid"));
+    assert!(!process_alive(root_pid), "root {root_pid} still running");
+    assert!(
+        !process_alive(child_pid),
+        "own-session child {child_pid} survived parent exit"
+    );
+    assert!(
+        !process_alive(grandchild_pid),
+        "own-session grandchild {grandchild_pid} survived parent exit"
+    );
+    assert!(process_alive(unrelated.pid()), "unrelated killed");
+}
+
+#[tokio::test]
+async fn dropping_wait_after_stop_kills_own_group_child() {
+    let fixture = Fixture::new();
+    let unrelated = Unrelated::spawn();
+    let runner = Fixture::runner();
+    let running = runner
+        .start_task(&fixture.request(Duration::from_secs(30)))
+        .expect("start");
+    let control = running.control();
+    assert!(wait_for_file(&fixture.capture.join("child.pid")).await);
+    assert!(wait_for_file(&fixture.capture.join("grandchild.pid")).await);
+    let root_pid = read_pid(&fixture.capture.join("root.pid"));
+    let child_pid = read_pid(&fixture.capture.join("child.pid"));
+    let grandchild_pid = read_pid(&fixture.capture.join("grandchild.pid"));
+    control.stop();
+    let _ = tokio::time::timeout(Duration::from_millis(1), running.wait()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!process_alive(root_pid), "root survived drop");
+    assert!(
+        !process_alive(child_pid),
+        "own-group child {child_pid} survived drop after stop"
+    );
+    assert!(
+        !process_alive(grandchild_pid),
+        "grandchild {grandchild_pid} survived drop after stop"
+    );
+    assert!(process_alive(unrelated.pid()), "unrelated killed");
 }
