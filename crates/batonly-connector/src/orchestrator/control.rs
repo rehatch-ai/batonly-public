@@ -1917,11 +1917,16 @@ impl Orchestrator {
         }
     }
 
-    /// Queue `grant.issue` for `grant` if its row is not queued, then flush.
+    /// Queue `grant.issue` for `grant` if its row is not queued, and wait
+    /// until it is sealed: the cards sent after it must take later `seq`s.
     async fn queue_grant_issue(&self, grant: Grant) -> Result<(), OrchestratorError> {
         let m = Self::grant_issue_message(grant);
         self.inner.store.enqueue_if_absent(self.now(), &[m])?;
-        self.flush().await;
+        // A plain flush returns at once when another pass holds the lock;
+        // the card sent right after this could then be sealed with an
+        // earlier seq than the grant and reach the peer first, which has
+        // no grant yet and drops it.
+        self.flush_and_wait().await;
         Ok(())
     }
 

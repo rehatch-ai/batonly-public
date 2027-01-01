@@ -120,6 +120,14 @@ const ENTRIES: Record<string, Entry> = {
     fix: "check_again",
     copy: true,
   },
+  // An installed connector older than the app's Beta Terms refuses the terms record the app saved (the log line
+  // `terms::NOT_AGREED`, read by `start_error.rs` as `connector_needs_update`). Say why, and that it needs updating.
+  connector_needs_update: {
+    title: "Sharing couldn't start",
+    cause:
+      "The part of Batonly that shares your agent is older than this app and doesn't know the current Beta Terms, so sharing can't start. Run batonly update in a terminal, then restart sharing, and check again.",
+    fix: "check_again",
+  },
   // The wait for sharing to start ran out with no reason read.
   start_timed_out: {
     title: "Sharing is taking a while",

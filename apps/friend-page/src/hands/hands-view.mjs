@@ -38,6 +38,7 @@ import { mountPass } from '../glove/pass-view.mjs';
 import { createAnnouncer } from './announce.mjs';
 import { COPIED, COPIED_MS, COPY_DETAILS, staysWithYou } from './card-causes.mjs';
 import { MOMENT, moment as momentOf } from './moment.mjs';
+import { OFF_AFTER_MS } from '../list/settings.mjs';
 import { listWords } from '../list/strings.mjs';
 import { agoText } from '../list/when.mjs';
 import { forgetsLine as forgetsWords, handsWords } from './strings.mjs';
@@ -122,6 +123,8 @@ export function mountHands(container, {
   let uploadKey = null; // the upload element's last drawn content
   let noAnswer = null; // a pass that got no answer in time (C53): {msg, sent}, the message and its `sent` task
   let noAnswerTimer = null;
+  let passOffTimer = null; // a first pass waiting before answer: no off words until this wait is over
+  let passOffSettled = false;
   let endedCard = endedBefore === true; // this card had ended when it was passed again: a refused retry keeps its button
   let startAnotherEl = null; // the "Start another card" button while it is drawn
   let startAnotherSeen = false; // it was brought into view when it came, and has not gone since
@@ -576,10 +579,37 @@ export function mountHands(container, {
     uploadEl.hidden = false;
   }
 
+  // A first pass still on its way to the owner's computer is not shown as an off agent: the off words wait the
+  // same short time the list waits for an answer (OFF_AFTER_MS) and then show, truthful, if the pass is still waiting.
+  function settlePassOff() {
+    const waiting = current?.state === 'waiting' && current?.reason === 'owner_off' && current?.passWaiting === true;
+    if (!waiting) {
+      clearPassOffTimer();
+      passOffSettled = false;
+      return;
+    }
+    if (passOffSettled || passOffTimer !== null) return;
+    passOffTimer = setTimeout(() => {
+      passOffTimer = null;
+      if (current?.state === 'waiting' && current?.reason === 'owner_off' && current?.passWaiting === true) {
+        passOffSettled = true;
+        draw();
+      }
+    }, OFF_AFTER_MS);
+    passOffTimer?.unref?.();
+  }
+
+  function clearPassOffTimer() {
+    if (passOffTimer === null) return;
+    clearTimeout(passOffTimer);
+    passOffTimer = null;
+  }
+
   function draw() {
     const focusWasIn = isIn(doc.activeElement, root);
     const wasKey = `${m?.kind}:${current?.id}:${current?.state}`;
-    m = momentOf(current, { ownerName: name, paused: isPaused, pieceTitle: card?.pieceTitle ?? null, refused: current ? null : refusal, noAnswer: !current && noAnswer !== null });
+    settlePassOff();
+    m = momentOf(current, { ownerName: name, paused: isPaused, pieceTitle: card?.pieceTitle ?? null, refused: current ? null : refusal, noAnswer: !current && noAnswer !== null, passSettled: passOffSettled });
     if (current && current.state !== SENT) endedCard = false; // the card has a task again: its state says
     if (!current && refusal && endedCard && !staysWithYou(refusal.code)) m = { ...m, startAnother: true };
     if (unlocked && m.passAgain) m = { ...m, editable: true, passAgain: false };
@@ -799,6 +829,7 @@ export function mountHands(container, {
     },
     destroy() {
       clearTimeout(noAnswerTimer);
+      clearPassOffTimer();
       clearLastPieceTimer();
       // X12c: a pass still uploading is cancelled first (the channel stops it, deletes any uploaded blob and keeps
       // no reply for the closed table).

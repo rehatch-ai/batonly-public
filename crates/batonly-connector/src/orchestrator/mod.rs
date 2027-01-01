@@ -1650,6 +1650,14 @@ impl Orchestrator {
         }
     }
 
+    /// Tests: hold the flush lock so a caller that must wait for its
+    /// payload to be sealed can be observed while the lock is taken.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub async fn hold_flush_lock_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.flush_lock.lock().await
+    }
+
     /// One pass over the queued payloads, under `flush_lock`.
     async fn flush_pass(&self) {
         let Ok(pending) = self.inner.store.pending_outbound() else {
