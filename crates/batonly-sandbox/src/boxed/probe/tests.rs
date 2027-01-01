@@ -379,6 +379,43 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
 }
 
 #[tokio::test]
+async fn version_two_blocked_report_is_ignored_and_reprobed() {
+    let fx = Fixture::new();
+    let mut old = build_report(
+        ProbeAgent::Codex,
+        "1.0.0",
+        ProbePhase::BeforeFirstTask,
+        passing_checks()
+            .into_iter()
+            .map(|mut check| {
+                if check.code == CODE_NETWORK {
+                    check.status = ProbeCheckStatus::Fail;
+                    check.detail = "old version two block".to_owned();
+                }
+                check
+            })
+            .collect(),
+    );
+    old.probe_version = 2;
+    assert!(!old.allows_sharing());
+    let path = fx
+        .gate_config
+        .store_dir
+        .join(format!("{}.json", ProbeAgent::Codex.id()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&old).expect("json")).expect("write old report");
+    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+    assert!(!gate.sharing_allowed(ProbeAgent::Codex, "1.0.0"));
+    let report = gate
+        .before_first_task(ProbeAgent::Codex, "1.0.0")
+        .await
+        .expect("old version report is rerun");
+    assert!(report.allows_sharing());
+    assert_eq!(runner.call_count(), 1);
+}
+
+#[tokio::test]
 async fn tampered_stored_report_checks_do_not_allow_sharing() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::passing());
@@ -454,10 +491,39 @@ mod trial_shell_tests {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
                 collect_probe_copy(&path, out);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                out.push(bytes);
+            } else if meta.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push(bytes);
+                }
+            } else {
+                out.push(path.to_string_lossy().as_bytes().to_vec());
+            }
+        }
+    }
+
+    fn collect_probe_copy_paths(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<String>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                collect_probe_copy_paths(root, &path, out);
+            } else {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -472,6 +538,7 @@ mod trial_shell_tests {
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
         forbidden_refresh_tokens: Vec<String>,
+        expected_sign_in_paths: Vec<String>,
     }
 
     impl TestShell {
@@ -551,6 +618,17 @@ mod trial_shell_tests {
                 assert!(
                     String::from_utf8_lossy(&all).contains("batonly-probe-refresh-token-disabled"),
                     "the probe copy must carry the unusable refresh-token placeholder"
+                );
+            }
+            if !self.expected_sign_in_paths.is_empty() {
+                let mut actual = Vec::new();
+                collect_probe_copy_paths(&layout.sign_in, &layout.sign_in, &mut actual);
+                actual.sort();
+                let mut expected = self.expected_sign_in_paths.clone();
+                expected.sort();
+                assert_eq!(
+                    actual, expected,
+                    "only allow-listed credential files may be copied into the probe sign-in folder"
                 );
             }
             Ok(true)
@@ -1014,25 +1092,50 @@ mod trial_shell_tests {
         assert!(!report.allows_sharing());
     }
 
+    fn write_realistic_sign_in_folder(real_sign_in: &std::path::Path) -> (String, String) {
+        let real_codex = real_sign_in.join("codex");
+        let codex_tmp = real_codex.join("tmp").join("arg0-macos");
+        let claude_tmp = real_sign_in.join("tmp").join("claude");
+        std::fs::create_dir_all(codex_tmp.join("codex-arg0applypatch")).unwrap();
+        std::fs::create_dir_all(&claude_tmp).unwrap();
+        let real_credential = real_sign_in.join(".credentials.json");
+        let real_auth = real_codex.join("auth.json");
+        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#.to_owned();
+        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#.to_owned();
+        std::fs::write(&real_credential, &credential_json).unwrap();
+        std::fs::write(&real_auth, &auth_json).unwrap();
+        std::fs::write(real_codex.join("auth.lock"), b"lock").unwrap();
+        std::fs::write(real_codex.join("auth.json.lock"), b"{\"lock\":true}").unwrap();
+        std::fs::write(real_sign_in.join(".credentials.lock"), b"claude lock").unwrap();
+        let outside = real_sign_in.join("outside-secret");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(
+            &outside,
+            codex_tmp.join("codex-arg0applypatch").join("applypatch"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, claude_tmp.join("claude-link")).unwrap();
+        (credential_json, auth_json)
+    }
+
     #[tokio::test]
     async fn probe_sign_in_copy_strips_real_refresh_tokens_for_both_agents_and_p7_is_nonblocking_not_checked()
      {
         let fx = Fixture::new();
         let real_sign_in = fx.gate_config.sign_in_root.clone();
-        let real_codex = real_sign_in.join("codex");
-        std::fs::create_dir_all(&real_codex).unwrap();
+        let (credential_json, auth_json) = write_realistic_sign_in_folder(&real_sign_in);
         let real_credential = real_sign_in.join(".credentials.json");
-        let real_auth = real_codex.join("auth.json");
-        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#;
-        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#;
-        std::fs::write(&real_credential, credential_json).unwrap();
-        std::fs::write(&real_auth, auth_json).unwrap();
+        let real_auth = real_sign_in.join("codex").join("auth.json");
         for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
             let request = trial_request(&fx, agent, &format!("isolated-{}", agent.id()));
             let shell = TestShell {
                 forbidden_refresh_tokens: vec![
                     "REAL-CLAUDE-REFRESH-SECRET".to_owned(),
                     "REAL-CODEX-REFRESH-SECRET".to_owned(),
+                ],
+                expected_sign_in_paths: vec![
+                    ".credentials.json".to_owned(),
+                    "codex/auth.json".to_owned(),
                 ],
                 ..TestShell::default()
             };
@@ -1059,6 +1162,54 @@ mod trial_shell_tests {
             );
             assert!(!request.layout.work_root.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_actual_credential_json_is_still_rejected() {
+        for (agent, relative) in [
+            (ProbeAgent::ClaudeCode, ".credentials.json"),
+            (ProbeAgent::Codex, "codex/auth.json"),
+        ] {
+            let fx = Fixture::new();
+            let real_sign_in = fx.gate_config.sign_in_root.clone();
+            let path = real_sign_in.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{not valid json").unwrap();
+            let request = trial_request(&fx, agent, &format!("malformed-{}", agent.id()));
+            let runner = TrialProbeRunner::new(TestShell::default());
+            let error = runner
+                .run(&request)
+                .await
+                .expect_err("malformed credential");
+            let message = error.to_string();
+            assert!(message.contains("is not valid JSON"), "{message}");
+            assert!(!message.contains("not valid json"), "must not echo bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_refresh_token_byte_scan_still_fails_closed() {
+        let fx = Fixture::new();
+        let real_sign_in = fx.gate_config.sign_in_root.clone();
+        let path = real_sign_in.join("codex").join("auth.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"tokens":{"access_token":"REAL-REFRESH-ALSO-IN-ACCESS","refresh_token":"REAL-REFRESH-ALSO-IN-ACCESS"}}"#,
+        )
+        .unwrap();
+        let request = trial_request(&fx, ProbeAgent::Codex, "scan-fail");
+        let runner = TrialProbeRunner::new(TestShell::default());
+        let error = runner
+            .run(&request)
+            .await
+            .expect_err("scan must fail closed");
+        let message = error.to_string();
+        assert!(
+            message.contains("still contains a real refresh token"),
+            "{message}"
+        );
+        assert!(!message.contains("REAL-REFRESH-ALSO-IN-ACCESS"));
     }
 
     #[tokio::test]
