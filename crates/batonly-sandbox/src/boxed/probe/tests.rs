@@ -449,6 +449,7 @@ mod trial_shell_tests {
     use super::*;
 
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)]
     struct TestShell {
         keychain: Mutex<HashMap<String, String>>,
         fail_ready: bool,
