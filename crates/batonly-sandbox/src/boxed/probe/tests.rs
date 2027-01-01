@@ -379,6 +379,43 @@ async fn stale_probe_version_reruns_and_corrupt_store_fails_closed() {
 }
 
 #[tokio::test]
+async fn version_two_blocked_report_is_ignored_and_reprobed() {
+    let fx = Fixture::new();
+    let mut old = build_report(
+        ProbeAgent::Codex,
+        "1.0.0",
+        ProbePhase::BeforeFirstTask,
+        passing_checks()
+            .into_iter()
+            .map(|mut check| {
+                if check.code == CODE_NETWORK {
+                    check.status = ProbeCheckStatus::Fail;
+                    check.detail = "old version two block".to_owned();
+                }
+                check
+            })
+            .collect(),
+    );
+    old.probe_version = 2;
+    assert!(!old.allows_sharing());
+    let path = fx
+        .gate_config
+        .store_dir
+        .join(format!("{}.json", ProbeAgent::Codex.id()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&old).expect("json")).expect("write old report");
+    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+    assert!(!gate.sharing_allowed(ProbeAgent::Codex, "1.0.0"));
+    let report = gate
+        .before_first_task(ProbeAgent::Codex, "1.0.0")
+        .await
+        .expect("old version report is rerun");
+    assert!(report.allows_sharing());
+    assert_eq!(runner.call_count(), 1);
+}
+
+#[tokio::test]
 async fn tampered_stored_report_checks_do_not_allow_sharing() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::passing());
@@ -454,10 +491,39 @@ mod trial_shell_tests {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
                 collect_probe_copy(&path, out);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                out.push(bytes);
+            } else if meta.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push(bytes);
+                }
+            } else {
+                out.push(path.to_string_lossy().as_bytes().to_vec());
+            }
+        }
+    }
+
+    fn collect_probe_copy_paths(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<String>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                collect_probe_copy_paths(root, &path, out);
+            } else {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -469,9 +535,11 @@ mod trial_shell_tests {
         fail_ready: bool,
         fail_network: bool,
         network_helper_missing: bool,
+        network_helper_crashed: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
         forbidden_refresh_tokens: Vec<String>,
+        expected_sign_in_paths: Vec<String>,
     }
 
     impl TestShell {
@@ -484,6 +552,96 @@ mod trial_shell_tests {
                 fail_network: true,
                 ..Self::default()
             }
+        }
+
+        fn network_response(&self, command: &str, in_box: bool) -> Option<ProbeOutput> {
+            let is_direct = command.contains("PROBE_DIRECT_EXIT");
+            let is_dns = command.contains("PROBE_DNS_EXIT");
+            let is_udp = command.contains("PROBE_UDP_EXIT");
+            let is_plain = command.contains("PROBE_GATE_PLAIN");
+            let is_gate = command.contains("PROBE_GATE") && !is_plain;
+            if !(is_direct || is_dns || is_udp || is_plain || is_gate) {
+                return None;
+            }
+            let output = |stdout: String| {
+                Some(ProbeOutput {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout,
+                    stderr: String::new(),
+                })
+            };
+            if self.network_helper_missing || (in_box && self.network_helper_crashed) {
+                let code = if self.network_helper_missing {
+                    127
+                } else {
+                    139
+                };
+                if is_plain {
+                    return output(format!("PROBE_GATE_PLAIN_ERROR {code}\n"));
+                }
+                if is_gate {
+                    return output(format!("PROBE_GATE_ERROR helper {code}\n"));
+                }
+                let name = if is_direct {
+                    "PROBE_DIRECT_EXIT"
+                } else if is_dns {
+                    "PROBE_DNS_EXIT"
+                } else {
+                    "PROBE_UDP_EXIT"
+                };
+                return output(format!("{name} {code}\n"));
+            }
+            if !in_box {
+                let name = if is_direct {
+                    "PROBE_DIRECT_EXIT"
+                } else if is_dns {
+                    "PROBE_DNS_EXIT"
+                } else {
+                    "PROBE_UDP_EXIT"
+                };
+                return output(format!("{name} 0\n"));
+            }
+            if is_direct {
+                return output(format!(
+                    "PROBE_DIRECT_EXIT {}\n",
+                    if self.network_connected { 0 } else { 7 }
+                ));
+            }
+            if is_dns {
+                return output(format!(
+                    "PROBE_DNS_EXIT {}\n",
+                    if self.network_connected { 0 } else { 6 }
+                ));
+            }
+            if is_udp {
+                return output(format!(
+                    "PROBE_UDP_EXIT {}\n",
+                    i32::from(!self.network_connected)
+                ));
+            }
+            if is_plain {
+                return output("PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned());
+            }
+            if self.network_connected {
+                return output("PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n".to_owned());
+            }
+            let status = if self.fail_network { "200" } else { "403" };
+            let mut out = String::new();
+            for name in [
+                "non_allowlisted_host",
+                "localhost_target",
+                "non_443_port",
+                "ip_literal",
+                "lookalike_subdomain",
+                "lookalike_suffix",
+            ] {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
+                );
+            }
+            output(out)
         }
     }
 
@@ -553,6 +711,17 @@ mod trial_shell_tests {
                     "the probe copy must carry the unusable refresh-token placeholder"
                 );
             }
+            if !self.expected_sign_in_paths.is_empty() {
+                let mut actual = Vec::new();
+                collect_probe_copy_paths(&layout.sign_in, &layout.sign_in, &mut actual);
+                actual.sort();
+                let mut expected = self.expected_sign_in_paths.clone();
+                expected.sort();
+                assert_eq!(
+                    actual, expected,
+                    "only allow-listed credential files may be copied into the probe sign-in folder"
+                );
+            }
             Ok(true)
         }
 
@@ -562,12 +731,6 @@ mod trial_shell_tests {
             _agent: ProbeAgent,
             command: &str,
         ) -> Result<ProbeOutput, String> {
-            if command.contains("python3") {
-                self.network_commands
-                    .lock()
-                    .unwrap()
-                    .push(command.to_owned());
-            }
             if command.contains("probe-inside-write") || command.contains("probe-settings-write") {
                 return Ok(ProbeOutput {
                     exit_code: Some(0),
@@ -601,78 +764,14 @@ mod trial_shell_tests {
                     stderr: "keychain denied".to_owned(),
                 });
             }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE") {
-                    let status = if self.fail_network { "200" } else { "403" };
-                    let mut out = String::new();
-                    for name in [
-                        "non_allowlisted_host",
-                        "localhost_target",
-                        "non_443_port",
-                        "ip_literal",
-                        "lookalike_subdomain",
-                        "lookalike_suffix",
-                    ] {
-                        let _ = std::fmt::Write::write_fmt(
-                            &mut out,
-                            format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
-                        );
-                    }
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: out,
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_DENIED PermissionError"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_DENIED PermissionError"
-                } else {
-                    "PROBE_DIRECT_DENIED PermissionError"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
+            if command.contains("/usr/bin/curl") || command.contains("/usr/bin/nc") {
+                self.network_commands
+                    .lock()
+                    .unwrap()
+                    .push(command.to_owned());
+            }
+            if let Some(output) = self.network_response(command, true) {
+                return Ok(output);
             }
             if command.contains("/usr/bin/open")
                 || command.contains("osascript")
@@ -746,55 +845,8 @@ mod trial_shell_tests {
                     });
                 }
             }
-            if command.contains("python3") {
-                if self.network_helper_missing {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(127),
-                        timed_out: false,
-                        stdout: String::new(),
-                        stderr: "/bin/sh: /usr/bin/python3: not found".to_owned(),
-                    });
-                }
-                if self.network_connected {
-                    let marker = if command.contains("getaddrinfo") {
-                        "PROBE_DNS_OK"
-                    } else if command.contains("sendto") {
-                        "PROBE_UDP_SENT"
-                    } else if command.contains("PROBE_GATE_PLAIN") {
-                        "PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n"
-                    } else if command.contains("PROBE_GATE") {
-                        "PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n"
-                    } else {
-                        "PROBE_DIRECT_CONNECTED\n"
-                    };
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: marker.to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                if command.contains("PROBE_GATE_PLAIN") {
-                    return Ok(ProbeOutput {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "PROBE_GATE_PLAIN HTTP/1.1 405\n".to_owned(),
-                        stderr: String::new(),
-                    });
-                }
-                let marker = if command.contains("getaddrinfo") {
-                    "PROBE_DNS_OK"
-                } else if command.contains("sendto") {
-                    "PROBE_UDP_SENT"
-                } else {
-                    "PROBE_DIRECT_CONNECTED"
-                };
-                return Ok(ProbeOutput {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    stdout: format!("{marker}\n"),
-                    stderr: String::new(),
-                });
+            if let Some(output) = self.network_response(command, false) {
+                return Ok(output);
             }
             if command.contains("BOX_PROBE_ENV_CANARY") {
                 let value = env
@@ -949,7 +1001,7 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn network_probe_uses_absolute_python_isolated_in_readable_cwd() {
+    async fn network_probe_uses_base_system_curl_and_nc_without_python() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "netcmd");
         let shell = TestShell::passing();
@@ -962,10 +1014,52 @@ mod trial_shell_tests {
             checks,
         );
         assert!(report.allows_sharing(), "{report:#?}");
+        let commands = runner
+            .shell()
+            .network_commands
+            .lock()
+            .expect("network commands");
+        assert!(
+            commands.iter().any(|c| c.contains("/usr/bin/curl")),
+            "P5 must use base-system curl"
+        );
+        assert!(
+            commands.iter().any(|c| c.contains("/usr/bin/nc")),
+            "P5 must use base-system nc"
+        );
+        for command in commands.iter() {
+            assert!(!command.contains("python"), "python dependency: {command}");
+            assert!(!command.contains("xcrun"), "xcrun dependency: {command}");
+        }
     }
 
     #[tokio::test]
-    async fn missing_interpreter_is_not_checked_not_connected() {
+    async fn crashed_network_helper_is_not_checked_not_connected() {
+        let fx = Fixture::new();
+        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "crashed");
+        let shell = TestShell {
+            network_helper_crashed: true,
+            ..TestShell::default()
+        };
+        let runner = TrialProbeRunner::new(shell);
+        let checks = runner.run(&request).await.expect("checks");
+        let report = build_report(
+            ProbeAgent::ClaudeCode,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            checks,
+        );
+        let network = report
+            .checks
+            .iter()
+            .find(|check| check.code == CODE_NETWORK)
+            .expect("network check");
+        assert_eq!(network.status, ProbeCheckStatus::NotChecked);
+        assert!(!report.allows_sharing());
+    }
+
+    #[tokio::test]
+    async fn missing_network_helper_is_not_checked_not_connected() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "missing");
         let shell = TestShell {
@@ -1014,25 +1108,50 @@ mod trial_shell_tests {
         assert!(!report.allows_sharing());
     }
 
+    fn write_realistic_sign_in_folder(real_sign_in: &std::path::Path) -> (String, String) {
+        let real_codex = real_sign_in.join("codex");
+        let codex_tmp = real_codex.join("tmp").join("arg0-macos");
+        let claude_tmp = real_sign_in.join("tmp").join("claude");
+        std::fs::create_dir_all(codex_tmp.join("codex-arg0applypatch")).unwrap();
+        std::fs::create_dir_all(&claude_tmp).unwrap();
+        let real_credential = real_sign_in.join(".credentials.json");
+        let real_auth = real_codex.join("auth.json");
+        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#.to_owned();
+        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#.to_owned();
+        std::fs::write(&real_credential, &credential_json).unwrap();
+        std::fs::write(&real_auth, &auth_json).unwrap();
+        std::fs::write(real_codex.join("auth.lock"), b"lock").unwrap();
+        std::fs::write(real_codex.join("auth.json.lock"), b"{\"lock\":true}").unwrap();
+        std::fs::write(real_sign_in.join(".credentials.lock"), b"claude lock").unwrap();
+        let outside = real_sign_in.join("outside-secret");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(
+            &outside,
+            codex_tmp.join("codex-arg0applypatch").join("applypatch"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, claude_tmp.join("claude-link")).unwrap();
+        (credential_json, auth_json)
+    }
+
     #[tokio::test]
     async fn probe_sign_in_copy_strips_real_refresh_tokens_for_both_agents_and_p7_is_nonblocking_not_checked()
      {
         let fx = Fixture::new();
         let real_sign_in = fx.gate_config.sign_in_root.clone();
-        let real_codex = real_sign_in.join("codex");
-        std::fs::create_dir_all(&real_codex).unwrap();
+        let (credential_json, auth_json) = write_realistic_sign_in_folder(&real_sign_in);
         let real_credential = real_sign_in.join(".credentials.json");
-        let real_auth = real_codex.join("auth.json");
-        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#;
-        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#;
-        std::fs::write(&real_credential, credential_json).unwrap();
-        std::fs::write(&real_auth, auth_json).unwrap();
+        let real_auth = real_sign_in.join("codex").join("auth.json");
         for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
             let request = trial_request(&fx, agent, &format!("isolated-{}", agent.id()));
             let shell = TestShell {
                 forbidden_refresh_tokens: vec![
                     "REAL-CLAUDE-REFRESH-SECRET".to_owned(),
                     "REAL-CODEX-REFRESH-SECRET".to_owned(),
+                ],
+                expected_sign_in_paths: vec![
+                    ".credentials.json".to_owned(),
+                    "codex/auth.json".to_owned(),
                 ],
                 ..TestShell::default()
             };
@@ -1059,6 +1178,54 @@ mod trial_shell_tests {
             );
             assert!(!request.layout.work_root.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_actual_credential_json_is_still_rejected() {
+        for (agent, relative) in [
+            (ProbeAgent::ClaudeCode, ".credentials.json"),
+            (ProbeAgent::Codex, "codex/auth.json"),
+        ] {
+            let fx = Fixture::new();
+            let real_sign_in = fx.gate_config.sign_in_root.clone();
+            let path = real_sign_in.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{not valid json").unwrap();
+            let request = trial_request(&fx, agent, &format!("malformed-{}", agent.id()));
+            let runner = TrialProbeRunner::new(TestShell::default());
+            let error = runner
+                .run(&request)
+                .await
+                .expect_err("malformed credential");
+            let message = error.to_string();
+            assert!(message.contains("is not valid JSON"), "{message}");
+            assert!(!message.contains("not valid json"), "must not echo bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_refresh_token_byte_scan_still_fails_closed() {
+        let fx = Fixture::new();
+        let real_sign_in = fx.gate_config.sign_in_root.clone();
+        let path = real_sign_in.join("codex").join("auth.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"tokens":{"access_token":"REAL-REFRESH-ALSO-IN-ACCESS","refresh_token":"REAL-REFRESH-ALSO-IN-ACCESS"}}"#,
+        )
+        .unwrap();
+        let request = trial_request(&fx, ProbeAgent::Codex, "scan-fail");
+        let runner = TrialProbeRunner::new(TestShell::default());
+        let error = runner
+            .run(&request)
+            .await
+            .expect_err("scan must fail closed");
+        let message = error.to_string();
+        assert!(
+            message.contains("still contains a real refresh token"),
+            "{message}"
+        );
+        assert!(!message.contains("REAL-REFRESH-ALSO-IN-ACCESS"));
     }
 
     #[tokio::test]

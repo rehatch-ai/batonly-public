@@ -289,6 +289,21 @@ impl BoxTasks {
             .map_err(BoxTaskError::Control)
     }
 
+    /// Erase every box task artifact of a friend: durable history, task
+    /// records, results and work folders. An active task is stopped and
+    /// waited for before anything is removed.
+    ///
+    /// # Errors
+    ///
+    /// The id is unsafe, another running task service still has a live task
+    /// for the friend, or removing the data fails.
+    pub async fn erase_friend(&self, friend_id: &str) -> Result<(), BoxTaskError> {
+        self.control
+            .erase_friend(friend_id)
+            .await
+            .map_err(BoxTaskError::Control)
+    }
+
     /// List a friend's history newest first.
     ///
     /// # Errors

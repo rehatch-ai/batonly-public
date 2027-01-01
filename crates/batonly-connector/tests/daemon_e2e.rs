@@ -78,6 +78,12 @@ mod openclaw_fake;
 #[path = "daemon_e2e/erase_every_friend.rs"]
 mod erase_every_friend;
 
+// Boxed runtime and box task service: per-friend task data and sessions at
+// each exit.
+#[cfg(unix)]
+#[path = "daemon_e2e/box_erase_every_friend.rs"]
+mod box_erase_every_friend;
+
 // C53 (#1454): the app joins on an invite link.
 #[path = "daemon_e2e/app_joins_c53.rs"]
 mod app_joins_c53;
