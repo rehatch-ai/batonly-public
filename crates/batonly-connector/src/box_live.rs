@@ -122,11 +122,18 @@ pub(crate) fn erase_friend_box_sessions(box_root: &Path, friend_id: &str) -> Res
             Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                 return Err("the friend's box session path is not a plain folder".to_owned());
             }
-            Ok(_) => {
-                fs::remove_dir_all(&friend_dir).map_err(|err| {
-                    format!("the friend's box session folder could not be removed: {err}")
-                })?;
-            }
+            Ok(_) => match fs::remove_dir_all(&friend_dir) {
+                Ok(()) => {}
+                // Another erase of the same friend (the immediate one and
+                // the expiry pass can both run) already removed it: the
+                // sessions are gone, so this is done.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(format!(
+                        "the friend's box session folder could not be removed: {err}"
+                    ));
+                }
+            },
         }
     }
     Ok(())
