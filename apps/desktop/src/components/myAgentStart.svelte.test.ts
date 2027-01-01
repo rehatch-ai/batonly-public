@@ -176,8 +176,8 @@ describe("a working agent", () => {
     const { openFirst, openTurnOn } = show({ reads: { boxReady: async () => true, detect } });
     await settle();
     expect(q("my-agent-title")).toBeNull();
-    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
-    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
+    expect(text("my-agent-offers")).toBe("Share my agent");
     expect(detect).not.toHaveBeenCalled();
     await press("my-agent-offers");
     expect(openTurnOn).toHaveBeenCalledTimes(1);
