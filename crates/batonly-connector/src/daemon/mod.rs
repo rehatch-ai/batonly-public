@@ -10635,10 +10635,6 @@ async fn wait_runtime(
                     for l in crate::runtime::subscription::log_lines(&d) {
                         batonly_core::elog!("{l}");
                     }
-                    // C44 (Sam's choice B): said once, as the share starts.
-                    if let Some(note) = crate::runtime::subscription::share_note(&d) {
-                        batonly_core::elog!("{note}");
-                    }
                 }
                 return Ok(());
             }

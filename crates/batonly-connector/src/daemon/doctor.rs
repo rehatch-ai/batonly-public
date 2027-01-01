@@ -1117,34 +1117,15 @@ async fn detect_model_login(
         })
 }
 
-/// #525: a `WARN  Model login` per personal-subscription login the shared
-/// agent's model can use (`subscription_login_warning {provider}`, also as
-/// `code` and `params` in `--json`), with the fix; a `SKIP` naming what
-/// could not be checked; otherwise a pass, which says what this check can
-/// never see.
+/// #525: a `SKIP` naming what could not be checked; otherwise a pass, which
+/// says what this check can never see. A personal-subscription login is never
+/// a warning here (item 2456: Sam removed the subscription warning), so a
+/// login found adds no line.
 fn model_login(
     out: &mut Vec<Check>,
     d: &crate::runtime::subscription::Detection,
     cfg: &ConnectorConfig,
 ) {
-    use crate::runtime::subscription::{SUBSCRIPTION_LOGIN_FIX, SUBSCRIPTION_LOGIN_WARNING};
-    for l in &d.logins {
-        out.push(
-            Check::warn(
-                "Model login",
-                format!(
-                    "{SUBSCRIPTION_LOGIN_WARNING} {{provider={}}}: {}",
-                    l.provider,
-                    l.message()
-                ),
-                SUBSCRIPTION_LOGIN_FIX,
-            )
-            .with_code(
-                SUBSCRIPTION_LOGIN_WARNING,
-                vec![("provider", l.provider.as_str().to_owned())],
-            ),
-        );
-    }
     if !d.not_checked.is_empty() {
         out.push(Check::skip(
             "Model login",
@@ -3076,11 +3057,11 @@ mod tests {
         assert!(!out[0].detail.contains('\u{1b}'), "{:?}", out[0]);
     }
 
-    /// #525: a subscription login is a `WARN  Model login` with the code,
-    /// the provider value and the fix; none is a pass that names any file
-    /// it could not read. Nothing fails.
+    /// #525 + item 2456: a subscription login adds no `WARN Model login`
+    /// line and no warning code; what could not be checked stays a SKIP with
+    /// why, never a pass; nothing fails.
     #[tokio::test]
-    async fn a_subscription_login_is_a_warning_with_its_fix() {
+    async fn a_subscription_login_is_not_a_warning() {
         use crate::runtime::subscription::{Detection, SubscriptionLogin, SubscriptionProvider};
         let d = tempfile::tempdir().unwrap();
         let path = super::super::config_path(d.path());
@@ -3101,26 +3082,7 @@ mod tests {
         };
         let mut out = Vec::new();
         model_login(&mut out, &found, &cfg);
-        assert_eq!(out.len(), 1, "{out:?}");
-        assert_eq!((out[0].name, out[0].status), ("Model login", Status::Warn));
-        assert!(
-            out[0]
-                .detail
-                .starts_with("subscription_login_warning {provider=anthropic_claude}: the shared agent's model (anthropic) can use a Claude subscription login"),
-            "{out:?}"
-        );
-        assert_eq!(
-            out[0].fix,
-            "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription"
-        );
-        // The code, structured (for `--json`).
-        assert_eq!(
-            out[0].code,
-            Some(CheckCode {
-                code: "subscription_login_warning",
-                params: vec![("provider", "anthropic_claude".to_owned())],
-            })
-        );
+        assert!(out.is_empty(), "{out:?}");
         // What could not be checked is a SKIP with why, never a pass.
         let mut out = Vec::new();
         let unchecked = Detection::not_checked("/x/auth.json could not be read (bad)");
@@ -3146,7 +3108,8 @@ mod tests {
                 .ends_with("; not checked: the gateway's own environment"),
             "{out:?}"
         );
-        // The whole run: the shared Hermes home, on a Codex login.
+        // The whole run: the shared Hermes home, on a Codex login, adds no
+        // Model login warning line.
         let home = crate::runtime::hermes::profile::HermesHome::root_for(
             &super::super::connector_dir(d.path()),
             "research",
@@ -3160,10 +3123,12 @@ mod tests {
         .unwrap();
         let checks = run(&options(d.path(), None)).await;
         let w: Vec<&Check> = checks.iter().filter(|c| c.name == "Model login").collect();
-        assert_eq!(w.len(), 1, "{checks:?}");
-        assert_eq!(w[0].status, Status::Warn, "{checks:?}");
+        assert!(w.is_empty(), "{checks:?}");
         assert!(
-            w[0].detail.contains("{provider=openai_codex}"),
+            !checks.iter().any(|c| c.status == Status::Warn
+                && c.code
+                    .as_ref()
+                    .is_some_and(|k| k.code == "subscription_login_warning")),
             "{checks:?}"
         );
     }

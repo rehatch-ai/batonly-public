@@ -310,18 +310,6 @@ impl Shared {
                 json!({"per_person_usd": total, "daily_budget_usd": budget.to_string()}),
             ));
         }
-        if starter.newly {
-            let d = self.starter_login_detection().await;
-            for l in &d.logins {
-                warnings.push(warning(
-                    crate::runtime::subscription::SUBSCRIPTION_LOGIN_WARNING,
-                    json!({"provider": l.provider.as_str()}),
-                ));
-            }
-            if !d.not_checked.is_empty() || !d.limits.is_empty() {
-                warnings.push(warning("subscription_login_not_checked", json!({})));
-            }
-        }
         for p in loaded_skill_policies(&grant, self.skill_runs_in.as_ref()) {
             let id = p.agent.agent_id.as_str();
             if !p.never.is_empty() {

@@ -10,16 +10,15 @@ function section(md: string, heading: string): string {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-// Every code `connector doctor --json` can report: the table of "Connector doctor
-// codes" and `subscription_login_warning`, which "Connector warnings" documents
-// (doctor.rs `CODES` keeps the same five, and the count is checked below).
+// Every code `connector doctor --json` can report that the app shows: the table of "Connector doctor
+// codes". `subscription_login_warning` is listed under "Connector warnings" but is never shown in the app
+// (item 2456: Sam removed the subscription warning), so it has no sentence here.
 function docCodes(): string[] {
   const md = readFileSync(new URL("../../../../docs/protocol/errors.md", import.meta.url), "utf8");
   const rows = (sec: string) => [...sec.matchAll(/^\| `([a-z0-9_]+)` \|/gm)].map((m) => m[1] as string);
   const codes = rows(section(md, "## Connector doctor codes"));
   expect(codes.length).toBeGreaterThan(0);
-  expect(rows(section(md, "## Connector warnings"))).toContain("subscription_login_warning");
-  return [...codes, "subscription_login_warning"];
+  return codes;
 }
 
 describe("check words", () => {
@@ -56,19 +55,22 @@ describe("check words", () => {
     expect(rust).toContain(JSON.stringify(CODEX_INSTALLED_LINE));
   });
 
-  it("the subscription warning names no provider policy (item 2456)", () => {
-    const s = checkWords("subscription_login_warning");
-    expect(s).toBe("Your shared agent's model can use your own subscription sign-in. You can use an API key for that model instead.");
-    expect(s).not.toMatch(/terms|policy|rules|allow|subscription is meant|own use/i);
+  it("has no words for the subscription warning (item 2456: removed from the app)", () => {
+    expect(CHECK_CODES).not.toContain("subscription_login_warning");
+    expect(checkWords("subscription_login_warning")).not.toMatch(/subscription/i);
   });
 
-  it("covers as many codes as the doctor reports", () => {
+  it("covers as many codes as the doctor reports, except the hidden subscription warning", () => {
     const rust = readFileSync(new URL("../../../../crates/batonly-connector/src/daemon/doctor.rs", import.meta.url), "utf8");
     const m = /pub const CODES: &\[&str\] = &\[([^\]]*)\];/.exec(rust);
-    const n = (m?.[1] ?? "").split(",").filter((x) => x.trim() !== "").length;
-    expect(n).toBeGreaterThan(0);
+    const names = (m?.[1] ?? "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => x !== "");
+    const shown = names.filter((x) => !x.includes("SUBSCRIPTION_LOGIN_WARNING"));
+    expect(shown.length).toBeGreaterThan(0);
     // A size check, not a name check: when the doctor list grows, the doc rows and sentences must grow with it.
-    expect(n).toBe(docCodes().length);
+    expect(shown.length).toBe(docCodes().length);
   });
 
   it("every code gives a plain sentence with no code, path or program text", () => {

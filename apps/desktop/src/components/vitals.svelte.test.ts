@@ -3,6 +3,7 @@
 // Opt-in usage counts (G22b #1228): the one question, the Settings switch,
 // "What was sent", and the setup-flow event points.
 
+import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +89,10 @@ describe("the one question", () => {
     expect(q("vitals-never")?.textContent).toContain("Your tasks or files, the names of your agents, devices or the people you pair with");
     expect(q("vitals-never")?.textContent).not.toContain("internet address");
     expect(q("vitals-ip")?.textContent).toContain("does not store it");
+  });
+  it("spaces the paragraphs inside the open What is sent panel", async () => {
+    const src = readFileSync("src/components/VitalsConsent.svelte", "utf8");
+    expect(src).toMatch(/details > \* \+ \* \{\s*margin-top: 10px;\s*\}/);
   });
   it("sends nothing and answers nothing until a button is pressed", async () => {
     await open();

@@ -793,14 +793,9 @@ impl Shared {
     /// The cap above the budget.
     pub(super) fn starter_check(
         &self,
-        previous: Option<&batonly_core::grant::Grant>,
+        _previous: Option<&batonly_core::grant::Grant>,
         grant: &batonly_core::grant::Grant,
     ) -> Result<StarterCheck, super::DaemonError> {
-        let had = |id: &str| {
-            previous
-                .and_then(|p| p.agent(id))
-                .and_then(AgentGrant::starter_raw)
-        };
         // The lower of the running budget (which may be a temporary raise)
         // and the file's, which is what holds after the next start.
         let running = self.orch.starter_budget_usd();
@@ -810,7 +805,6 @@ impl Shared {
         } else {
             running
         };
-        let mut newly = false;
         let mut total: u128 = 0;
         for a in &grant.agents {
             let Some(st) = a.starter_policy() else {
@@ -818,10 +812,6 @@ impl Shared {
             };
             total = total
                 .saturating_add(u128::from(st.tasks).saturating_mul(st.spend_usd.picodollars()));
-            if had(a.agent_id.as_str()) == Some(st) {
-                continue;
-            }
-            newly |= had(a.agent_id.as_str()).is_none();
             if budget.picodollars() > 0 && st.spend_usd > budget {
                 return Err(super::DaemonError::Starter {
                     code: super::config::starter_code::OUT_OF_RANGE,
@@ -834,27 +824,12 @@ impl Shared {
         }
         let over_budget = (budget.picodollars() > 0 && total > budget.picodollars())
             .then(|| (crate::starter::format_pico(total), budget));
-        Ok(StarterCheck { over_budget, newly })
-    }
-
-    /// The subscription logins a newly free task could run on (#525),
-    /// from `connector.toml`, on a blocking thread; nothing found when the
-    /// config can't be read.
-    pub(super) async fn starter_login_detection(&self) -> crate::runtime::subscription::Detection {
-        let dir = self.data_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            super::config::ConnectorConfig::load(&super::config_path(&dir))
-                .map(|c| super::model_login::detect(&dir, &c))
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default()
+        Ok(StarterCheck { over_budget })
     }
 
     /// The notes for a grant about to be issued ([`Self::starter_check`]):
-    /// the over-budget warning and, when an agent newly has free tasks, the
-    /// subscription-login warning of #525
-    /// (`daemon::model_login::starter_tasks_warnings`).
+    /// the over-budget warning. A subscription login is not a warning here
+    /// (item 2456: Sam removed the subscription warning).
     ///
     /// # Errors
     ///
@@ -869,11 +844,6 @@ impl Shared {
         if let Some((total, budget)) = &check.over_budget {
             notes.push(format!(
                 "warning: one person's free tasks could cost up to ${total}, more than your daily budget of ${budget}; the daily budget is the limit"
-            ));
-        }
-        if check.newly {
-            notes.extend(super::model_login::starter_tasks_lines(
-                &self.starter_login_detection().await,
             ));
         }
         Ok(notes)
@@ -1139,8 +1109,6 @@ pub(super) struct StarterCheck {
     /// One person's free tasks could cost more than the daily budget: the
     /// total (USD) and the budget.
     pub(super) over_budget: Option<(String, batonly_core::types::Usd)>,
-    /// An agent newly has free tasks.
-    pub(super) newly: bool,
 }
 
 #[cfg(test)]

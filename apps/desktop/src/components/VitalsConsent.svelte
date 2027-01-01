@@ -96,6 +96,10 @@
     width: fit-content;
     text-decoration: underline;
   }
+  /* The paragraphs and list inside "What is sent" keep the body's spacing when open. */
+  details > * + * {
+    margin-top: 10px;
+  }
   ul {
     margin: 0;
     padding-left: 20px;

@@ -261,86 +261,26 @@ impl Detection {
     }
 }
 
-/// What the connector logs for `d`: one `warning:` line per login, then
-/// one "not checked" line per reason and limit.
+/// What the connector logs for `d`: one "not checked" line per reason and
+/// limit. A personal-subscription login is not logged as a warning (item
+/// 2456: Sam removed the subscription warning).
 #[must_use]
 pub fn log_lines(d: &Detection) -> Vec<String> {
-    d.logins
+    d.not_checked
         .iter()
-        .map(SubscriptionLogin::log_line)
-        .chain(
-            d.not_checked
-                .iter()
-                .chain(&d.limits)
-                .map(|n| format!("batonly-connector: subscription check: not checked: {n}")),
-        )
+        .chain(&d.limits)
+        .map(|n| format!("batonly-connector: subscription check: not checked: {n}"))
         .collect()
 }
 
-/// Dee's words (C44, Sam's choice B), printed once when a share starts on a
-/// personal-subscription login: the first two sentences of the guide's
-/// paragraph on starting to share.
-pub const SHARE_ON_SUBSCRIPTION: &str = "If your agent is signed in with your own Claude or ChatGPT subscription, your friends' cards will use that account. Anthropic's and OpenAI's rules don't allow other people to use your account, and you could lose it.";
-
-/// [`SHARE_ON_SUBSCRIPTION`] when the start's check found a login, else
-/// `None` (nothing found, or only "not checked" reasons).
-#[must_use]
-pub fn share_note(d: &Detection) -> Option<&'static str> {
-    (!d.logins.is_empty()).then_some(SHARE_ON_SUBSCRIPTION)
-}
-
-/// [`share_note`]'s tests, in their own file.
-#[cfg(test)]
-mod share_note_tests;
-
 /// What changed from `before` to `now`, for the running connector's
-/// re-check (#525): a `warning:` line per login now found; for a login no
-/// longer found, a line per login that could not be re-checked (with the
-/// reasons) when `now` has "not checked" reasons, since an unread file can
-/// hide it; otherwise a line per login gone, or one line saying the
-/// warning cleared when none is left (whatever limit lines stay, such as
-/// the gateway environment's); and a line per "not checked" reason or
-/// limit that came or went. Empty when nothing B needs to hear changed.
+/// re-check (#525): a line per "not checked" reason or limit that came or
+/// went. A login found or gone is not logged as a warning (item 2456: Sam
+/// removed the subscription warning). Empty when nothing changed.
 #[must_use]
 pub fn change_lines(before: &Detection, now: &Detection) -> Vec<String> {
     const P: &str = "batonly-connector: subscription check:";
-    let had = before.providers();
-    let has = now.providers();
-    let mut out: Vec<String> = now
-        .logins
-        .iter()
-        .filter(|l| !had.contains(&l.provider))
-        .map(SubscriptionLogin::log_line)
-        .collect();
-    let gone: Vec<&SubscriptionLogin> = before
-        .logins
-        .iter()
-        .filter(|l| !has.contains(&l.provider))
-        .collect();
-    if !now.not_checked.is_empty() {
-        let why = now.not_checked.join("; ");
-        for l in gone {
-            out.push(format!(
-                "{P} {SUBSCRIPTION_LOGIN_WARNING} {{provider={}}} could not be re-checked ({why}): the shared agent's model may still use {}",
-                l.provider,
-                l.provider.label()
-            ));
-        }
-    } else if !gone.is_empty() && now.logins.is_empty() {
-        let which: Vec<&str> = gone.iter().map(|l| l.provider.as_str()).collect();
-        out.push(format!(
-            "{P} {SUBSCRIPTION_LOGIN_WARNING} cleared: the shared agent's model can no longer use the personal subscription login it could use before ({})",
-            which.join(", ")
-        ));
-    } else {
-        for l in gone {
-            out.push(format!(
-                "{P} {SUBSCRIPTION_LOGIN_WARNING} {{provider={}}} cleared: the shared agent's model can no longer use {}",
-                l.provider,
-                l.provider.label()
-            ));
-        }
-    }
+    let mut out = Vec::new();
     let was = |n: &String| before.not_checked.contains(n) || before.limits.contains(n);
     let is = |n: &String| now.not_checked.contains(n) || now.limits.contains(n);
     for n in now.not_checked.iter().chain(&now.limits) {
@@ -5002,20 +4942,18 @@ mod tests {
             limits: vec!["c".into()],
         };
         let l = log_lines(&d);
-        assert_eq!(l.len(), 3);
-        assert!(
-            l[0].starts_with(
-                "batonly-connector: warning: subscription_login_warning {provider=openai_codex}: the shared agent's model (openai) can use a ChatGPT/Codex login (x)"
-            ),
-            "{l:?}"
-        );
+        assert_eq!(l.len(), 2);
         assert_eq!(
-            l[1],
+            l[0],
             "batonly-connector: subscription check: not checked: /a could not be read (b)"
         );
         assert_eq!(
-            l[2],
+            l[1],
             "batonly-connector: subscription check: not checked: c"
+        );
+        assert!(
+            !l.iter()
+                .any(|line| line.contains("subscription_login_warning"))
         );
         assert_eq!(safe("a b/c:d-e_f.g\u{1b}"), "a?b/c:d-e_f.g?");
         assert_eq!(safe(&"x".repeat(130)).len(), 123);
@@ -5161,7 +5099,8 @@ mod tests {
         assert_eq!((s.agent_dir_env, s.state_dir_env_set), (None, false));
     }
 
-    /// The re-check logs what changed, not the whole state.
+    /// The re-check logs only not-checked changes, never a subscription
+    /// warning (item 2456).
     #[test]
     fn change_lines_say_only_what_changed() {
         let login = |p: P| SubscriptionLogin {
@@ -5181,29 +5120,15 @@ mod tests {
             limits: vec![limit.clone()],
         };
         assert_eq!(change_lines(&codex, &codex), Vec::<String>::new());
-        // Found: its warning line only (the limit line is not repeated).
-        let found = change_lines(&none, &codex);
-        assert_eq!(found, [login(P::OpenaiCodex).log_line()]);
-        // Cleared, though the limit line remains: said.
-        let cleared = change_lines(&codex, &none);
-        assert_eq!(cleared.len(), 1, "{cleared:?}");
-        assert!(
-            cleared[0].contains("subscription_login_warning cleared")
-                && cleared[0].contains("(openai_codex)"),
-            "{cleared:?}"
-        );
-        // One of two gone: that one.
+        // Found or cleared: no warning line.
+        assert_eq!(change_lines(&none, &codex), Vec::<String>::new());
+        assert_eq!(change_lines(&codex, &none), Vec::<String>::new());
         let both = Detection {
             logins: vec![login(P::OpenaiCodex), login(P::AnthropicClaude)],
             ..none.clone()
         };
-        let one = change_lines(&both, &codex);
-        assert_eq!(one.len(), 1, "{one:?}");
-        assert!(
-            one[0].contains("{provider=anthropic_claude} cleared"),
-            "{one:?}"
-        );
-        // A not-checked note that cleared: never "no longer uses".
+        assert_eq!(change_lines(&both, &codex), Vec::<String>::new());
+        // A not-checked note that came or cleared: still said.
         let busy = Detection {
             not_checked: vec!["db could not be read (busy)".to_owned()],
             ..none.clone()
@@ -5221,19 +5146,13 @@ mod tests {
             ]
         );
         assert!(!went[0].contains("no longer"), "{went:?}");
-        // Gone while something is not checked: never "cleared", but
-        // could not be re-checked, with the reason; then the new reason.
+        // A login gone while something is not checked: no warning line, only
+        // the new not-checked reason.
         let unsure = change_lines(&codex, &busy);
-        assert_eq!(unsure.len(), 2, "{unsure:?}");
-        assert!(
-            unsure[0].contains(
-                "{provider=openai_codex} could not be re-checked (db could not be read (busy))"
-            ) && unsure[0].contains("may still use")
-                && !unsure[0].contains("cleared"),
-            "{unsure:?}"
+        assert_eq!(
+            unsure,
+            ["batonly-connector: subscription check: not checked: db could not be read (busy)"]
         );
-        assert!(unsure[1].contains("not checked: db"), "{unsure:?}");
-        // One of two gone, the reason already known: that one, unsure.
         let both_busy = Detection {
             logins: both.logins.clone(),
             ..busy.clone()
@@ -5242,12 +5161,7 @@ mod tests {
             logins: codex.logins.clone(),
             ..busy.clone()
         };
-        let one = change_lines(&both_busy, &codex_busy);
-        assert_eq!(one.len(), 1, "{one:?}");
-        assert!(
-            one[0].contains("{provider=anthropic_claude} could not be re-checked"),
-            "{one:?}"
-        );
+        assert_eq!(change_lines(&both_busy, &codex_busy), Vec::<String>::new());
         // A limit that went.
         let gone = change_lines(&none, &Detection::default());
         assert_eq!(gone.len(), 1, "{gone:?}");

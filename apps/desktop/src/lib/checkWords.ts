@@ -1,8 +1,8 @@
 /**
  * Plain words for the lines of the sharing health check (`connector doctor`).
- * One sentence per code, as "Connector doctor codes" and, for `subscription_login_warning`, "Connector warnings" in
- * docs/protocol/errors.md list them; the only action the app offers is "check again". The English the
- * connector prints is never shown or parsed (ui-contract.md § 1).
+ * One sentence per code in "Connector doctor codes" in docs/protocol/errors.md; the only action the app offers is
+ * "check again". `subscription_login_warning` has no words here: it is hidden from the app (item 2456). The English
+ * the connector prints is never shown or parsed (ui-contract.md § 1).
  */
 
 import { releaseProblem, unsupportedVersionWords } from "./versionWords";
@@ -120,8 +120,6 @@ const WORDS: Record<string, (p: CheckParams, x: CheckExtras) => string> = {
     `Batonly can't send anything to ${x.deviceName?.trim() || "one of your paired devices"}, and tasks from it are not accepted.`,
   per_requester_copies_remain: () =>
     "Copies made for earlier people you shared with are still on this computer, so sharing won't start until they are gone.",
-  subscription_login_warning: () =>
-    "Your shared agent's model can use your own subscription sign-in. You can use an API key for that model instead.",
   old_id_not_purged: () =>
     "This computer's key change didn't fully finish: the old key wasn't removed from Batonly's server. Until the people you share with update, anyone holding the old key could still send tasks to the people you share with who haven't updated yet. Ask each of them to remove their pairing with you.",
   model_key_not_set: () =>
