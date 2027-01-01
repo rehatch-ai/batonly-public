@@ -221,13 +221,18 @@ fn record_update(tasks: &BoxTasks, record: &TaskRecord) -> RuntimeUpdate {
         TaskState::Queued | TaskState::Running => RuntimeUpdate::state(RuntimeState::Working),
         TaskState::Succeeded => completed_update(tasks, record),
         TaskState::Failed | TaskState::TimedOut => {
+            let sign_in = record.error_code.as_deref() == Some("sign_in_required");
             let text = record
                 .error
                 .as_deref()
                 .unwrap_or("the box task failed")
                 .to_owned();
             RuntimeUpdate {
-                state: RuntimeState::Failed(super::RuntimeFailure::Error),
+                state: RuntimeState::Failed(if sign_in {
+                    super::RuntimeFailure::SignInRequired
+                } else {
+                    super::RuntimeFailure::Error
+                }),
                 message: Some(Message::agent_text("box-error", text)),
                 artifacts: Vec::new(),
             }

@@ -40,9 +40,9 @@ pub use batonly_sandbox::boxed::{
     SignInContext, SignInState, Skill, Skills, TaskControl, TaskRunRequest, TaskStop,
 };
 pub use credentials::{
-    CREDENTIALS_FILE, CredentialsError, ExpiryEdit, ShareOutcome, credentials_path,
-    expiry_from_json, force_token_expiry, now_unix_ms, prepare_credentials, read_token_expiry,
-    refresh_needed, share_credentials, sync_credentials_after, token_is_expired,
+    CREDENTIALS_FILE, CredentialsError, ExpiryEdit, ShareOutcome, credential_value_is_usable,
+    credentials_path, expiry_from_json, force_token_expiry, now_unix_ms, prepare_credentials,
+    read_token_expiry, refresh_needed, share_credentials, sync_credentials_after, token_is_expired,
 };
 pub use runner::{
     BoxContext, CLAUDE_ARGS, ClaudeRunner, RunControl, RunRecord, RunStatus, RunnerError,

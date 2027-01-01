@@ -275,6 +275,22 @@ describe("setup once screen", () => {
     expect(text("box-setup-sign-in-button")).toBe("Try again");
   });
 
+  it("keeps Sign in visible when a damaged credential reads as signed out", async () => {
+    await open(
+      fake(
+        base({
+          sign_in: { state: "signed_out", error: null },
+          blockers: ["not_accepted", "sign_in_required"],
+          can_continue: false,
+        }),
+      ),
+    );
+    expect(q("box-setup-sign-in-ready")).toBeNull();
+    expect(text("box-setup-sign-in-line")).toBe(SIGN_IN_LINE);
+    expect(text("box-setup-sign-in-button")).toBe("Sign in");
+    expect(q("box-setup-continue")?.hasAttribute("disabled")).toBe(true);
+  });
+
   it("shows a sign-in start failure in the app's words", async () => {
     const f = await open();
     f.signIn.mockRejectedValueOnce({ code: "no_real_box" });
