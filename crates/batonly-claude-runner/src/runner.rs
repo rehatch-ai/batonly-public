@@ -1395,6 +1395,7 @@ async fn wait_inner(
         WaitOutcome::Exited(Err(error)) => Err(RunnerError::Io(format!(
             "waiting for claude failed: {error}"
         ))),
+        #[cfg(unix)]
         WaitOutcome::CleanupFailed(error) => Err(RunnerError::Io(format!(
             "cleaning up claude process tree failed: {error}"
         ))),
@@ -1498,11 +1499,42 @@ fn best_effort_parse(stdout: &str, truncated: bool) -> Option<ParsedOutput> {
     }
 }
 
+#[cfg(unix)]
+type CleanupResult = io::Result<()>;
+#[cfg(not(unix))]
+type CleanupResult = NoCleanup;
+
+#[cfg(not(unix))]
+struct NoCleanup;
+
 enum WaitOutcome {
     Exited(io::Result<std::process::ExitStatus>),
+    #[cfg(unix)]
     CleanupFailed(io::Error),
     TimedOut,
     Stopped(StopReason),
+}
+
+trait CleanupOutcome {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome;
+}
+
+#[cfg(unix)]
+impl CleanupOutcome for io::Result<()> {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome {
+        match self {
+            Ok(()) => outcome,
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl CleanupOutcome for NoCleanup {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome {
+        let _ = self;
+        outcome
+    }
 }
 
 async fn wait_for_child(
@@ -1513,10 +1545,9 @@ async fn wait_for_child(
 ) -> WaitOutcome {
     let initial_stop = *stop_rx.borrow();
     if let Some(reason) = initial_stop {
-        return match stop_and_reap(child, guard, reason).await {
-            Ok(()) => WaitOutcome::Stopped(reason),
-            Err(error) => WaitOutcome::CleanupFailed(error),
-        };
+        return stop_and_reap(child, guard, reason)
+            .await
+            .after_cleanup(WaitOutcome::Stopped(reason));
     }
     let deadline = tokio::time::sleep(*timeout);
     tokio::pin!(deadline);
@@ -1529,27 +1560,22 @@ async fn wait_for_child(
         }
     };
     match outcome {
-        WaitOutcome::Exited(result) => match guard.kill_async().await {
-            Ok(()) => WaitOutcome::Exited(result),
-            Err(error) => WaitOutcome::CleanupFailed(error),
-        },
-        WaitOutcome::TimedOut => match stop_and_reap(child, guard, StopReason::Cancel).await {
-            Ok(()) => WaitOutcome::TimedOut,
-            Err(error) => WaitOutcome::CleanupFailed(error),
-        },
-        WaitOutcome::Stopped(reason) => match stop_and_reap(child, guard, reason).await {
-            Ok(()) => WaitOutcome::Stopped(reason),
-            Err(error) => WaitOutcome::CleanupFailed(error),
-        },
+        WaitOutcome::Exited(result) => guard
+            .kill_async()
+            .await
+            .after_cleanup(WaitOutcome::Exited(result)),
+        WaitOutcome::TimedOut => stop_and_reap(child, guard, StopReason::Cancel)
+            .await
+            .after_cleanup(WaitOutcome::TimedOut),
+        WaitOutcome::Stopped(reason) => stop_and_reap(child, guard, reason)
+            .await
+            .after_cleanup(WaitOutcome::Stopped(reason)),
+        #[cfg(unix)]
         WaitOutcome::CleanupFailed(error) => WaitOutcome::CleanupFailed(error),
     }
 }
 
-async fn stop_and_reap(
-    child: &mut Child,
-    guard: &ChildGuard,
-    reason: StopReason,
-) -> io::Result<()> {
+async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason) -> CleanupResult {
     if reason == StopReason::Stop {
         let _ = guard.terminate();
         let sleep = tokio::time::sleep(STOP_GRACE);
@@ -1605,29 +1631,47 @@ impl ChildGuard {
             Self {}
         }
     }
+}
 
-    fn terminate(&self) -> io::Result<()> {
-        #[cfg(unix)]
+#[cfg(unix)]
+impl ChildGuard {
+    fn terminate(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.request_stop();
         }
         Ok(())
     }
 
-    async fn kill_async(&self) -> io::Result<()> {
-        #[cfg(unix)]
+    async fn kill_async(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill().await;
         }
         Ok(())
     }
 
-    fn kill_blocking(&self) -> io::Result<()> {
-        #[cfg(unix)]
+    fn kill_blocking(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill_blocking();
         }
         Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl ChildGuard {
+    fn terminate(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
+    }
+
+    fn kill_async(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
     }
 }
 

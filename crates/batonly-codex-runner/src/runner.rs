@@ -624,22 +624,25 @@ impl CodexRunner {
             Wait::Exited(Ok(status)) => {
                 // The leader is reaped, but a command it left in its process
                 // group or tree must not outlive the task.
-                if let Err(error) = tree.kill().await {
+                if let Some(error) = tree.kill().await.cleanup_error() {
                     drain_tasks(&mut out_task, &mut err_task).await;
                     return Err(RunnerError::io("cleaning up agent process tree", error));
                 }
                 (Some(status), false, false)
             }
             Wait::Exited(Err(e)) => {
-                let cleanup = tree.kill().await;
+                let cleanup_error = tree.kill().await.cleanup_error();
                 drain_tasks(&mut out_task, &mut err_task).await;
-                if let Err(error) = cleanup {
+                if let Some(error) = cleanup_error {
                     return Err(RunnerError::io("cleaning up agent process tree", error));
                 }
                 return Err(RunnerError::io("waiting for agent", e));
             }
             Wait::TimedOut => {
-                if let Err(error) = terminate_tree(&tree, &mut child, self.kill_grace).await {
+                let cleanup_error = terminate_tree(&tree, &mut child, self.kill_grace)
+                    .await
+                    .cleanup_error();
+                if let Some(error) = cleanup_error {
                     drain_tasks(&mut out_task, &mut err_task).await;
                     return Err(RunnerError::io(
                         "cleaning up timed-out agent process tree",
@@ -649,7 +652,10 @@ impl CodexRunner {
                 (None, true, false)
             }
             Wait::Cancelled => {
-                if let Err(error) = terminate_tree(&tree, &mut child, self.kill_grace).await {
+                let cleanup_error = terminate_tree(&tree, &mut child, self.kill_grace)
+                    .await
+                    .cleanup_error();
+                if let Some(error) = cleanup_error {
                     drain_tasks(&mut out_task, &mut err_task).await;
                     return Err(RunnerError::io(
                         "cleaning up cancelled agent process tree",
@@ -1400,6 +1406,33 @@ async fn wait_for_stop(mut receiver: watch::Receiver<bool>) {
     }
 }
 
+#[cfg(unix)]
+type CleanupResult = io::Result<()>;
+#[cfg(not(unix))]
+type CleanupResult = NoCleanup;
+
+#[cfg(not(unix))]
+struct NoCleanup;
+
+trait CleanupOutcome {
+    fn cleanup_error(self) -> Option<io::Error>;
+}
+
+#[cfg(unix)]
+impl CleanupOutcome for io::Result<()> {
+    fn cleanup_error(self) -> Option<io::Error> {
+        self.err()
+    }
+}
+
+#[cfg(not(unix))]
+impl CleanupOutcome for NoCleanup {
+    fn cleanup_error(self) -> Option<io::Error> {
+        let _ = self;
+        None
+    }
+}
+
 struct TreeGuard {
     #[cfg(unix)]
     tree: Option<TaskProcessTree>,
@@ -1419,29 +1452,42 @@ impl TreeGuard {
             Self {}
         }
     }
+}
 
-    fn request_stop(&self) -> io::Result<()> {
-        #[cfg(unix)]
+#[cfg(unix)]
+impl TreeGuard {
+    fn request_stop(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.request_stop();
         }
         Ok(())
     }
 
-    async fn kill(&self) -> io::Result<()> {
-        #[cfg(unix)]
+    async fn kill(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill().await;
         }
         Ok(())
     }
 
-    fn kill_blocking(&self) -> io::Result<()> {
-        #[cfg(unix)]
+    fn kill_blocking(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.kill_blocking();
         }
         Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl TreeGuard {
+    fn kill(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
     }
 }
 
@@ -1455,15 +1501,26 @@ async fn terminate_tree(
     tree: &TreeGuard,
     child: &mut tokio::process::Child,
     grace: Duration,
-) -> io::Result<()> {
-    let _ = tree.request_stop();
-    let exited = wait_until_exit(child, grace).await;
-    let cleanup = tree.kill().await;
-    if !exited {
+) -> CleanupResult {
+    #[cfg(unix)]
+    {
+        let _ = tree.request_stop();
+        let exited = wait_until_exit(child, grace).await;
+        let cleanup = tree.kill().await;
+        if !exited {
+            let _ = child.start_kill();
+            let _ = wait_until_exit(child, Duration::from_secs(2)).await;
+        }
+        cleanup
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tree;
+        let _ = grace;
         let _ = child.start_kill();
         let _ = wait_until_exit(child, Duration::from_secs(2)).await;
+        NoCleanup
     }
-    cleanup
 }
 
 async fn wait_until_exit(child: &mut tokio::process::Child, timeout: Duration) -> bool {
