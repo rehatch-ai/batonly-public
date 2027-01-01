@@ -145,9 +145,9 @@
   // C108: one press by itself, only on this screen's first showing after an asking open.
   // C108 (Tess, Mac; Randy): a "Turn sharing on" press while this window is open only brings it to the front (no ask).
   // A failure it still shows may be old (the owner fixed it meanwhile in the main window), so when Rust says the window
-  // was brought to the front (`sharing_view`'s `fronted`, minted and cleared in Rust), the screen drops it and is "Share
-  // your agent" again, with its button. A plain focus (Cmd-Tab, the return from a system question) changes nothing,
-  // and nothing is pressed, checked or asked by itself.
+  // was brought to the front (`sharing_view`'s `fronted`, minted and cleared in Rust), the screen drops it and presses
+  // its own button again, so that press still turns sharing on with one press from the main window. A plain focus
+  // (Cmd-Tab, the return from a system question) changes nothing and presses nothing.
   const fronted = async () => {
     if (gone) return;
     // Read on every focus, so Rust's mark is taken by the focus it was set for and never waits for a later one
@@ -164,6 +164,7 @@
     refused = false;
     versionNotice = false;
     again = "turn_on";
+    void press();
   };
   onMount(() => {
     if (askAtOnce) void press();
