@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import terminalSource from "./TerminalGuide.svelte?raw";
 import LinuxShareGuide from "./LinuxShareGuide.svelte";
 import OwnDeviceGuide from "./OwnDeviceGuide.svelte";
-import { BETA_NOTICE, BETA_TERMS_ADDRESS, CARD_LIMIT_USD, LINUX_GUIDE, OWN_AGENTS_PARAGRAPH, OWN_DEVICE_GUIDE, NAME_STEP, SUBSCRIPTION_PARAGRAPH, WEB_SEARCH_STEP, type Guide } from "../lib/linuxGuide";
+import { BETA_NOTICE, BETA_TERMS_ADDRESS, CARD_LIMIT_USD, LINUX_GUIDE, OWN_AGENTS_PARAGRAPH, OWN_DEVICE_GUIDE, NAME_STEP, API_KEY_PARAGRAPH, WEB_SEARCH_STEP, type Guide } from "../lib/linuxGuide";
 
 const mounted: Record<string, unknown>[] = [];
 afterEach(() => {
@@ -55,8 +55,8 @@ describe("the Linux guide", () => {
   });
   it("opens with Dee's intro and keeps her paragraphs word for word at the top of the set-up", () => {
     expect(LINUX_GUIDE.intro).toBe("Open a terminal. Each part below is for one job. Type only the lines for the job you want, and press Enter after each one.");
-    expect(LINUX_GUIDE.sections.find((x) => x.id === "setup")?.paragraphs).toEqual([SUBSCRIPTION_PARAGRAPH, OWN_AGENTS_PARAGRAPH]);
-    expect(SUBSCRIPTION_PARAGRAPH).toBe("You can also give your agent an API key before you share.");
+    expect(LINUX_GUIDE.sections.find((x) => x.id === "setup")?.paragraphs).toEqual([API_KEY_PARAGRAPH, OWN_AGENTS_PARAGRAPH]);
+    expect(API_KEY_PARAGRAPH).toBe("You can also give your agent an API key before you share.");
     const all = JSON.stringify(LINUX_GUIDE);
     expect(all).not.toMatch(/personal subscription|subscription|Claude|ChatGPT|Anthropic|OpenAI|rules don't allow|could lose/);
     expect(all).toContain("You can also give your agent an API key before you share.");

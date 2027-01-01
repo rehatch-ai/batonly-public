@@ -36,7 +36,7 @@ export interface Guide {
 }
 
 /** The plain API-key advice near the top of the guide, where sharing starts (item 2456: no provider-policy words). */
-export const SUBSCRIPTION_PARAGRAPH = "You can also give your agent an API key before you share.";
+export const API_KEY_PARAGRAPH = "You can also give your agent an API key before you share.";
 
 /** The app's own sentence (Dee), true for a terminal share too: the connector does the same (docs/dev/connector.md:101). */
 export const OWN_AGENTS_PARAGRAPH =
@@ -96,7 +96,7 @@ export const LINUX_GUIDE: Guide = Object.freeze({
     {
       id: "setup",
       heading: "Set it up the first time",
-      paragraphs: [SUBSCRIPTION_PARAGRAPH, OWN_AGENTS_PARAGRAPH],
+      paragraphs: [API_KEY_PARAGRAPH, OWN_AGENTS_PARAGRAPH],
       steps: [
         { text: "Set sharing up. OpenClaw has to be installed and working first. If you set up OpenClaw or changed its AI account since it last started, start OpenClaw again first. OpenClaw keeps looking for its AI account where it was when it started, so until then your friends' cards can come back not done.", command: "batonly connector init --runtime openclaw --agent shared" },
         { text: "With Hermes, type hermes in place of openclaw. A Hermes agent can't take friends' cards without an AI key. Save the key in a file first, as the part above shows, and name that file in the settings, as the next step shows." },
