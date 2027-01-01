@@ -20,6 +20,7 @@
     CHECK_AGAIN,
     LOOKING,
     LOOKING_AFTER_MS,
+    NO_AGENT_LINE,
     NO_AGENT_TEXT,
     NO_AGENT_TITLE,
     NO_CARDS,
@@ -257,6 +258,7 @@
     {:else if now.at === "none"}
       <h2 data-testid="my-agent-title">{NO_AGENT_TITLE}</h2>
       <p data-testid="my-agent-text">{NO_AGENT_TEXT}</p>
+      <p class="muted" data-testid="my-agent-hint">{NO_AGENT_LINE}</p>
       <button class="primary" onclick={() => void look()} data-testid="my-agent-check">{CHECK_AGAIN}</button>
       <p><button class="link" onclick={() => onHandOver("where")} data-testid="my-agent-show-where">{SHOW_WHERE}</button></p>
     {:else}

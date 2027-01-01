@@ -13,6 +13,7 @@ export { CHECK_AGAIN } from "./checkWords";
 
 export const NO_AGENT_TITLE = "No agent found on this computer";
 export const NO_AGENT_TEXT = "Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.";
+export const NO_AGENT_LINE = "Have Claude Code or Codex? Choose Set up sharing at the side.";
 /** The one place where the owner may pick the program by hand (acceptance: only where Batonly found none). */
 export const SHOW_WHERE = "Show Batonly where it is";
 

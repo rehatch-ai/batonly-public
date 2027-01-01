@@ -5,6 +5,7 @@ import {
   LINUX_LINK,
   LOOKING,
   LOOKING_AFTER_MS,
+  NO_AGENT_LINE,
   NO_AGENT_TEXT,
   NO_AGENT_TITLE,
   NO_CARDS,
@@ -37,6 +38,7 @@ describe("Dee's words for My agent (C44 part 3a)", () => {
   it("are exact", () => {
     expect(NO_AGENT_TITLE).toBe("No agent found on this computer");
     expect(NO_AGENT_TEXT).toBe("Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.");
+    expect(NO_AGENT_LINE).toBe("Have Claude Code or Codex? Choose Set up sharing at the side.");
     expect(CHECK_AGAIN).toBe("Check again");
     expect(SHOW_WHERE).toBe("Show Batonly where it is");
     expect(notSetUpTitle("openclaw")).toBe("OpenClaw isn't set up yet");
