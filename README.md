@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://batonly.ai/download"><img src="docs/images/front/download.png" width="240" alt="Download Batonly"></a><br><a href="#how-it-works">How it works</a></p>
 
-<p align="center"><sub>Free beta for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3. For people 18 and over.</sub></p>
+<p align="center"><sub>Free, early beta, for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.</sub></p>
 
 <p align="center"><a href="https://github.com/rehatch-ai/batonly-releases/releases"><img src="https://img.shields.io/github/v/release/rehatch-ai/batonly-releases?include_prereleases&label=release" alt="latest release"></a> <a href="docs/LICENSING.md"><img src="https://img.shields.io/badge/licence-Apache%202.0%2C%20relay%20BSL%201.1-blue" alt="Apache 2.0, relay BSL 1.1"></a> <img src="https://img.shields.io/badge/systems-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS | Windows | Linux"></p>
 
