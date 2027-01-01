@@ -102,6 +102,10 @@ pub struct TaskRecord {
     pub result_files: Vec<String>,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
+    /// Stable failure classification when the runner failed before the task
+    /// could run, for example `sign_in_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 /// One attached file copied into a task's input folder.
@@ -177,6 +181,10 @@ pub enum TaskError {
     AlreadyRunning(String),
     #[error("runner failed: {0}")]
     Runner(String),
+    /// The runner refused because the owner's sign-in is missing, empty or
+    /// unusable.
+    #[error("sign-in is required in the sharing folder before a task can run")]
+    SignInRequired,
     #[error("record error: {0}")]
     Record(String),
     #[error("io error: {0}")]
@@ -443,6 +451,7 @@ impl BoxTaskRun {
             result_files: Vec::new(),
             exit_code: None,
             error: None,
+            error_code: None,
         };
         if let Err(err) = self.write_record(&record) {
             let _ = remove_dir_all_if_exists(&task_root);
@@ -518,6 +527,8 @@ impl BoxTaskRun {
             }
             Chosen::Done(Err(err)) => {
                 record.state = TaskState::Failed;
+                record.error_code =
+                    matches!(err, TaskError::SignInRequired).then(|| "sign_in_required".to_owned());
                 record.error = Some(
                     match self.inner.runner.terminate_group(&run_request, true).await {
                         Ok(()) => err.to_string(),

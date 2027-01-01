@@ -607,7 +607,14 @@ impl DaemonTaskRunner for LiveDaemonRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
-        let result = result.map_err(|error| TaskError::Runner(error.to_string()))?;
+        let result = result.map_err(|error| {
+            let message = error.to_string();
+            if is_sign_in_required_error(&message) {
+                TaskError::SignInRequired
+            } else {
+                TaskError::Runner(message)
+            }
+        })?;
         write_results(&request.output_dir, &result.files, &result.answer)?;
         Ok(RunnerExit { code: 0 })
     }
@@ -629,6 +636,14 @@ impl DaemonTaskRunner for LiveDaemonRunner {
         }
         Ok(())
     }
+}
+
+/// Whether a boxed runner error means the owner's sign-in is missing,
+/// empty or unusable, so the owner sees a sign-in-needed state instead of a
+/// generic failure.
+fn is_sign_in_required_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("sign-in required") || lower.contains("sign-in is required")
 }
 
 fn read_input_files(input_dir: &Path) -> Result<Vec<TaskFile>, TaskError> {
@@ -1289,6 +1304,21 @@ fn build_agent(
     })
 }
 
+/// The credential-shape validator for one boxed agent's sharing sign-in.
+/// The runner crate owns the validation; it checks only field shapes and
+/// never returns or logs token values.
+#[must_use]
+pub fn boxed_credential_validator(agent: ProbeAgent) -> fn(&serde_json::Value) -> bool {
+    match agent {
+        ProbeAgent::ClaudeCode => {
+            batonly_claude_runner::credential_value_is_usable as fn(&serde_json::Value) -> bool
+        }
+        ProbeAgent::Codex => {
+            batonly_codex_runner::codex_auth_value_is_usable as fn(&serde_json::Value) -> bool
+        }
+    }
+}
+
 fn provider_for(
     agent: ProbeAgent,
     real_home: &Path,
@@ -1309,13 +1339,14 @@ fn provider_for(
             "https://chatgpt.com/",
         ),
     };
-    FileSignInProvider::new(
+    let provider = FileSignInProvider::new(
         agent_name,
         profile,
         vec![real_home.join(real_dir)],
         marker,
         sign_in_url,
-    )
+    )?;
+    Ok(provider.with_validator(boxed_credential_validator(agent)))
 }
 
 fn build_launcher(

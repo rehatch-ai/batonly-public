@@ -7,9 +7,12 @@
 //! never hand a sign-in value back to Batonly.
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::SignInError;
 use crate::folder::{ensure_private_dir, validate_component};
@@ -48,28 +51,35 @@ pub trait SignInProvider: Send + Sync {
     /// Returns [`SignInError`] when preparation fails or a path is unsafe.
     fn prepare(&self, signin_folder: &Path) -> Result<(), SignInError>;
 
-    /// Reports state by looking at the sharing-only sign-in folder. Must
-    /// never read the sign-in value's contents and must return no token.
+    /// Reports state by looking at the sharing-only sign-in folder. A
+    /// configured validator may read the sign-in file to check its shape,
+    /// but must never return, log or store a token value.
     ///
     /// # Errors
-    /// Returns [`SignInError`] when the folder cannot be inspected or is
-    /// unsafe (for example a marker symbolic link).
+    /// Returns [`SignInError`] when the folder cannot be inspected. A
+    /// missing, empty, invalid or symbolic-link sign-in fails closed to
+    /// [`ProviderState::SignedOut`].
     fn probe(&self, signin_folder: &Path) -> Result<ProviderState, SignInError>;
 
     /// The URL or instruction text for the one-time sign-in started inside
     /// the box.
     fn sign_in_url(&self) -> String;
 
-    /// The marker path relative to the sharing-only sign-in folder. It is
-    /// checked for existence only, never read.
+    /// The marker path relative to the sharing-only sign-in folder. Its
+    /// contents are never returned or logged.
     fn marker(&self) -> &Path;
 }
 
-/// A provider that only checks whether configured marker files exist.
-///
-/// It never reads a marker file's contents. The marker paths are configured
-/// by the caller, so no agent profile path is hardcoded here.
-#[derive(Clone, Debug)]
+/// Maximum sign-in file size the validator reads.
+const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
+
+type CredentialValidator = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+
+/// A provider that checks a configured marker file, optionally validating its
+/// JSON shape. It never returns or logs a token value. The marker paths and
+/// validators are configured by the caller, so no agent profile path is
+/// hardcoded here.
+#[derive(Clone)]
 pub struct FileSignInProvider {
     agent: String,
     profile_id: String,
@@ -77,6 +87,21 @@ pub struct FileSignInProvider {
     marker: PathBuf,
     account: Option<String>,
     sign_in_url: String,
+    validator: Option<CredentialValidator>,
+}
+
+impl std::fmt::Debug for FileSignInProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileSignInProvider")
+            .field("agent", &self.agent)
+            .field("profile_id", &self.profile_id)
+            .field("real_paths", &self.real_paths)
+            .field("marker", &self.marker)
+            .field("account", &self.account)
+            .field("sign_in_url", &self.sign_in_url)
+            .field("validator", &self.validator.is_some())
+            .finish()
+    }
 }
 
 fn validate_agent(agent: &str) -> Result<(), SignInError> {
@@ -94,8 +119,8 @@ fn validate_agent(agent: &str) -> Result<(), SignInError> {
 impl FileSignInProvider {
     /// Builds a provider for one agent profile.
     ///
-    /// `marker` is relative to the sharing home and is checked for existence
-    /// only. `profile_id` must be a safe folder name.
+    /// `marker` is relative to the sharing home. `profile_id` must be a safe
+    /// folder name.
     ///
     /// # Errors
     /// Returns [`SignInError::Invalid`] for an unsafe profile id, agent name,
@@ -127,7 +152,20 @@ impl FileSignInProvider {
             marker,
             account: None,
             sign_in_url,
+            validator: None,
         })
+    }
+
+    /// Checks the parsed marker JSON before reporting signed in. An invalid
+    /// or unusable value fails closed to signed out; the value is never
+    /// returned, logged or stored.
+    #[must_use]
+    pub fn with_validator(
+        mut self,
+        validator: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.validator = Some(Arc::new(validator));
+        self
     }
 
     /// Sets the account label reported while signed in.
@@ -187,9 +225,7 @@ impl SignInProvider for FileSignInProvider {
             match fs::symlink_metadata(&current) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() || !meta.is_dir() {
-                        return Err(SignInError::Provider(
-                            "the sign-in marker folder is not a plain directory".into(),
-                        ));
+                        return Ok(ProviderState::SignedOut);
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -201,23 +237,30 @@ impl SignInProvider for FileSignInProvider {
         let marker = signin_folder.join(&self.marker);
         match fs::symlink_metadata(&marker) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(SignInError::Provider(
-                        "the sign-in marker must not be a symbolic link".into(),
-                    ));
-                }
-                if meta.is_file() {
-                    Ok(ProviderState::SignedIn {
-                        account: self.account.clone(),
-                        expires_at_ms: None,
-                    })
-                } else {
-                    Ok(ProviderState::SignedOut)
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Ok(ProviderState::SignedOut);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ProviderState::SignedOut),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ProviderState::SignedOut);
+            }
+            Err(e) => return Err(e.into()),
         }
+        if let Some(validator) = &self.validator {
+            let Ok(bytes) = read_credential_bytes(&marker) else {
+                return Ok(ProviderState::SignedOut);
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+                return Ok(ProviderState::SignedOut);
+            };
+            if !validator(&value) {
+                return Ok(ProviderState::SignedOut);
+            }
+        }
+        Ok(ProviderState::SignedIn {
+            account: self.account.clone(),
+            expires_at_ms: None,
+        })
     }
 
     fn sign_in_url(&self) -> String {
@@ -227,6 +270,27 @@ impl SignInProvider for FileSignInProvider {
     fn marker(&self) -> &Path {
         &self.marker
     }
+}
+
+fn read_credential_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = crate::fs_util::open_private_read(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_CREDENTIAL_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "credential file is larger than the allowed limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CREDENTIAL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CREDENTIAL_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "credential file is larger than the allowed limit",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn ensure_plain_dir(path: &Path) -> Result<(), SignInError> {

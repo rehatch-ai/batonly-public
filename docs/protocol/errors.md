@@ -165,6 +165,7 @@ Returned in `a2a.response` when a request cannot be processed at all. A2A v1.0 c
 | `interrupted` | `FAILED` | true | connector | Lost to a restart of B's machine, connector or runtime |
 | `runtime_not_ready` | `FAILED` | true | connector | Runtime answered before it could run turns (empty `COMPLETED` during warm-up) |
 | `runtime_error` | `FAILED` | true | runtime | The runtime failed the task |
+| `sign_in_required` | `FAILED` | true | runtime | The boxed agent's owner sign-in is missing, empty or unusable. The owner signs in again before tasks can run |
 | `runtime_rate_limited` | `FAILED` | true | runtime | Runtime's own rate limit (OpenClaw `-32000`, HTTP 200) persisted past retries |
 | `runtime_response_too_large` | `FAILED` | true | connector | Reply over the runtime's limit (OpenClaw 1 MiB); ask for a file instead |
 | `runtime_unavailable` | `FAILED` | true | connector | Runtime not running or not reachable on loopback |

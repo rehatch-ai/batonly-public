@@ -1194,36 +1194,12 @@ fn validate_codex_auth_bytes(bytes: &[u8]) -> io::Result<()> {
             format!("refreshed auth is not valid JSON: {error}"),
         )
     })?;
-    let Some(object) = value.as_object() else {
-        return Err(io::Error::new(
+    crate::expiry::validate_codex_auth_value(&value).map_err(|error| {
+        io::Error::new(
             io::ErrorKind::InvalidData,
-            "refreshed auth top level is not an object",
-        ));
-    };
-    let tokens = object
-        .get("tokens")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "refreshed auth has no tokens object",
-            )
-        })?;
-    let access = tokens
-        .get("access_token")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let refresh = tokens
-        .get("refresh_token")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if access.is_empty() && refresh.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "refreshed auth has empty tokens",
-        ));
-    }
-    Ok(())
+            format!("refreshed auth is not usable: {error}"),
+        )
+    })
 }
 
 fn symlink_points_to(link: &Path, target: &Path) -> bool {

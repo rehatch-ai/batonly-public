@@ -315,6 +315,9 @@ pub mod reason {
     /// (#846). FAILED, resubmittable.
     pub const REPLY_CHECK_UNAVAILABLE: &str = "reply_check_unavailable";
     pub const RUNTIME_ERROR: &str = "runtime_error";
+    /// B's boxed agent needs its owner to sign in again: the sharing sign-in
+    /// is missing, empty or unusable. FAILED, resubmittable.
+    pub const SIGN_IN_REQUIRED: &str = "sign_in_required";
     pub const CAP_SPEND: &str = "cap_spend";
     pub const CAP_WALL_CLOCK: &str = "cap_wall_clock";
     pub const CAP_TURNS: &str = "cap_turns";
@@ -636,6 +639,9 @@ pub mod reason {
             }
             "runtime_not_ready" => "The other computer's agent wasn't ready yet.",
             "runtime_error" => "The other computer's agent failed the task.",
+            "sign_in_required" => {
+                "The other computer's agent needs its owner to sign in again. Try again once they have."
+            }
             "runtime_rate_limited" => {
                 "The other computer's agent hit its own rate limit. Try again later."
             }
