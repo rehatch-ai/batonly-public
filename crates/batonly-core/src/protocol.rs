@@ -85,13 +85,15 @@ pub enum TaskReason {
     CardFileNotAllowed,
     /// "Ask for a change" names a card that is gone (card.md, rule 3).
     CardGone,
+    /// The boxed agent's owner sign-in is missing, empty or unusable.
+    SignInRequired,
 }
 
 impl TaskReason {
     /// Every reason, in declaration order (errors.md § Task reasons lists
     /// these and the reasons only A's app sets; a test in `batonly-client`
     /// compares them).
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::AwaitingProviderApproval,
         Self::AwaitingRequesterInput,
         Self::GrantUnknown,
@@ -147,6 +149,7 @@ impl TaskReason {
         Self::CardGaps,
         Self::CardFileNotAllowed,
         Self::CardGone,
+        Self::SignInRequired,
     ];
 
     /// The reason as it appears on the wire.
@@ -208,6 +211,7 @@ impl TaskReason {
             Self::CardGaps => "card_gaps",
             Self::CardFileNotAllowed => "card_file_not_allowed",
             Self::CardGone => "card_gone",
+            Self::SignInRequired => "sign_in_required",
         }
     }
 }
@@ -289,6 +293,7 @@ mod tests {
                 R::CardGaps => 52,
                 R::CardFileNotAllowed => 53,
                 R::CardGone => 54,
+                R::SignInRequired => 55,
             }
         }
         for (i, r) in TaskReason::ALL.into_iter().enumerate() {
@@ -326,6 +331,7 @@ mod tests {
             TaskReason::CardGaps,
             TaskReason::CardFileNotAllowed,
             TaskReason::CardGone,
+            TaskReason::SignInRequired,
         ] {
             assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
         }

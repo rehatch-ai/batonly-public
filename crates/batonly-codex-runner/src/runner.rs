@@ -34,6 +34,8 @@ use batonly_sandbox::boxed::{
     NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, NoRealBoxSkills, SignIn, SignInContext,
     SignInState, Skills,
 };
+#[cfg(unix)]
+use batonly_sandbox::process_tree::TaskProcessTree;
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
 
@@ -584,6 +586,7 @@ impl CodexRunner {
             RunnerError::Spawn(format!("{}: {e}", prepared.command.program.display()))
         })?;
         let pid = child.id();
+        let tree = TreeGuard::new(pid);
 
         if let Some(mut stdin) = child.stdin.take() {
             let prompt = task.text.clone().into_bytes();
@@ -620,22 +623,45 @@ impl CodexRunner {
         let (status, timed_out, stopped) = match outcome {
             Wait::Exited(Ok(status)) => {
                 // The leader is reaped, but a command it left in its process
-                // group must not outlive the task. If the group is already
-                // empty this is a harmless ESRCH.
-                stop_group(pid);
+                // group or tree must not outlive the task.
+                if let Some(error) = tree.cleanup_after_exit().await.cleanup_error() {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io("cleaning up agent process tree", error));
+                }
                 (Some(status), false, false)
             }
             Wait::Exited(Err(e)) => {
-                stop_group(pid);
+                let cleanup_error = tree.cleanup_after_exit().await.cleanup_error();
                 drain_tasks(&mut out_task, &mut err_task).await;
+                if let Some(error) = cleanup_error {
+                    return Err(RunnerError::io("cleaning up agent process tree", error));
+                }
                 return Err(RunnerError::io("waiting for agent", e));
             }
             Wait::TimedOut => {
-                terminate_group(pid, &mut child, self.kill_grace).await;
+                let cleanup_error = terminate_tree(&tree, &mut child, self.kill_grace)
+                    .await
+                    .cleanup_error();
+                if let Some(error) = cleanup_error {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io(
+                        "cleaning up timed-out agent process tree",
+                        error,
+                    ));
+                }
                 (None, true, false)
             }
             Wait::Cancelled => {
-                terminate_group(pid, &mut child, self.kill_grace).await;
+                let cleanup_error = terminate_tree(&tree, &mut child, self.kill_grace)
+                    .await
+                    .cleanup_error();
+                if let Some(error) = cleanup_error {
+                    drain_tasks(&mut out_task, &mut err_task).await;
+                    return Err(RunnerError::io(
+                        "cleaning up cancelled agent process tree",
+                        error,
+                    ));
+                }
                 (None, false, true)
             }
         };
@@ -1194,36 +1220,12 @@ fn validate_codex_auth_bytes(bytes: &[u8]) -> io::Result<()> {
             format!("refreshed auth is not valid JSON: {error}"),
         )
     })?;
-    let Some(object) = value.as_object() else {
-        return Err(io::Error::new(
+    crate::expiry::validate_codex_auth_value(&value).map_err(|error| {
+        io::Error::new(
             io::ErrorKind::InvalidData,
-            "refreshed auth top level is not an object",
-        ));
-    };
-    let tokens = object
-        .get("tokens")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "refreshed auth has no tokens object",
-            )
-        })?;
-    let access = tokens
-        .get("access_token")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let refresh = tokens
-        .get("refresh_token")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if access.is_empty() && refresh.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "refreshed auth has empty tokens",
-        ));
-    }
-    Ok(())
+            format!("refreshed auth is not usable: {error}"),
+        )
+    })
 }
 
 fn symlink_points_to(link: &Path, target: &Path) -> bool {
@@ -1380,40 +1382,127 @@ async fn wait_for_stop(mut receiver: watch::Receiver<bool>) {
     }
 }
 
-async fn terminate_group(pid: Option<u32>, child: &mut tokio::process::Child, grace: Duration) {
+#[cfg(unix)]
+type CleanupResult = io::Result<()>;
+#[cfg(not(unix))]
+type CleanupResult = NoCleanup;
+
+#[cfg(not(unix))]
+struct NoCleanup;
+
+trait CleanupOutcome {
+    fn cleanup_error(self) -> Option<io::Error>;
+}
+
+#[cfg(unix)]
+impl CleanupOutcome for io::Result<()> {
+    fn cleanup_error(self) -> Option<io::Error> {
+        self.err()
+    }
+}
+
+#[cfg(not(unix))]
+impl CleanupOutcome for NoCleanup {
+    fn cleanup_error(self) -> Option<io::Error> {
+        let _ = self;
+        None
+    }
+}
+
+struct TreeGuard {
+    #[cfg(unix)]
+    tree: Option<TaskProcessTree>,
+}
+
+impl TreeGuard {
+    fn new(process_id: Option<u32>) -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                tree: process_id.map(TaskProcessTree::new),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = process_id;
+            Self {}
+        }
+    }
+}
+
+#[cfg(unix)]
+impl TreeGuard {
+    fn request_stop(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.request_stop();
+        }
+        Ok(())
+    }
+
+    async fn kill(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.kill().await;
+        }
+        Ok(())
+    }
+
+    async fn cleanup_after_exit(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.cleanup_after_exit().await;
+        }
+        Ok(())
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.kill_blocking();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl TreeGuard {
+    fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        let _ = self.kill_blocking();
+    }
+}
+
+async fn terminate_tree(
+    tree: &TreeGuard,
+    child: &mut tokio::process::Child,
+    grace: Duration,
+) -> CleanupResult {
     #[cfg(unix)]
     {
-        signal_group(pid, rustix::process::Signal::TERM);
+        let _ = tree.request_stop();
         let exited = wait_until_exit(child, grace).await;
-        signal_group(pid, rustix::process::Signal::KILL);
+        let cleanup = tree.kill().await;
         if !exited {
             let _ = child.start_kill();
             let _ = wait_until_exit(child, Duration::from_secs(2)).await;
         }
+        cleanup
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
+        let _ = tree;
         let _ = grace;
         let _ = child.start_kill();
         let _ = wait_until_exit(child, Duration::from_secs(2)).await;
-    }
-}
-
-fn stop_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    signal_group(pid, rustix::process::Signal::KILL);
-    #[cfg(not(unix))]
-    let _ = pid;
-}
-
-#[cfg(unix)]
-fn signal_group(pid: Option<u32>, signal: rustix::process::Signal) {
-    if let Some(pid) = pid
-        .and_then(|p| i32::try_from(p).ok())
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(pid, signal);
+        NoCleanup
     }
 }
 

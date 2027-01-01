@@ -163,7 +163,8 @@ impl CodexProbeShell {
 /// Probe-only sign-in view. The probe runner copies the sharing sign-in into
 /// a temporary workspace and never passes the real sharing folder to a box.
 /// Real manager state rejects that isolated copy as a different folder; for
-/// that copy, signed-in means the copied marker exists as a regular file.
+/// that copy, signed-in means the copied marker is a regular file with a
+/// usable credential shape for the agent.
 struct ProbeSignIn {
     inner: std::sync::Arc<dyn SignIn>,
     marker: &'static str,
@@ -175,14 +176,34 @@ impl SignIn for ProbeSignIn {
             Ok(state) => Ok(state),
             Err(BoxError::Invalid(_)) => {
                 let marker = context.sign_in_folder.join(self.marker);
-                match fs::symlink_metadata(&marker) {
-                    Ok(meta) if meta.file_type().is_file() => Ok(SignInState::SignedIn),
-                    Ok(_) => Ok(SignInState::SignedOut),
+                let meta = match fs::symlink_metadata(&marker) {
+                    Ok(meta) => meta,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Ok(SignInState::SignedOut)
+                        return Ok(SignInState::SignedOut);
                     }
-                    Err(error) => Err(BoxError::Io(error)),
+                    Err(error) => return Err(BoxError::Io(error)),
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Ok(SignInState::SignedOut);
                 }
+                let Ok(bytes) = fs::read(&marker) else {
+                    return Ok(SignInState::SignedOut);
+                };
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    return Ok(SignInState::SignedOut);
+                };
+                let usable = if self.marker == claude::CREDENTIALS_FILE {
+                    claude::credential_value_is_usable(&value)
+                } else if self.marker == "codex/auth.json" {
+                    codex::codex_auth_value_is_usable(&value)
+                } else {
+                    false
+                };
+                Ok(if usable {
+                    SignInState::SignedIn
+                } else {
+                    SignInState::SignedOut
+                })
             }
             Err(error) => Err(error),
         }

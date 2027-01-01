@@ -97,6 +97,7 @@ function runtimeName(p: CheckParams): string {
 }
 
 const WORDS: Record<string, (p: CheckParams, x: CheckExtras) => string> = {
+  box_setup_complete: () => "The box setup for sharing this agent is complete.",
   runtime_release: (p) => {
     const name = runtimeName(p);
     switch (p.status) {

@@ -27,6 +27,8 @@ use batonly_sandbox::boxed::{
     NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, PreparedBox, SignIn, SignInContext,
     SignInState, Skills,
 };
+#[cfg(unix)]
+use batonly_sandbox::process_tree::TaskProcessTree;
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
@@ -305,8 +307,8 @@ impl RunningTask {
 }
 
 struct RunningInner {
-    child: Option<Child>,
     guard: ChildGuard,
+    child: Option<Child>,
     writer: Option<JoinHandle<()>>,
     stdout: Option<JoinHandle<Capture>>,
     stderr: Option<JoinHandle<Capture>>,
@@ -330,8 +332,9 @@ impl Drop for RunningInner {
         if let Some(mut gate) = self.gate.take() {
             let _ = gate.release();
         }
-        // `guard` drops after this and kills the process group; `child` has
-        // kill_on_drop, so the direct child goes too.
+        // Fields drop in declaration order: `guard` drops first, while
+        // `child` is still alive, and kills the whole task process tree;
+        // `child` has kill_on_drop as a backstop for the direct child.
     }
 }
 
@@ -1392,6 +1395,10 @@ async fn wait_inner(
         WaitOutcome::Exited(Err(error)) => Err(RunnerError::Io(format!(
             "waiting for claude failed: {error}"
         ))),
+        #[cfg(unix)]
+        WaitOutcome::CleanupFailed(error) => Err(RunnerError::Io(format!(
+            "cleaning up claude process tree failed: {error}"
+        ))),
         WaitOutcome::TimedOut => {
             let message = format!(
                 "claude timed out after {} ms",
@@ -1492,10 +1499,42 @@ fn best_effort_parse(stdout: &str, truncated: bool) -> Option<ParsedOutput> {
     }
 }
 
+#[cfg(unix)]
+type CleanupResult = io::Result<()>;
+#[cfg(not(unix))]
+type CleanupResult = NoCleanup;
+
+#[cfg(not(unix))]
+struct NoCleanup;
+
 enum WaitOutcome {
     Exited(io::Result<std::process::ExitStatus>),
+    #[cfg(unix)]
+    CleanupFailed(io::Error),
     TimedOut,
     Stopped(StopReason),
+}
+
+trait CleanupOutcome {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome;
+}
+
+#[cfg(unix)]
+impl CleanupOutcome for io::Result<()> {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome {
+        match self {
+            Ok(()) => outcome,
+            Err(error) => WaitOutcome::CleanupFailed(error),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl CleanupOutcome for NoCleanup {
+    fn after_cleanup(self, outcome: WaitOutcome) -> WaitOutcome {
+        let _ = self;
+        outcome
+    }
 }
 
 async fn wait_for_child(
@@ -1506,8 +1545,9 @@ async fn wait_for_child(
 ) -> WaitOutcome {
     let initial_stop = *stop_rx.borrow();
     if let Some(reason) = initial_stop {
-        stop_and_reap(child, guard, reason).await;
-        return WaitOutcome::Stopped(reason);
+        return stop_and_reap(child, guard, reason)
+            .await
+            .after_cleanup(WaitOutcome::Stopped(reason));
     }
     let deadline = tokio::time::sleep(*timeout);
     tokio::pin!(deadline);
@@ -1520,24 +1560,24 @@ async fn wait_for_child(
         }
     };
     match outcome {
-        WaitOutcome::Exited(result) => {
-            guard.kill();
-            WaitOutcome::Exited(result)
-        }
-        WaitOutcome::TimedOut => {
-            stop_and_reap(child, guard, StopReason::Cancel).await;
-            WaitOutcome::TimedOut
-        }
-        WaitOutcome::Stopped(reason) => {
-            stop_and_reap(child, guard, reason).await;
-            WaitOutcome::Stopped(reason)
-        }
+        WaitOutcome::Exited(result) => guard
+            .cleanup_after_exit()
+            .await
+            .after_cleanup(WaitOutcome::Exited(result)),
+        WaitOutcome::TimedOut => stop_and_reap(child, guard, StopReason::Cancel)
+            .await
+            .after_cleanup(WaitOutcome::TimedOut),
+        WaitOutcome::Stopped(reason) => stop_and_reap(child, guard, reason)
+            .await
+            .after_cleanup(WaitOutcome::Stopped(reason)),
+        #[cfg(unix)]
+        WaitOutcome::CleanupFailed(error) => WaitOutcome::CleanupFailed(error),
     }
 }
 
-async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason) {
+async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason) -> CleanupResult {
     if reason == StopReason::Stop {
-        guard.terminate();
+        let _ = guard.terminate();
         let sleep = tokio::time::sleep(STOP_GRACE);
         tokio::pin!(sleep);
         let mut reaped = false;
@@ -1547,17 +1587,18 @@ async fn stop_and_reap(child: &mut Child, guard: &ChildGuard, reason: StopReason
             }
             () = &mut sleep => {}
         }
-        guard.kill();
+        let cleanup = guard.kill_async().await;
         if !reaped {
             let _ = child.start_kill();
             let _ = child.wait().await;
         }
+        cleanup
     } else {
-        guard.kill();
+        let cleanup = guard.kill_async().await;
         let _ = child.start_kill();
         let _ = child.wait().await;
+        cleanup
     }
-    guard.kill();
 }
 
 async fn join_or_abort<T>(mut handle: JoinHandle<T>, wait: Duration) -> Option<T> {
@@ -1573,17 +1614,16 @@ async fn join_or_abort<T>(mut handle: JoinHandle<T>, wait: Duration) -> Option<T
 
 struct ChildGuard {
     #[cfg(unix)]
-    pgid: Option<rustix::process::Pid>,
+    tree: Option<TaskProcessTree>,
 }
 
 impl ChildGuard {
     fn new(process_id: Option<u32>) -> Self {
         #[cfg(unix)]
         {
-            let pgid = process_id
-                .and_then(|raw| i32::try_from(raw).ok())
-                .and_then(rustix::process::Pid::from_raw);
-            Self { pgid }
+            Self {
+                tree: process_id.map(TaskProcessTree::new),
+            }
         }
         #[cfg(not(unix))]
         {
@@ -1591,29 +1631,65 @@ impl ChildGuard {
             Self {}
         }
     }
+}
 
-    fn terminate(&self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
+#[cfg(unix)]
+impl ChildGuard {
+    fn terminate(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.request_stop();
         }
-        #[cfg(not(unix))]
-        let _ = self;
+        Ok(())
     }
 
-    fn kill(&self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    async fn kill_async(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.kill().await;
         }
-        #[cfg(not(unix))]
+        Ok(())
+    }
+
+    async fn cleanup_after_exit(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.cleanup_after_exit().await;
+        }
+        Ok(())
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.kill_blocking();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl ChildGuard {
+    fn terminate(&self) -> CleanupResult {
         let _ = self;
+        NoCleanup
+    }
+
+    fn kill_async(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn cleanup_after_exit(&self) -> std::future::Ready<CleanupResult> {
+        let _ = self;
+        std::future::ready(NoCleanup)
+    }
+
+    fn kill_blocking(&self) -> CleanupResult {
+        let _ = self;
+        NoCleanup
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        self.kill();
+        let _ = self.kill_blocking();
     }
 }
 

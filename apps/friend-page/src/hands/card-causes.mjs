@@ -95,6 +95,7 @@ export const CARD_CAUSES = Object.freeze({
   "sandbox_unavailable": Object.freeze({ notCard: "Mode 3 only; a friend's card is never Mode 3" }),
   "send_abandoned": Object.freeze({ notCard: "a queued Mode 3 request only" }),
   "sharing_paused": Object.freeze({ cause: "{Agent} is off right now. Pass the card again later.", button: "again" }),
+  "sign_in_required": Object.freeze({ as: "agent_failed" }), // existing slip: the agent couldn't finish this card
   "skill_denied": Object.freeze({ cause: S_NO_CARD, button: "none" }),
   "skill_unknown": Object.freeze({ cause: S_NO_CARD, button: "none" }),
   "starter_unavailable": Object.freeze({ notCard: "starter tasks are between app users; the friend's page has none" }),
