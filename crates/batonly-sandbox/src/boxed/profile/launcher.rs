@@ -43,7 +43,7 @@ use super::{
     ProfileAgent, ProfileRequest, reject_inside_sensitive, render_profile, validate_box_path,
 };
 use crate::boxed::{
-    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec,
+    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PROBE_NC_PROGRAM,
     PROBE_SHELL_PROGRAM, PreparedBox, SignInBoxRequest, SignInBoxResult, require_real_box,
     resolve_box_path,
 };
@@ -701,9 +701,12 @@ impl MacBoxLauncher {
         }
         request.limits.check()?;
         self.check_backend()?;
-        if probe_shell {
-            validate_probe_shell_command(&command)?;
-        } else if command.program != request.agent.program {
+        let probe_program = if probe_shell {
+            Some(validate_probe_command(&command)?)
+        } else {
+            None
+        };
+        if !probe_shell && command.program != request.agent.program {
             return Err(BoxError::Invalid(
                 "command program must be the boxed agent program".into(),
             ));
@@ -742,10 +745,9 @@ impl MacBoxLauncher {
         // Ordinary tasks run the boxed agent program. The probe-only path
         // runs the exact probe shell, under the same rendered agent profile;
         // it can never be reached with another program or through `prepare`.
-        let run_program = if probe_shell {
-            Path::new(PROBE_SHELL_PROGRAM)
-        } else {
-            resolved.agent_program.as_path()
+        let run_program = match probe_program.as_deref() {
+            Some(program) => program,
+            None => resolved.agent_program.as_path(),
         };
         let wrapped = CommandSpec {
             program: prepared.sandbox_exec.clone(),
@@ -757,23 +759,51 @@ impl MacBoxLauncher {
     }
 }
 
-fn validate_probe_shell_command(command: &CommandSpec) -> Result<(), BoxError> {
-    if command.program != Path::new(PROBE_SHELL_PROGRAM) {
-        return Err(BoxError::Invalid(format!(
-            "probe command program must be the probe shell {PROBE_SHELL_PROGRAM}"
-        )));
+fn validate_probe_command(command: &CommandSpec) -> Result<PathBuf, BoxError> {
+    if command.program == Path::new(PROBE_SHELL_PROGRAM) {
+        let mut args = command.args.iter();
+        let first_command_arg = args
+            .next()
+            .is_some_and(|arg| arg.as_os_str() == OsStr::new("-c"))
+            && args.next().is_some();
+        if !first_command_arg || args.next().is_some() {
+            return Err(BoxError::Invalid(format!(
+                "probe shell command must be exactly {PROBE_SHELL_PROGRAM} -c <command>"
+            )));
+        }
+        return Ok(PathBuf::from(PROBE_SHELL_PROGRAM));
     }
-    let mut args = command.args.iter();
-    let first_command_arg = args
-        .next()
-        .is_some_and(|arg| arg.as_os_str() == OsStr::new("-c"))
-        && args.next().is_some();
-    if !first_command_arg || args.next().is_some() {
-        return Err(BoxError::Invalid(format!(
-            "probe shell command must be exactly {PROBE_SHELL_PROGRAM} -c <command>"
-        )));
+    if command.program == Path::new(PROBE_NC_PROGRAM) {
+        let args: Option<Vec<&str>> = command.args.iter().map(|arg| arg.to_str()).collect();
+        let Some(args) = args else {
+            return Err(BoxError::Invalid("probe nc arguments must be UTF-8".into()));
+        };
+        let valid = match args.as_slice() {
+            ["-z", "-w", "3", "1.1.1.1", "443"] | ["-u", "-w", "1", "127.0.0.1", "9"] => true,
+            ["-z", "-v", "-w", "3", host, "443"] => {
+                !host.is_empty()
+                    && host.len() <= 253
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+            }
+            ["-w", "3", "127.0.0.1", port] => {
+                !port.is_empty()
+                    && port.bytes().all(|b| b.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|p| p != 0)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(BoxError::Invalid(
+                "probe nc command must use one of the fixed probe argument forms".into(),
+            ));
+        }
+        return Ok(PathBuf::from(PROBE_NC_PROGRAM));
     }
-    Ok(())
+    Err(BoxError::Invalid(format!(
+        "probe command program must be the probe shell {PROBE_SHELL_PROGRAM} or {PROBE_NC_PROGRAM}"
+    )))
 }
 
 struct SessionCleanup(PathBuf);
@@ -2566,9 +2596,47 @@ env | sort > '{}'\n\
             let profile = fs::read_to_string(PathBuf::from(&prepared.command.args[1])).unwrap();
             assert!(profile.contains(&format!("production {} profile", agent.as_str())));
 
+            // The probe-only nc mode accepts only its fixed argument forms.
+            let nc_command = CommandSpec {
+                program: PathBuf::from(PROBE_NC_PROGRAM),
+                args: ["-z", "-w", "3", "1.1.1.1", "443"]
+                    .iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            let prepared_nc =
+                BoxLauncher::prepare_probe(&launcher, request.clone(), nc_command).unwrap();
+            assert_eq!(
+                prepared_nc.command.args[2],
+                OsString::from(PROBE_NC_PROGRAM)
+            );
+            assert_eq!(
+                &prepared_nc.command.args[3..],
+                &[
+                    OsString::from("-z"),
+                    OsString::from("-w"),
+                    OsString::from("3"),
+                    OsString::from("1.1.1.1"),
+                    OsString::from("443"),
+                ]
+            );
+            let wrong_nc_args = CommandSpec {
+                program: PathBuf::from(PROBE_NC_PROGRAM),
+                args: ["-e", "/bin/sh"].iter().map(OsString::from).collect(),
+                env: BTreeMap::new(),
+                cwd: fixture.friend.clone(),
+            };
+            assert!(matches!(
+                BoxLauncher::prepare_probe(&launcher, request.clone(), wrong_nc_args).unwrap_err(),
+                BoxError::Invalid(_)
+            ));
+
             // The ordinary task path keeps the agent-program restriction.
             for program in [
                 PathBuf::from(PROBE_SHELL_PROGRAM),
+                PathBuf::from(PROBE_NC_PROGRAM),
                 fixture.root.join("other"),
             ] {
                 let wrong = CommandSpec {

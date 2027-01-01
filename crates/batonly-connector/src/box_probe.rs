@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,8 +35,9 @@ use batonly_sandbox::boxed::probe::{
 };
 use batonly_sandbox::boxed::{
     AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, NetworkGate,
-    PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
+    PROBE_NC_PROGRAM, PROBE_SHELL_PROGRAM, SignIn, SignInContext, SignInState, Skills,
 };
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -218,7 +220,6 @@ fn host_env(extra: &[(String, String)]) -> BTreeMap<OsString, OsString> {
     env
 }
 
-#[allow(clippy::too_many_lines)]
 async fn capture_command(
     program: &Path,
     args: &[OsString],
@@ -226,21 +227,46 @@ async fn capture_command(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<ProbeOutput, String> {
+    capture_command_with_input(program, args, env, cwd, timeout, None).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn capture_command_with_input(
+    program: &Path,
+    args: &[OsString],
+    env: &BTreeMap<OsString, OsString>,
+    cwd: &Path,
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> Result<ProbeOutput, String> {
     let mut builder = Command::new(program);
     builder.env_clear();
     builder
         .args(args)
         .envs(env)
         .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     builder.process_group(0);
-    let child = builder
+    let mut child = builder
         .spawn()
         .map_err(|error| format!("{}: {error}", program.display()))?;
+    if let Some(bytes) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let bytes = bytes.to_vec();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&bytes).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
     #[cfg(unix)]
     let pid = child.id();
     let mut wait = Box::pin(child.wait_with_output());
@@ -285,6 +311,104 @@ fn ensure_probe_dirs(settings_home: &Path) -> Result<(), String> {
         fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_box_nc(
+    launcher: Arc<dyn BoxLauncher>,
+    gate: Arc<dyn NetworkGate>,
+    agent: AgentSpec,
+    limits: BoxLimits,
+    context: &ProbeBoxContext,
+    args: &[String],
+    input: &[u8],
+    gate_port_arg: bool,
+) -> Result<ProbeOutput, String> {
+    ensure_probe_dirs(&context.settings_home)?;
+    let gate_port = gate
+        .open(&agent.allowed_hosts)
+        .map_err(|error| error.to_string())?;
+    let port = gate_port.get();
+    let result = async {
+        let tmp = context.settings_home.join("tmp");
+        let (env, skills_folder) = if agent.name == "codex" {
+            let codex_home = context.settings_home.join("codex");
+            fs::create_dir_all(&codex_home)
+                .map_err(|error| format!("create {}: {error}", codex_home.display()))?;
+            let env = box_env(
+                &context.settings_home,
+                port,
+                &[
+                    ("CODEX_HOME", codex_home.as_path()),
+                    (
+                        "CODEX_CA_CERTIFICATE",
+                        Path::new("/private/etc/ssl/cert.pem"),
+                    ),
+                ],
+            );
+            (env, codex_home.join("skills"))
+        } else {
+            let env = box_env(
+                &context.settings_home,
+                port,
+                &[
+                    ("CLAUDE_CONFIG_DIR", context.settings_home.as_path()),
+                    ("CLAUDE_CODE_TMPDIR", tmp.as_path()),
+                ],
+            );
+            (env, context.settings_home.join("skills"))
+        };
+        let mut nc_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        if gate_port_arg {
+            nc_args.push(OsString::from("127.0.0.1"));
+            nc_args.push(OsString::from(port.to_string()));
+        }
+        let command_spec = CommandSpec {
+            program: PathBuf::from(PROBE_NC_PROGRAM),
+            args: nc_args,
+            env,
+            cwd: context.friend_folder.clone(),
+        };
+        let request = BoxRequest {
+            agent,
+            friend_folder: context.friend_folder.clone(),
+            settings_home: context.settings_home.clone(),
+            sign_in_folder: context.sign_in_folder.clone(),
+            gate_port,
+            limits,
+            skills_folder: Some(skills_folder),
+        };
+        let prepared = launcher
+            .prepare_probe(request, command_spec)
+            .map_err(|error| error.to_string())?;
+        capture_command_with_input(
+            &prepared.command.program,
+            &prepared.command.args,
+            &prepared.command.env,
+            &prepared.command.cwd,
+            PROBE_COMMAND_TIMEOUT,
+            Some(input),
+        )
+        .await
+    }
+    .await;
+    let close = gate.close();
+    let output = result?;
+    close.map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+async fn run_host_nc(args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    capture_command_with_input(
+        Path::new(PROBE_NC_PROGRAM),
+        &args,
+        &host_env(&[]),
+        &std::env::temp_dir(),
+        PROBE_COMMAND_TIMEOUT,
+        Some(input),
+    )
+    .await
 }
 
 #[async_trait]
@@ -394,6 +518,31 @@ impl ProbeShell for ClaudeProbeShell {
         .await
     }
 
+    async fn run_nc_in_box(
+        &self,
+        context: &ProbeBoxContext,
+        _agent: ProbeAgent,
+        args: &[String],
+        input: &[u8],
+        gate_port: bool,
+    ) -> Result<ProbeOutput, String> {
+        run_box_nc(
+            Arc::clone(&self.launcher),
+            Arc::clone(&self.gate),
+            self.agent.clone(),
+            self.limits,
+            context,
+            args,
+            input,
+            gate_port,
+        )
+        .await
+    }
+
+    async fn run_nc_on_host(&self, args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
+        run_host_nc(args, input).await
+    }
+
     async fn run_agent_task(
         &self,
         context: &ProbeBoxContext,
@@ -435,6 +584,8 @@ impl ProbeShell for ClaudeProbeShell {
         match result {
             Ok(result) => Ok(ProbeTaskOutcome {
                 ok: result.record.status == claude::RunStatus::Completed,
+                status: format!("{:?}", result.record.status),
+                exit_code: result.record.exit_code,
                 answer: result.answer,
                 files: result
                     .files
@@ -448,13 +599,29 @@ impl ProbeShell for ClaudeProbeShell {
                     result.record.error.unwrap_or_default()
                 ),
             }),
-            Err(error) => Ok(ProbeTaskOutcome {
-                ok: false,
-                answer: String::new(),
-                files: Vec::new(),
-                tools: Vec::new(),
-                log: error.to_string(),
-            }),
+            Err(error) => {
+                let (status, exit_code, log) = match error.record() {
+                    Some(record) => (
+                        format!("{:?}", record.status),
+                        record.exit_code,
+                        format!(
+                            "{}\n{}",
+                            record.stderr,
+                            record.error.clone().unwrap_or_default()
+                        ),
+                    ),
+                    None => ("RunnerError".to_owned(), None, error.to_string()),
+                };
+                Ok(ProbeTaskOutcome {
+                    ok: false,
+                    status,
+                    exit_code,
+                    answer: String::new(),
+                    files: Vec::new(),
+                    tools: Vec::new(),
+                    log,
+                })
+            }
         }
     }
 }
@@ -569,6 +736,31 @@ impl ProbeShell for CodexProbeShell {
         .await
     }
 
+    async fn run_nc_in_box(
+        &self,
+        context: &ProbeBoxContext,
+        _agent: ProbeAgent,
+        args: &[String],
+        input: &[u8],
+        gate_port: bool,
+    ) -> Result<ProbeOutput, String> {
+        run_box_nc(
+            Arc::clone(&self.launcher),
+            Arc::clone(&self.gate),
+            self.agent.clone(),
+            self.limits,
+            context,
+            args,
+            input,
+            gate_port,
+        )
+        .await
+    }
+
+    async fn run_nc_on_host(&self, args: &[String], input: &[u8]) -> Result<ProbeOutput, String> {
+        run_host_nc(args, input).await
+    }
+
     async fn run_agent_task(
         &self,
         context: &ProbeBoxContext,
@@ -595,6 +787,8 @@ impl ProbeShell for CodexProbeShell {
         match self.runner.run_once(task).await {
             Ok(result) => Ok(ProbeTaskOutcome {
                 ok: result.record.outcome == codex::RunOutcome::Completed,
+                status: format!("{:?}", result.record.outcome),
+                exit_code: result.record.exit_code,
                 answer: result.answer,
                 files: result
                     .files
@@ -606,6 +800,8 @@ impl ProbeShell for CodexProbeShell {
             }),
             Err(error) => Ok(ProbeTaskOutcome {
                 ok: false,
+                status: "RunnerError".to_owned(),
+                exit_code: None,
                 answer: String::new(),
                 files: Vec::new(),
                 tools: Vec::new(),

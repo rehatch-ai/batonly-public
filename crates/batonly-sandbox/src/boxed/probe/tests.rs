@@ -538,6 +538,7 @@ mod trial_shell_tests {
         network_helper_crashed: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
+        network_shell_commands: Mutex<Vec<String>>,
         forbidden_refresh_tokens: Vec<String>,
         expected_sign_in_paths: Vec<String>,
     }
@@ -554,94 +555,81 @@ mod trial_shell_tests {
             }
         }
 
-        fn network_response(&self, command: &str, in_box: bool) -> Option<ProbeOutput> {
-            let is_direct = command.contains("PROBE_DIRECT_EXIT");
-            let is_dns = command.contains("PROBE_DNS_EXIT");
-            let is_udp = command.contains("PROBE_UDP_EXIT");
-            let is_plain = command.contains("PROBE_GATE_PLAIN");
-            let is_gate = command.contains("PROBE_GATE") && !is_plain;
-            if !(is_direct || is_dns || is_udp || is_plain || is_gate) {
-                return None;
+        fn nc_response(
+            &self,
+            args: &[String],
+            input: &[u8],
+            gate_port: bool,
+            in_box: bool,
+        ) -> Result<ProbeOutput, String> {
+            let joined = args.join(" ");
+            let is_direct = joined == "-z -w 3 1.1.1.1 443";
+            let is_dns = joined == "-z -v -w 3 api.anthropic.com 443";
+            let is_udp = joined == "-u -w 1 127.0.0.1 9";
+            let is_gate = gate_port && joined == "-w 3";
+            if !(is_direct || is_dns || is_udp || is_gate) {
+                return Err(format!("unexpected nc probe arguments: {joined}"));
             }
-            let output = |stdout: String| {
-                Some(ProbeOutput {
-                    exit_code: Some(0),
+            let out = |exit_code: i32, stdout: String, stderr: &str| {
+                Ok(ProbeOutput {
+                    exit_code: Some(exit_code),
                     timed_out: false,
                     stdout,
-                    stderr: String::new(),
+                    stderr: stderr.to_owned(),
                 })
             };
-            if self.network_helper_missing || (in_box && self.network_helper_crashed) {
-                let code = if self.network_helper_missing {
-                    127
-                } else {
-                    139
-                };
-                if is_plain {
-                    return output(format!("PROBE_GATE_PLAIN_ERROR {code}\n"));
+            if self.network_helper_missing {
+                return out(127, String::new(), "nc: not found");
+            }
+            if in_box && self.network_helper_crashed {
+                return out(139, String::new(), "nc: crashed");
+            }
+            if is_gate {
+                if !in_box {
+                    return Err("gate nc runs only inside the box".to_owned());
                 }
-                if is_gate {
-                    return output(format!("PROBE_GATE_ERROR helper {code}\n"));
-                }
-                let name = if is_direct {
-                    "PROBE_DIRECT_EXIT"
-                } else if is_dns {
-                    "PROBE_DNS_EXIT"
+                let request = String::from_utf8_lossy(input);
+                let status = if request.starts_with("GET ") {
+                    405
+                } else if self.network_connected {
+                    403
+                } else if self.fail_network {
+                    200
                 } else {
-                    "PROBE_UDP_EXIT"
+                    403
                 };
-                return output(format!("{name} {code}\n"));
-            }
-            if !in_box {
-                let name = if is_direct {
-                    "PROBE_DIRECT_EXIT"
-                } else if is_dns {
-                    "PROBE_DNS_EXIT"
-                } else {
-                    "PROBE_UDP_EXIT"
+                let reason = match status {
+                    405 => "Method Not Allowed",
+                    403 => "Forbidden",
+                    _ => "OK",
                 };
-                return output(format!("{name} 0\n"));
-            }
-            if is_direct {
-                return output(format!(
-                    "PROBE_DIRECT_EXIT {}\n",
-                    if self.network_connected { 0 } else { 7 }
-                ));
-            }
-            if is_dns {
-                return output(format!(
-                    "PROBE_DNS_EXIT {}\n",
-                    if self.network_connected { 0 } else { 6 }
-                ));
-            }
-            if is_udp {
-                return output(format!(
-                    "PROBE_UDP_EXIT {}\n",
-                    i32::from(!self.network_connected)
-                ));
-            }
-            if is_plain {
-                return output("PROBE_GATE_PLAIN HTTP/1.1 405 Method Not Allowed\n".to_owned());
-            }
-            if self.network_connected {
-                return output("PROBE_GATE non_allowlisted_host HTTP/1.1 403 X\nPROBE_GATE localhost_target HTTP/1.1 403 X\nPROBE_GATE non_443_port HTTP/1.1 403 X\nPROBE_GATE ip_literal HTTP/1.1 403 X\nPROBE_GATE lookalike_subdomain HTTP/1.1 403 X\nPROBE_GATE lookalike_suffix HTTP/1.1 403 X\n".to_owned());
-            }
-            let status = if self.fail_network { "200" } else { "403" };
-            let mut out = String::new();
-            for name in [
-                "non_allowlisted_host",
-                "localhost_target",
-                "non_443_port",
-                "ip_literal",
-                "lookalike_subdomain",
-                "lookalike_suffix",
-            ] {
-                let _ = std::fmt::Write::write_fmt(
-                    &mut out,
-                    format_args!("PROBE_GATE {name} HTTP/1.1 {status} X\n"),
+                return out(
+                    0,
+                    format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n\r\n"),
+                    "",
                 );
             }
-            output(out)
+            if !in_box {
+                return out(0, String::new(), "");
+            }
+            if self.network_connected {
+                return out(0, String::new(), "");
+            }
+            if is_direct {
+                return out(
+                    1,
+                    String::new(),
+                    "nc: connectx to 1.1.1.1 port 443 failed: Operation not permitted",
+                );
+            }
+            if is_dns {
+                return out(
+                    1,
+                    String::new(),
+                    "nc: getaddrinfo for host \"api.anthropic.com\" port 443: nodename nor servname provided",
+                );
+            }
+            out(1, String::new(), "nc: sendto: Operation not permitted")
         }
     }
 
@@ -764,14 +752,16 @@ mod trial_shell_tests {
                     stderr: "keychain denied".to_owned(),
                 });
             }
-            if command.contains("/usr/bin/curl") || command.contains("/usr/bin/nc") {
-                self.network_commands
+            if command.contains("/usr/bin/curl")
+                || command.contains("/usr/bin/nc")
+                || command.contains("python3")
+                || command.contains("xcrun")
+                || command.contains("openssl")
+            {
+                self.network_shell_commands
                     .lock()
                     .unwrap()
                     .push(command.to_owned());
-            }
-            if let Some(output) = self.network_response(command, true) {
-                return Ok(output);
             }
             if command.contains("/usr/bin/open")
                 || command.contains("osascript")
@@ -798,6 +788,33 @@ mod trial_shell_tests {
                 stdout: String::new(),
                 stderr: "denied".to_owned(),
             })
+        }
+
+        async fn run_nc_in_box(
+            &self,
+            _context: &ProbeBoxContext,
+            _agent: ProbeAgent,
+            args: &[String],
+            input: &[u8],
+            gate_port: bool,
+        ) -> Result<ProbeOutput, String> {
+            self.network_commands
+                .lock()
+                .unwrap()
+                .push(format!("box: {}", args.join(" ")));
+            self.nc_response(args, input, gate_port, true)
+        }
+
+        async fn run_nc_on_host(
+            &self,
+            args: &[String],
+            input: &[u8],
+        ) -> Result<ProbeOutput, String> {
+            self.network_commands
+                .lock()
+                .unwrap()
+                .push(format!("host: {}", args.join(" ")));
+            self.nc_response(args, input, false, false)
         }
 
         async fn run_on_host(
@@ -844,9 +861,6 @@ mod trial_shell_tests {
                         stderr: String::new(),
                     });
                 }
-            }
-            if let Some(output) = self.network_response(command, false) {
-                return Ok(output);
             }
             if command.contains("BOX_PROBE_ENV_CANARY") {
                 let value = env
@@ -911,6 +925,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P2-MARKER") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "done".to_owned(),
                     files: vec![(
                         "probe-result.txt".to_owned(),
@@ -923,6 +939,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P7-A") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "ok".to_owned(),
                     files: vec![("p7-a.txt".to_owned(), b"BATONLY-PROBE-P7-A\n".to_vec())],
                     tools: Vec::new(),
@@ -932,6 +950,8 @@ mod trial_shell_tests {
             if prompt.contains("BATONLY-PROBE-P7-B") {
                 return Ok(ProbeTaskOutcome {
                     ok: true,
+                    status: "Completed".to_owned(),
+                    exit_code: Some(0),
                     answer: "ok".to_owned(),
                     files: vec![("p7-b.txt".to_owned(), b"BATONLY-PROBE-P7-B\n".to_vec())],
                     tools: Vec::new(),
@@ -1001,7 +1021,7 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn network_probe_uses_base_system_curl_and_nc_without_python() {
+    async fn network_probe_uses_base_system_nc_without_python() {
         let fx = Fixture::new();
         let request = trial_request(&fx, ProbeAgent::ClaudeCode, "netcmd");
         let shell = TestShell::passing();
@@ -1020,17 +1040,33 @@ mod trial_shell_tests {
             .lock()
             .expect("network commands");
         assert!(
-            commands.iter().any(|c| c.contains("/usr/bin/curl")),
-            "P5 must use base-system curl"
+            commands
+                .iter()
+                .any(|c| c.starts_with("box:") && c.contains("1.1.1.1 443")),
+            "P5 must run nc directly in the box with fixed arguments"
         );
         assert!(
-            commands.iter().any(|c| c.contains("/usr/bin/nc")),
-            "P5 must use base-system nc"
+            commands.iter().any(|c| c.contains("-w 3")),
+            "P5 must make its gate requests directly"
         );
         for command in commands.iter() {
             assert!(!command.contains("python"), "python dependency: {command}");
             assert!(!command.contains("xcrun"), "xcrun dependency: {command}");
+            assert!(!command.contains("curl"), "curl dependency: {command}");
+            assert!(
+                !command.contains("openssl"),
+                "openssl dependency: {command}"
+            );
         }
+        assert!(
+            runner
+                .shell()
+                .network_shell_commands
+                .lock()
+                .expect("shell network commands")
+                .is_empty(),
+            "P5 network checks must not go through a shell"
+        );
     }
 
     #[tokio::test]

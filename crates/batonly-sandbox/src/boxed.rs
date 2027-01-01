@@ -60,6 +60,11 @@ pub const CLAUDE_ALLOWED_HOSTS: &[&str] = &[
 /// and the connector probe adapter so both name the same path.
 pub const PROBE_SHELL_PROGRAM: &str = "/bin/sh";
 
+/// The base-system `nc` program the built-in product probe may run inside a
+/// box for its network checks, with only the fixed argument forms below.
+/// Ordinary friend tasks still accept only the boxed agent program.
+pub const PROBE_NC_PROGRAM: &str = "/usr/bin/nc";
+
 /// Provider hosts Codex may reach through the gate.
 ///
 /// The exact hosts from the box allowlist; no wildcards. Add a host only
