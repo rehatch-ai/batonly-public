@@ -3,9 +3,7 @@
 //! the starter's pay-instead and automatic pay (`starter.rs`) and the
 //! own-device marks stay compiled and keep their own tests, but are not in
 //! `generate_handler!`, not in `APP_COMMANDS` and granted by no window's
-//! capability file, so no screen can call them. `share_own_devices` stays
-//! registered: the subscription warning of the live "Turn sharing on" screen
-//! (`ShareAgain`, Petra's ruling of 17 Dec) still records its yes with it.
+//! capability file, so no screen can call them.
 
 use crate::app_commands::APP_COMMANDS;
 
@@ -98,10 +96,4 @@ fn each_put_away_command_is_still_in_its_file() {
             "{command} has no put-away note"
         );
     }
-}
-
-#[test]
-fn the_subscription_warnings_record_stays_registered() {
-    assert!(registered().iter().any(|c| c == "share_own_devices"));
-    assert!(APP_COMMANDS.contains(&"share_own_devices"));
 }

@@ -56,9 +56,10 @@ describe("the Linux guide", () => {
   it("opens with Dee's intro and keeps her paragraphs word for word at the top of the set-up", () => {
     expect(LINUX_GUIDE.intro).toBe("Open a terminal. Each part below is for one job. Type only the lines for the job you want, and press Enter after each one.");
     expect(LINUX_GUIDE.sections.find((x) => x.id === "setup")?.paragraphs).toEqual([SUBSCRIPTION_PARAGRAPH, OWN_AGENTS_PARAGRAPH]);
-    expect(SUBSCRIPTION_PARAGRAPH).toBe(
-      "A personal subscription is meant for your own use. Sharing on one is your choice. You can also give your agent an API key before you share.",
-    );
+    expect(SUBSCRIPTION_PARAGRAPH).toBe("You can also give your agent an API key before you share.");
+    const all = JSON.stringify(LINUX_GUIDE);
+    expect(all).not.toMatch(/personal subscription|subscription|Claude|ChatGPT|Anthropic|OpenAI|rules don't allow|could lose/);
+    expect(all).toContain("You can also give your agent an API key before you share.");
   });
   it("shows the settings file as an address and an example, not as a line to type", () => {
     const step = LINUX_GUIDE.sections.find((x) => x.id === "setup")?.steps.find((s) => s.file);

@@ -17,7 +17,7 @@ policy forbids (`test/policy.test.mjs` checks the source).
 | `settings.mjs` | Every fixed value: path, subprotocol, window, waits, the tab lock's name |
 | `allowed.mjs` | Which relay the page may dial: only the one it was built for |
 | `connection.mjs` | `RelayConnection`: sign-in, keepalive, reconnect, catch-up, push, `peers.allow` and `peers.remove`, `blob.put` and `blob.get` (C38), one tab at a time |
-| `files.mjs` | A friend's file to and from the relay's file store (C38): one `PUT`, one `GET` of exactly the size given, only on the build's file store, no redirect, no credentials, 15 minutes at most |
+| `files.mjs` | A friend's file to and from the relay's file store (C38): one `PUT`, one `GET` of exactly the size given, only on the build's file store, no redirect, no credentials, 15 minutes at most, and stopped as `relay.transfer_timeout` when progress stalls for 30 seconds (`TRANSFER_STALL_MS`) where progress is observable: bytes sent on the browser XHR upload path (suspended once all bytes are sent, so a slow store answer waits only on the whole-time limit) or bytes read from a download stream. The fetch upload path (Node/tests) has no bytes-sent progress, so only its whole-time limit applies; unused response bodies are cancelled. X12b: the upload in a browser uses XMLHttpRequest for bytes-sent progress and abort, still only on the checked store; Node tests use fetch. X12c: progress is clamped and never goes backwards, both limits abort the request and clear their timers, and a caller's abort reason (`file.cancelled`) is kept |
 | `backoff.mjs` | The app's reconnect waits (#245) |
 | `errors.mjs` | `RelayError`, with the relay's code |
 
@@ -122,7 +122,9 @@ dialled, never the one in the relay's `hello` (relay.md § Device auth).
   the `auth` frame and its signature, refusals, acks only after `onItem`, an
   `onItem` that throws, the window, malformed frames, `max_frame`, receipts,
   push (same bytes after a reconnect, retry after `mailbox_full`, abort),
-  timeouts, the check after a hidden tab, stop. The source policy.
+  timeouts, the check after a hidden tab, stop. The file transfers: only the checked store and exact size, upload
+  progress edges, whole-time and stall timeouts (`relay.transfer_timeout`), body cancellation and caller aborts.
+  The source policy.
 - `core-wasm/browser-test/relay-run.mjs`: the same code in Chromium, Firefox
   and WebKit against the real relay on 127.0.0.1, with the owner played from
   Node: sign-in and staying open past the relay's idle time, an envelope

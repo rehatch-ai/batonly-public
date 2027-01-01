@@ -530,6 +530,8 @@ jobs:
   deny:
     name: cargo-deny
     # macOS: scripts/ci/install-cargo-deny.sh pins only the aarch64-apple-darwin binary (27 Dec 2026), so this job cannot move to ubuntu-latest until that script has a Linux pin.
+    # Skipped on PRs into the phase branch with release-scripts to leave hosted Mac capacity for the phase work; both still run on tip pushes, batches and other bases.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -707,6 +709,7 @@ jobs:
   release-scripts:
     name: release scripts (channels)
     # macOS: kept here after a Linux trial of the release tests failed (27 Dec 2026); see the PR / the Linux run for details.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') }}
     runs-on: macos-15
     # 20: 21 runs took a median of 9.1 and at most 9.9 min (8 min 15 s of release tests in PR 2098, job 160601979773, plus runner overhead); the old 10 cancelled it.
     timeout-minutes: 20
@@ -1164,7 +1167,7 @@ jobs:
       # latter at 146.39s; moving this one target from part 2 aims to turn the
       # measured 19.9m / 27.5m split into about 24m each without testing any
       # target twice. scripts/ci/test_windows_shards.py checks the union.
-      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test fault4a_agent_runtime --test skill_switch_friends --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test box_card_e2e --test box_skill_cards --test box_runtime_adapter --test box_live --test box_skills --test box_tasks_live --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test daemon_error_size --test fault4a_agent_runtime --test friend_file_c25 --test friend_folder_x12d --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test skill_switch_friends --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
         env:
           # Same wait backstop as the Linux shards (items 1634, 2086).
           BATONLY_E2E_WAIT_SECS: '300'
@@ -1500,11 +1503,11 @@ jobs:
           - shard: connector tests 2
             cache: connector-2
             clippy: false
-            test_args: -p batonly-connector --lib --bins --test command_queue --test contract_hermes_instances --test contract_openclaw_copies_served --test contract_reap_windows --test friend_file_c25 --test hermes_copies_served --test hermes_supervisor --test mode3_sshd --test openclaw_copies_served --test relay_backend_e2e --test starter_admission
+            test_args: -p batonly-connector --lib --bins --test box_card_e2e --test box_skill_cards --test box_runtime_adapter --test box_live --test box_skills --test box_tasks_live --test command_queue --test contract_hermes_instances --test contract_openclaw_copies_served --test contract_reap_windows --test friend_file_c25 --test friend_folder_x12d --test hermes_copies_served --test hermes_supervisor --test mode3_sshd --test openclaw_copies_served --test relay_backend_e2e --test starter_admission
           - shard: connector tests 3
             cache: connector-3
             clippy: false
-            test_args: -p batonly-connector --test auto_resubmit --test contract_hermes_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test copies_e2e --test fault4a_agent_runtime --test skill_switch_friends --test daemon_error_size --test hermes_adapter --test hermes_live --test lockdown --test lookup_lockdown --test mode2_e2e --test mode3_relay_stream --test mode3_ssh_config --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_live --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+            test_args: -p batonly-connector --test auto_resubmit --test contract_hermes_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test copies_e2e --test daemon_error_size --test fault4a_agent_runtime --test hermes_adapter --test hermes_live --test lockdown --test lookup_lockdown --test mode2_e2e --test mode3_relay_stream --test mode3_ssh_config --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_live --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test skill_switch_friends --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
           - shard: clippy
             cache: clippy
             clippy: true
@@ -1747,7 +1750,7 @@ jobs:
   # skip only when the quick job passed.
   check-macos-1:
     needs: changes
-    if: needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick != 'true' }}
     name: clippy + test (macos-arm64, part 1)
     runs-on: macos-15
     env:
@@ -1773,12 +1776,12 @@ jobs:
         if: needs.changes.outputs.code == 'true'
       # Every connector target except daemon_e2e. test_macos_shards.py makes a
       # newly added integration target fail until it is assigned to one part.
-      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test fault4a_agent_runtime --test skill_switch_friends --test daemon_error_size --test friend_file_c25 --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
+      - run: cargo test --locked -p batonly-connector --lib --bins --test audit --test auto_resubmit --test box_card_e2e --test box_skill_cards --test box_runtime_adapter --test box_live --test box_skills --test box_tasks_live --test c61_held_while_paused --test c61_readiness_watch --test c80_group3_words --test card_limits --test card_update_rate_1597 --test cards_admission --test change_without_cards --test command_queue --test contract_harness --test contract_hermes --test contract_hermes_copies_served --test contract_hermes_instances --test contract_openclaw --test contract_openclaw_copies_served --test contract_openclaw_instances --test contract_openclaw_slots --test contract_reap_windows --test copies_e2e --test daemon_error_size --test fault4a_agent_runtime --test friend_file_c25 --test friend_folder_x12d --test friends_check --test friends_key_status --test friends_policy --test friends_start --test hermes_adapter --test hermes_copies_served --test hermes_core --test hermes_supervisor --test lockdown --test lookup_lockdown --test lookup_real_model --test lookup_traps --test mode2_e2e --test mode3_hermes_home --test mode3_relay_stream --test mode3_ssh_config --test mode3_sshd --test neutral_path_hermes --test openclaw_adapter --test openclaw_copies_adapter --test openclaw_copies_served --test openclaw_orchestrator --test openclaw_slots --test orchestrator --test policy --test relay_backend_e2e --test release_gate --test revocation --test skill_switch_friends --test smoke --test starter_admission --test starter_e2e --test starter_policy --test starter_scan --test unpair_e2e --test wire_outbox_e2e
         if: needs.changes.outputs.code == 'true'
 
   check-macos-2:
     needs: changes
-    if: needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick != 'true' }}
     name: clippy + test (macos-arm64, part 2)
     runs-on: macos-15
     env:
@@ -1828,7 +1831,8 @@ jobs:
   check-macos-x64-1:
     needs: changes
     if: >-
-      ${{ needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64, part 1)
     runs-on: macos-15-intel
@@ -1866,7 +1870,8 @@ jobs:
   check-macos-x64-2:
     needs: changes
     if: >-
-      ${{ needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64, part 2)
     runs-on: macos-15-intel
@@ -1906,7 +1911,8 @@ jobs:
   check-macos-x64:
     needs: [changes, check-macos-x64-1, check-macos-x64-2]
     if: >-
-      ${{ !cancelled() && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')
+          && needs.changes.outputs.quick != 'true' && needs.changes.result == 'success'
           && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/merge-train/')) || github.event_name == 'workflow_dispatch') }}
     name: clippy + test (macos-x64)
     runs-on: ubuntu-latest
@@ -1935,7 +1941,7 @@ jobs:
   # on a quick PR and accepts check-macos's skip only then.
   check-macos-quick:
     needs: changes
-    if: needs.changes.outputs.quick == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick == 'true' }}
     name: clippy (macos-arm64, quick)
     runs-on: macos-15
     timeout-minutes: 70
@@ -1971,7 +1977,7 @@ jobs:
     # On a quick PR too (16 Dec 2026, steerer): about a minute on the light
     # Mac, and train 165 went red on a desktop test (shareFlowApi) that a PR
     # touching apps/desktop had never run. Skipped only on a docs-only change.
-    if: needs.changes.outputs.ui == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}
     runs-on: macos-15
     # 18 (#1370, then the local Node mirror step): a mirror step of up to 3
     # min, two Node tries of up to 5 min each, plus the rest, which took at
@@ -2043,7 +2049,7 @@ jobs:
   friend-page:
     name: friend page
     needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}
     runs-on: macos-15
     # Two Node tries of up to 5 min each (as desktop UI), the browsers'
     # first download (about 250 MB, then cached on the runner) and the rest.
@@ -2176,7 +2182,7 @@ jobs:
     name: friend's page core (browsers)
     needs: changes
     # Not on a quick PR (needs.changes.outputs.quick): the tip and the batches run it.
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true'
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.code == 'true' && needs.changes.outputs.quick != 'true' }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -2494,6 +2500,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           # The Windows legs of a phase: on a push, the full job (the push arm of
           # check-hosted's `if`, for a phase tip or a batch); on a pull request, the
           # quick job (check-windows-quick's `if`). Change them together.
@@ -2514,7 +2521,7 @@ jobs:
           if not isinstance(needs, dict):
               sys.exit("::error title=merge gate::the needs context is not an object")
 
-          # Must end in success, whatever the change.
+          # Must end in success, except the checks allowed to skip on a PR into the phase branch (below and in the platform job rules).
           must = {"changes", "fmt", "deny", "protocol-spec", "release-scripts",
                   "check-linux", "check-linux-all", "check-macos-1", "check-macos-2",
                   "check-macos"}
@@ -2537,6 +2544,8 @@ jobs:
           # too. Only exactly 'true' marks a job due, and only on a push;
           # anything else changes nothing.
           push = os.environ.get("EVENT_NAME") == "push"
+          target_pr = (os.environ.get("EVENT_NAME") == "pull_request"
+                       and os.environ.get("BASE_REF") == "feature/phase3-claude-code-mac")
           intel_push = push and not os.environ.get("GITHUB_REF", "").startswith("refs/heads/merge-train/")
           due = {job for job, var in (("check-hosted", "WINDOWS_FULL_DUE"),
                                       ("check-hosted-1", "WINDOWS_FULL_DUE"),
@@ -2595,10 +2604,19 @@ jobs:
           # the gate (due); skipped elsewhere, it is not due.
           quick_only = {"check-linux-quick", "check-macos-quick", "desktop-tests-quick"}
           if quick:
-              due.update({"check-linux-quick", "check-macos-quick"})
+              due.add("check-linux-quick")
+              if not target_pr:
+                  due.add("check-macos-quick")
               # The desktop tests job: due on a quick PR unless docs only (16 Dec 2026).
               if outputs.get("desktop_rust") == "true":
                   due.add("desktop-tests-quick")
+          # On a pull request whose base is feature/phase3-claude-code-mac, the
+          # jobs that run on macOS runners skip by their own job-level `if`.
+          # Their skip passes only for that exact event and base, and only when
+          # changes passed; everywhere else a skip still fails the gate.
+          mac_runner_skip = {"deny", "release-scripts", "check-macos-1", "check-macos-2",
+                             "check-macos-x64-1", "check-macos-x64-2", "check-macos-quick",
+                             "desktop-ui", "friend-page", "friend-page-core"}
           # check-macos and its two parts are skipped on a quick run by their
           # own `if`; the aggregate's skip passes only there, and only when the
           # quick job passed (the pattern of check-linux-all). The parts may
@@ -2622,6 +2640,8 @@ jobs:
               ok = job in advisory or result == "success" or (result == "skipped" and (
                   (job in proven_skip)
                   or (job == "check-macos" and mac_quick_ok)
+                  or (job == "check-macos" and target_pr and changes_ok)
+                  or (job in mac_runner_skip and target_pr and changes_ok)
                   or (job in windows_skip and changes_ok and job not in due)
                   or (job in intel_skip and changes_ok and job not in due)
                   or (job in docs_only_skip and docs_only)

@@ -54,12 +54,19 @@ describe("the repository's three pages", () => {
 
   it("are Dee's texts word for word: only slots differ, each standing for exactly her words", () => {
     // Each slot in a file stands where Dee's text has a figure or the date; filled in with the
-    // values of today's release.json and retention.json, the texts read as approved (terms 15 Dec 2026, Beta Terms and privacy notice 31 Dec 2026).
+    // values of today's release.json and retention.json, the texts read as approved (the terms and Beta Terms and privacy notice 1 January 2027).
     const want = {
-      terms: ["Last changed: 15 December 2026", "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
+      terms: ["Last changed: 1 January 2027", "You are an adult, or your parent or guardian invited you. If you are under 13, use it only with them beside you.",
+        "anything that shows who a child under 13 is, such as a name, school, address or photo",
+        "at most 14 days;", "a file: at most 8 days;", "at most 7 days;", "at most 30 days;",
         "until 180 days after you last used it.", "They are deleted after 3 days, so those can last 3 days longer."],
-      "beta-terms": ["Last changed: 31 December 2026", "the record of your computer itself 12 months after it last connected.", "A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. You can also share on an API key."],
-      privacy: ["Last changed: 31 December 2026", "until 180 days after it was last used, or 14 days if it was never let in;",
+      "beta-terms": ["Last changed: 1 January 2027", "You are old enough to accept these terms where you live.",
+        "You choose who gets an invite link. You may invite your own child. You accept the Friend terms for them and answer for how they use it. If they are under 13, sit with them. Otherwise invite only adults. Friends agree to the Terms for using a friend's agent.",
+        "A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. With OpenClaw or Hermes, you can also share on an API key.",
+        "the record of your computer itself 12 months after it last connected."],
+      privacy: ["Last changed: 1 January 2027", "A child may use Batonly when their parent or guardian invites them. The parent can see what the child sends. It goes to an AI company to do the work, and a search service may get parts of it. To ask for a child's information to be deleted, write to privacy@batonly.ai.",
+        "If a page on batonly.ai fails to load, your browser may report it to Cloudflare, which hosts the site.",
+        "until 180 days after it was last used, or 14 days if it was never let in;",
         "until 12 months after that computer last connected.",
         "roughly what kind of message it is, for example a task, an answer or an invite link.",
         "They are marked for deletion after 3 days and are usually gone within 5, so those can last that much longer.",
@@ -79,7 +86,7 @@ describe("the repository's three pages", () => {
     }
     const emailSentence = "If you email hello@batonly.ai, a person reads it, and we keep your email address and message to answer you and fix problems. We delete them within 12 months, or sooner if you ask us at privacy@batonly.ai.";
     const visitsSentence = "Once a day Batonly notes how many times the home page, the download page and each short link were asked for. These are totals only, with no single visitor in them. We keep them for 12 months.";
-    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8").replace(emailSentence, "").replace(visitsSentence, ""), n).not.toMatch(/December 2026|12 months/);
+    for (const n of NAMES) expect(readFileSync(pageFile(n), "utf8").replace(emailSentence, "").replace(visitsSentence, ""), n).not.toMatch(/December 2026|January 2027|12 months/);
   });
 
   it("link to one another where the text names them, and nowhere else", () => {
@@ -135,7 +142,7 @@ describe("the repository's three pages", () => {
       "It may also send search words to a search service.",
       "The search service may keep them and use them.",
       "promises nothing in their name",
-      "You are 18 or older",
+      "You are an adult, or your parent or guardian invited you. If you are under 13, use it only with them beside you.",
     ]) {
       expect(text).toContain(s);
     }
@@ -189,12 +196,12 @@ describe("release.json", () => {
     const privacyText = "# P\n\nLast changed: {{release.last_changed}}\n";
     const beta = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, "beta-terms": "2027-01-04" } }));
     expect(beta.pages["beta-terms"]?.body).toContain("Last changed: 4 January 2027");
-    expect(beta.pages.terms?.body).toContain("Last changed: 15 December 2026");
-    expect(beta.pages.privacy?.body).toContain("Last changed: 31 December 2026");
+    expect(beta.pages.terms?.body).toContain("Last changed: 1 January 2027");
+    expect(beta.pages.privacy?.body).toContain("Last changed: 1 January 2027");
     const privacy = pagesWith({ privacy: privacyText }, withRelease({ dates: { ...releaseJson.dates, privacy: "2027-01-04" } }));
     expect(privacy.pages.privacy?.body).toContain("Last changed: 4 January 2027");
-    expect(privacy.pages.terms?.body).toContain("Last changed: 15 December 2026");
-    expect(privacy.pages["beta-terms"]?.body).toContain("Last changed: 31 December 2026");
+    expect(privacy.pages.terms?.body).toContain("Last changed: 1 January 2027");
+    expect(privacy.pages["beta-terms"]?.body).toContain("Last changed: 1 January 2027");
   });
 });
 
@@ -357,9 +364,9 @@ describe("the relay's figures", () => {
     expect(() => fillSlots("{{open.nope}}", r, rel)).toThrow(/do not have/);
     expect(() => fillSlots("{{release.date}}", r, rel)).toThrow(/do not have/);
     expect(fillSlots("{{ relay.file_max_days }}", r, rel)).toBe(String(r.file_max_days));
-    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "terms")).toBe("15 December 2026");
-    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("31 December 2026");
-    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("31 December 2026");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "terms")).toBe("1 January 2027");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "beta-terms")).toBe("1 January 2027");
+    expect(fillSlots("{{release.last_changed}}", r, rel, {}, "privacy")).toBe("1 January 2027");
     // A half-written slot is an error too, never shown as it is.
     expect(() => fillSlots("at most {{relay.file_max_days} days", r, rel)).toThrow(/not a whole slot/);
     expect(() => fillSlots("at most relay.file_max_days}} days", r, rel)).toThrow(/not a whole slot/);

@@ -165,6 +165,7 @@ Returned in `a2a.response` when a request cannot be processed at all. A2A v1.0 c
 | `interrupted` | `FAILED` | true | connector | Lost to a restart of B's machine, connector or runtime |
 | `runtime_not_ready` | `FAILED` | true | connector | Runtime answered before it could run turns (empty `COMPLETED` during warm-up) |
 | `runtime_error` | `FAILED` | true | runtime | The runtime failed the task |
+| `sign_in_required` | `FAILED` | true | runtime | The boxed agent's owner sign-in is missing, empty or unusable. The owner signs in again before tasks can run |
 | `runtime_rate_limited` | `FAILED` | true | runtime | Runtime's own rate limit (OpenClaw `-32000`, HTTP 200) persisted past retries |
 | `runtime_response_too_large` | `FAILED` | true | connector | Reply over the runtime's limit (OpenClaw 1 MiB); ask for a file instead |
 | `runtime_unavailable` | `FAILED` | true | connector | Runtime not running or not reachable on loopback |
@@ -198,10 +199,10 @@ Warnings B's connector reports to B and nobody else. They never block serving, a
 
 | Code | Params | Where | Meaning |
 | --- | --- | --- | --- |
-| `subscription_login_warning` | `provider` | B's connector log once the runtime is ready (`batonly-connector: warning: subscription_login_warning {provider=openai_codex}: ...`), `batonly connector doctor` (`WARN  Model login`, with the fix "use an API key for that model, or choose to share with your subscription"; `--json` has `"code"` and `"params"`), and when B turns on starter tasks | A model login the shared agent's turns can use (its primary model or a fallback, any credential the runtime can rotate to) is B's personal subscription, which is meant for your own use; sharing on it is your choice (#525). "Sharer pays" (Mode 1) and starter tasks are still allowed. Never set in Mode 2, where the model is the loopback proxy. The Claude Code refusal (#52) is separate |
+| `subscription_login_warning` | `provider` | No longer emitted to owners (item 2456): internal detection remains in `connector doctor` (`SKIP`/`PASS` only, never a `WARN`), connector logs (`not checked` diagnostics only), and tooling, but the app, doctor, logs, starter-task notes and `grant.preview` show no subscription warning. The protocol code and its `provider` values stay for compatibility | A model login the shared agent's turns can use (its primary model or a fallback, any credential the runtime can rotate to) is B's personal subscription (#525). "Sharer pays" (Mode 1) and starter tasks are still allowed. Never set in Mode 2, where the model is the loopback proxy. The Claude Code refusal (#52) is separate |
 | `starter_key_failed` | `status` (401, 402 or 403) | B's connector log, `batonly starter status`, the control API's status and warnings, B's app | B's starter key failed: a 401, a 402, or a 403 naming the key limit or a budget, on a starter task's call ([starter-tasks.md § 4.4](starter-tasks.md#44-the-session)). New starter tasks are refused `starter_unavailable` until B fixes the key; shown until cleared. Any other 403 does not set it. The connector's log (`starter_key_failed <status>`) and the grant's audit log carry it too. `starter.resume` clears it |
 | `starter_over_budget` | `per_person_usd`, `daily_budget_usd` | `grant.preview`'s `warnings` (the issue says it in words, for the CLI) | One person's starter tasks on the grant could cost more than B's daily starter budget; the daily budget is the limit |
-| `subscription_login_not_checked` | — | `grant.preview`'s `warnings` | An agent newly gets starter tasks, and whether they would run on a personal subscription login could not be checked (the reasons are in `connector doctor` and B's log) |
+| `subscription_login_not_checked` | — | No longer emitted (item 2456); the check still reports `SKIP Model login` in `connector doctor` and `not checked` diagnostics in B's log | An agent newly gets starter tasks, and whether they would run on a personal subscription login could not be checked |
 | `loaded_skill_never` | `agent_id`, `skills` | `grant.preview`'s `warnings` (B's log, in words, when the grant is issued) | The grant marks `never` a skill the runtime loads for Modes 1 and 2 on that agent, so every Mode 1 and 2 task of this requester for it is refused `skill_denied` (#427) |
 | `loaded_skill_ask` | `agent_id`, `skills` | Same as `loaded_skill_never` | The grant marks `ask` a skill the runtime loads for Modes 1 and 2 on that agent, so each Mode 1 and 2 task of this requester for it waits for B (#427) |
 | `starter_budget_reached` | `day`, `spent_usd` | Same as `starter_key_failed` | Today's starter spend and reservations have reached the daily starter budget ([starter-tasks.md § 7](starter-tasks.md#7-abuse-and-bs-exposure)); new starter tasks are refused `starter_unavailable` until B's next local day or a higher budget; shown until cleared |
@@ -246,6 +247,7 @@ Codes `batonly connector doctor --json` gives a check (`"code"` and `"params"`),
 | Code | Params | Where | Meaning |
 | --- | --- | --- | --- |
 | `runtime_release` | `runtime`, `version`, `status`, `reason?` | The `Hermes release` and `OpenClaw release` checks | Whether the runtime's release is one Batonly reviewed the lockdown against (OC-03). `runtime` is `hermes` or `openclaw`. `version` is the runtime's version text (OpenClaw: the first release not reviewed, else the CLI's; Hermes: `hermes --version`'s first line) with every run of characters outside `[A-Za-z0-9._+-]` made one `-`, at most 64 characters, or `unknown` when nothing can be read (OpenClaw: when the CLI's or the gateway's version can't be read, which is then the reason given). `status` is `reviewed` (`PASS`), `unreviewed_allowed` (`WARN`: served only because `allow_unreviewed_runtime_version = true`) or `unreviewed_refused` (`FAIL`: not reviewed, or not readable, or an OpenClaw 2026.11.13 or later, which the opt-in does not cover; the check's text starts with `openclaw_version_refused`, `openclaw_version_unreviewed`, `openclaw_version_unknown` or `hermes_version_*`, followed by Dee's words with the version found and the version that works (for Hermes, the reviewed commit `b5f15a6d3188`), A0b #68). `reason` is `program_trust` on a Hermes the trust check refused: that refusal is not a version problem, its text starts `hermes_program_*` and it does not carry the A0b version words |
+| `box_setup_complete` | none | The `Box setup` check (`PASS`) | The boxed runtime's one-time setup record is complete and its program is present; the box isolates the agent, so this line makes no claim that Batonly reviewed the agent's version |
 | `peer_key_unusable` | `peer` | The `Paired device` check (`WARN`) | B holds a pin of the paired device `peer` whose encryption key can't be used, so nothing can be sent to it and no task from it is accepted; one check per such device. The same code as in [B command results](#b-command-results-and-errors-b-only) |
 | `per_requester_copies_remain` | none | The `Copies` check (`FAIL`) | No agent has `isolation = "per_requester"`, but the store still holds copies of earlier requesters, so `connector run` does not start; the same code as in [B command results](#b-command-results-and-errors-b-only) |
 | `old_id_not_purged` | none | The `Device key change` check (`WARN`) | The wipe of B's old ID on the relay failed 3 times and the key change promoted anyway; the same code as in [B key rotation codes](#b-key-rotation-codes-b-only-279) |
@@ -556,14 +558,6 @@ Codes of the app's pairing as the sharer (`sharer_pair.rs`; G4b, G9). C60 (#1461
 | `pair_ended` | none | `pair.decide`: that pairing has ended |
 | `pair_not_asking` | none | `pair.decide`: no words wait for an answer, or they are other words |
 | `pair_cancelled` | none | `pair.state`: the pairing was cancelled (the connector's code) |
-
-## Own-devices codes (app, Phase 2B)
-
-Codes of the app's subscription warning record for a personal-subscription sign-in (G21 #1223; updated 31 Dec 2026). The app's own codes; the window words it.
-
-| Code | Params | Meaning |
-| --- | --- | --- |
-| `own_devices_unwritable` | none | `share_own_devices`: the record could not be written in the connector's data folder (the app's own code) |
 
 ## Windows service codes (B only, Phase 2B)
 

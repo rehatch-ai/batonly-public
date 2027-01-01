@@ -1,0 +1,29 @@
+[package]
+name = "batonly-box-contract-tests"
+description = "Contract and hostile tests for the Phase 3 boxed-agent stack (test support only, never shipped)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dev-dependencies]
+async-trait.workspace = true
+batonly-box-signin = { path = "../batonly-box-signin" }
+batonly-claude-runner = { path = "../batonly-claude-runner" }
+batonly-codex-runner = { path = "../batonly-codex-runner" }
+batonly-connector = { path = "../batonly-connector" }
+batonly-core.workspace = true
+batonly-network-gate = { path = "../batonly-network-gate" }
+batonly-sandbox.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "io-util", "time", "fs", "sync", "net"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
+
+[lints]
+workspace = true

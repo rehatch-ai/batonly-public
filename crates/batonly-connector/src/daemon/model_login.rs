@@ -11,9 +11,7 @@
 
 use std::path::Path;
 
-use crate::runtime::subscription::{
-    self, Detection, LoginKind, OpenClawScope, SUBSCRIPTION_LOGIN_FIX, SUBSCRIPTION_LOGIN_WARNING,
-};
+use crate::runtime::subscription::{self, Detection, LoginKind, OpenClawScope};
 
 use super::{ConnectorConfig, RuntimeConfig};
 
@@ -30,7 +28,7 @@ pub fn detect(data_dir: &Path, cfg: &ConnectorConfig) -> Detection {
     }
     let agent = &cfg.agents[0].id;
     match &cfg.runtime {
-        RuntimeConfig::Fake { .. } => Detection::default(),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => Detection::default(),
         RuntimeConfig::Openclaw {
             gateway_url,
             config_path,
@@ -141,38 +139,6 @@ pub fn has_no_account(cfg: &ConnectorConfig) -> bool {
     .is_some_and(|s| subscription::openclaw_has_no_account(&s))
 }
 
-/// What the CLI prints when B turns on starter tasks (the sharer pays for
-/// an asker's first tasks) while the shared agent's model is on a personal
-/// subscription: one paragraph per login, then one per thing the check
-/// could not see (a "not checked" reason or limit, so a silent pass is
-/// never implied); empty when there is neither. Starter tasks are not
-/// built yet (#525 provides this for that switch); the warning does not
-/// stop B turning them on.
-#[must_use]
-pub fn starter_tasks_warnings(data_dir: &Path, cfg: &ConnectorConfig) -> Vec<String> {
-    starter_tasks_lines(&detect(data_dir, cfg))
-}
-
-/// [`starter_tasks_warnings`] for a detection already made.
-#[must_use]
-pub fn starter_tasks_lines(d: &Detection) -> Vec<String> {
-    d.logins
-        .iter()
-        .map(|l| {
-            format!(
-                "Warning ({SUBSCRIPTION_LOGIN_WARNING}, provider {}): starter tasks are on, and {}. To change it: {SUBSCRIPTION_LOGIN_FIX}.",
-                l.provider,
-                l.message()
-            )
-        })
-        .chain(d.not_checked.iter().chain(&d.limits).map(|n| {
-            format!(
-                "Not checked ({SUBSCRIPTION_LOGIN_WARNING}): whether starter tasks would run on a personal subscription: {n}."
-            )
-        }))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,8 +194,7 @@ mod tests {
         );
     }
 
-    /// The shared Hermes home's login, from `connector.toml` alone; and the
-    /// lines the starter-task switch prints for it.
+    /// The shared Hermes home's login, from `connector.toml` alone.
     #[test]
     fn a_hermes_home_on_a_codex_login_is_found_from_the_config() {
         let d = tempfile::tempdir().unwrap();
@@ -239,14 +204,6 @@ mod tests {
         assert!(none.logins.is_empty(), "{none:?}");
         assert_eq!(none.not_checked.len(), 1, "{none:?}");
         assert!(none.not_checked[0].contains("not written yet"), "{none:?}");
-        // ... and turning on starter tasks says so.
-        let lines = starter_tasks_warnings(d.path(), &cfg);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with("Not checked (subscription_login_warning): ")
-                && lines[0].contains("not written yet"),
-            "{lines:?}"
-        );
         let home = crate::runtime::hermes::profile::HermesHome::root_for(
             &super::super::connector_dir(d.path()),
             "research",
@@ -262,29 +219,16 @@ mod tests {
             detect(d.path(), &cfg).providers(),
             [SubscriptionProvider::OpenaiCodex]
         );
-        let lines = starter_tasks_warnings(d.path(), &cfg);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(
-                "Warning (subscription_login_warning, provider openai_codex): starter tasks are on, and the shared agent's model (openai-codex) can use a ChatGPT/Codex login"
-            ),
-            "{lines:?}"
-        );
-        assert!(
-            lines[0].contains("which is meant for your own use; sharing on it is your choice; they are still allowed"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[0].ends_with(&format!("{SUBSCRIPTION_LOGIN_FIX}.")),
-            "{lines:?}"
-        );
         // An API key: nothing.
         std::fs::write(
             home.join("config.yaml"),
             "model:\n  provider: openrouter\n  default: x\n",
         )
         .unwrap();
-        assert_eq!(starter_tasks_warnings(d.path(), &cfg), Vec::<String>::new());
+        assert_eq!(
+            detect(d.path(), &cfg).providers(),
+            Vec::<SubscriptionProvider>::new()
+        );
     }
 
     /// The OpenClaw branch: `config_path` and `state_dir` from

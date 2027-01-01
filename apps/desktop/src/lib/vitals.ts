@@ -7,7 +7,8 @@ import { api, type VitalsNote, type VitalsSent } from "./api";
 
 export const VITALS_TITLE = "Help improve Batonly?";
 export const VITALS_INTRO =
-  "Batonly can send a few usage counts that carry no name and no account, so we can see how this beta is used. It is off unless you say yes, and you can turn it off at any time in Settings.";
+  "Send a few usage counts, with no name or account? Never your tasks or files. You can change this in Settings.";
+export const VITALS_WHAT_IS_SENT = "What is sent";
 export const VITALS_SENT_HEADING = "This is everything that is sent:";
 export const VITALS_SENT_LIST = [
   "That Batonly opened, that an update was installed, that sharing was still on when Batonly started a week or more after your yes, and a short code if Batonly crashed.",

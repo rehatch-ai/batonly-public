@@ -38,6 +38,10 @@ pub enum Target {
     /// the `sharing` window's "Show these settings"
     /// (`turn_on::sharing_show_check`, item 895), never from a notification.
     ShareCheck,
+    /// The main window's box setup screen: only from the `sharing` window's
+    /// "Continue" on the legacy box setup prompt
+    /// (`turn_on::sharing_show_box_setup`), never from a notification.
+    BoxSetup,
     /// A card notice (C71, #1534): its key ([`crate::card_notice`]). A click
     /// goes to `card_notice::clicked`, which opens the card's decision box
     /// (or the list, for several) only while it waits; no window is ever
@@ -988,7 +992,7 @@ pub fn target_of(extra: &std::collections::HashMap<String, serde_json::Value>) -
         Target::Task { local_id } if !valid_local_id(local_id) => None,
         Target::Card { key } if !crate::card_notice::valid_key(key) => None,
         // No notification of ours carries them: one that does is not ours.
-        Target::SharingSettings | Target::ShareCheck | Target::Hand => None,
+        Target::SharingSettings | Target::ShareCheck | Target::BoxSetup | Target::Hand => None,
         _ => Some(target),
     }
 }

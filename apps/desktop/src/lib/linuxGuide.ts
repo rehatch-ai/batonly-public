@@ -35,9 +35,8 @@ export interface Guide {
   sections: readonly GuideSection[];
 }
 
-/** Dee's words, 15 Dec, final: near the top of the guide, where sharing starts. */
-export const SUBSCRIPTION_PARAGRAPH =
-  "A personal subscription is meant for your own use. Sharing on one is your choice. You can also give your agent an API key before you share.";
+/** The plain API-key advice near the top of the guide, where sharing starts (item 2456: no provider-policy words). */
+export const SUBSCRIPTION_PARAGRAPH = "You can also give your agent an API key before you share.";
 
 /** The app's own sentence (Dee), true for a terminal share too: the connector does the same (docs/dev/connector.md:101). */
 export const OWN_AGENTS_PARAGRAPH =

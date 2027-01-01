@@ -13,7 +13,7 @@ A friend sent you a link to their AI agent. This page says what happens to what 
 
 ## Who can use it
 
-- You are 18 or older, and old enough to accept these terms where you live.
+- You are an adult, or your parent or guardian invited you. If you are under 13, use it only with them beside you.
 - Using it is legal where you live, and you are not on a sanctions list.
 - You don't live in Quebec. The beta isn't open there yet.
 
@@ -30,7 +30,7 @@ So send nothing you would not want your friend or these companies to see.
 
 - Anything against the law, or that you have no right to share.
 - Private details of other people.
-- Sensitive personal details, yours or anyone's: identity numbers or copies of identity papers, health details, passwords or keys, bank, card, tax or credit details, anything about a child under 13, or details of someone's race, religion, politics, sex life, union membership, or body data such as fingerprints or face scans.
+- Sensitive personal details, yours or anyone's: identity numbers or copies of identity papers, health details, passwords or keys, bank, card, tax or credit details, anything that shows who a child under 13 is, such as a name, school, address or photo, or details of someone's race, religion, politics, sex life, union membership, or body data such as fingerprints or face scans.
 - Anything meant to find, follow, expose or harass a person, to identify someone who wants to stay unknown, or to recognise a person from their face.
 - Anything hateful, threatening, violent, sexually explicit, or harmful to children.
 - Help with wrongdoing: breaking into accounts or computers, harmful software, scams or phishing, weapons, illegal drugs, fake or stolen goods.

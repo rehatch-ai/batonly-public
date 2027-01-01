@@ -15,6 +15,7 @@ mod approvals;
 mod attach;
 mod background;
 mod billing;
+mod box_setup;
 #[cfg(all(test, any(unix, windows)))]
 mod c61_paused_tests;
 mod card_box;
@@ -49,7 +50,6 @@ mod update_not_installed_tests;
 #[cfg(test)]
 mod old_pairing_gone_tests;
 mod open_arg;
-mod own_devices;
 mod own_rotation;
 mod own_sharer;
 mod owner_hand;
@@ -1885,6 +1885,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     )));
     started_by_the_icon(&handle);
     app.manage(Arc::new(kept::Kept::open(&data_dir)));
+    // The owner's setup-once flow (Phase 3, X10) over the merged finder,
+    // skills and sharing-folder sign-in adapters.
+    app.manage(box_setup::BoxSetupState::new(&data_dir));
     // Opt-in usage vitals (G22b): nothing is sent until the person says yes.
     let vitals_state = Arc::new(vitals::Vitals::open(&data_dir));
     app.manage(Arc::clone(&vitals_state));
@@ -2085,6 +2088,12 @@ pub fn run() {
             app_info,
             approvals_list,
             background_settings,
+            box_setup::box_setup_accept,
+            box_setup::box_setup_continue,
+            box_setup::box_setup_record,
+            box_setup::box_setup_sign_in,
+            box_setup::box_setup_skill,
+            box_setup::box_setup_state,
             cancel_task,
             card_box::card_box_open,
             confirm_peer,
@@ -2199,7 +2208,6 @@ pub fn run() {
             share_setup::share_openclaw_remove_defaults,
             share_setup::share_openclaw_restore_settings,
             share_openclaw::share_openclaw_saved,
-            own_devices::share_own_devices,
             sharer_pair::sharer_pair_clear_left_over,
             sharing_window::sharing_close,
             sharing_window::sharing_key_done,
@@ -2209,6 +2217,7 @@ pub fn run() {
             turn_on::sharing_programs,
             remove_all::sharing_remove_all,
             offer::invite::sharing_see_why,
+            turn_on::sharing_show_box_setup,
             turn_on::sharing_show_check,
             six_words::sharing_six_words,
             six_words::sharing_six_words_set,

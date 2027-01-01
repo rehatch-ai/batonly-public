@@ -11,7 +11,7 @@ const mocked = vi.hoisted(() => ({
 }));
 vi.mock("./api", () => ({ api: mocked }));
 
-import { checkLines, checkResult, detectView, shareSetupApi } from "./shareSetupApi";
+import { checkLines, detectView, shareSetupApi } from "./shareSetupApi";
 import { shareFlowApi } from "./shareFlowApi";
 import { setupErrorText } from "./shareSetup";
 import { flowErrorText } from "./shareFlow";
@@ -116,6 +116,19 @@ describe("the check", () => {
       { code: "subscription_login_warning", status: "warn", params: {} },
     ]);
   });
+  it("keeps the boxed setup's passing coded line among its plain passing lines", () => {
+    const lines = checkLines({
+      ok: true,
+      checks: [
+        { check: "Connector", status: "pass" },
+        { check: "Connector config", status: "pass" },
+        { check: "Box setup", status: "pass", code: "box_setup_complete", params: {} },
+        { check: "Relay", status: "pass" },
+        { check: "Key storage", status: "pass" },
+      ],
+    });
+    expect(lines).toEqual([{ code: "box_setup_complete", status: "pass", params: {} }]);
+  });
   it("a failing check without a code still fails the screen's check", () => {
     const lines = checkLines({ ok: false, checks: [{ check: "x", status: "fail" }] });
     expect(lines).toEqual([{ code: "check_failed", status: "fail", params: {} }]);
@@ -149,10 +162,9 @@ describe("the check", () => {
     const lines = checkLines({ ok: true, checks: [{ check: "Hermes model", status: "warn", code: "model_key_not_set" }] });
     expect(lines).toEqual([{ code: "model_key_not_set", status: "fail", params: {} }]);
   });
-  it("asks share_check and passes whether an API key is seen", async () => {
-    mocked.shareCheck.mockResolvedValue({ ok: true, checks: [], apiKeySeen: true });
-    await expect(shareSetupApi.check()).resolves.toEqual({ lines: [], apiKeySeen: true });
-    expect(checkResult({ ok: true, checks: [] })).toEqual({ lines: [], apiKeySeen: false });
+  it("asks share_check", async () => {
+    mocked.shareCheck.mockResolvedValue({ ok: true, checks: [] });
+    await expect(shareSetupApi.check()).resolves.toEqual([]);
   });
 });
 

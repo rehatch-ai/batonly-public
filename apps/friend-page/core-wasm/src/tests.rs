@@ -398,7 +398,7 @@ fn a_friends_file_is_sealed_so_only_the_owner_opens_it() {
     let (friend, owner) = (key(11), key(12));
     let owner_ring = new_ring(&owner, T0);
     ok(&json!({"op": "ring_forget"}));
-    // At the limit: 16 KiB of text.
+    // A 16 KiB text file still fits under the new cap.
     let text = "a".repeat(16 * 1024);
     let sealed = ok(&json!({"op": "file_seal", "name": "notes.md", "data": b64u_encode(&text)}));
     assert_eq!(sealed["media_type"], "text/markdown");
@@ -473,27 +473,61 @@ fn a_friends_file_is_sealed_so_only_the_owner_opens_it() {
 
 #[test]
 fn a_friends_file_is_checked_before_it_is_sealed() {
-    let over = "a".repeat(16 * 1024 + 1);
     let seal = |name: &str, data: &[u8]| {
-        code(&json!({"op": "file_seal", "name": name, "data": b64u_encode(data)}))
+        let answer = run(&json!({"op": "file_seal", "name": name, "data": b64u_encode(data)}));
+        if answer["ok"] == true {
+            answer["out"].clone()
+        } else {
+            json!(answer["error"]["code"].as_str().expect("code"))
+        }
     };
-    assert_eq!(seal("notes.txt", over.as_bytes()), "file.too_large");
-    assert_eq!(seal("report.pdf", b"%PDF-1.7"), "file.kind");
-    assert_eq!(seal("photo.png", b"x"), "file.kind");
-    assert_eq!(seal("notes", b"x"), "file.kind");
-    assert_eq!(seal("notes.txt", &[0xff, 0xfe]), "file.not_text");
-    assert_eq!(seal("", b"x"), "file.name");
-    // A huge request is refused by its length, before it is decoded.
-    let huge = "A".repeat(10 * 1024 * 1024);
+    // Any file type is accepted as opaque bytes; the extension is only a
+    // media-type hint.
+    let pdf = seal("report.pdf", b"%PDF-1.7");
+    assert_eq!(pdf["media_type"], "application/pdf");
+    assert_eq!(pdf["size"], 8);
+    let png = seal("photo.png", &[0x89, b'P', b'N', b'G']);
+    assert_eq!(png["media_type"], "image/png");
+    let exe = seal("payload.exe", b"MZ\x90\x00");
+    assert_eq!(exe["media_type"], "application/octet-stream");
     assert_eq!(
-        code(&json!({"op": "file_seal", "name": "a.txt", "data": huge})),
+        seal("notes", b"x")["media_type"],
+        "application/octet-stream"
+    );
+    assert_eq!(seal("notes.txt", &[0xff, 0xfe])["media_type"], "text/plain");
+    // A file over 16 KiB is no longer refused by the old text cap.
+    let grown = seal("grown.txt", &vec![b'a'; 16 * 1024 + 1]);
+    assert_eq!(grown["size"], 16 * 1024 + 1);
+    assert_eq!(seal("", b"x"), "file.name");
+    assert_eq!(seal("a/b.txt", b"x"), "file.name");
+    assert_eq!(seal("..", b"x"), "file.name");
+    // Zero bytes is a valid file.
+    let empty = seal("empty.bin", b"");
+    assert_eq!(empty["size"], 0);
+    assert_eq!(empty["media_type"], "application/octet-stream");
+    // A huge request is refused by its length, before it is decoded.
+    let huge = "A"
+        .repeat(usize::try_from(super::b64u_len(super::FRIEND_FILE_MAX_BYTES)).expect("len") + 1);
+    assert_eq!(
+        code(&json!({"op": "file_seal", "name": "a.bin", "data": huge})),
         "file.too_large"
     );
-    // The page learns the limit from the core.
+    // The page learns the limits from the core.
+    let info = ok(&json!({"op": "info"}));
+    assert_eq!(info["friend_file_max_bytes"], super::FRIEND_FILE_MAX_BYTES);
+    assert_eq!(info["friend_file_max_bytes"], 64 * 1024 * 1024);
+    assert_eq!(info["friend_files_max_per_task"], 4);
+    assert_eq!(info["friend_task_files_max_bytes"], 128 * 1024 * 1024);
+    assert_eq!(info["friend_storage_per_friend_bytes"], 256 * 1024 * 1024);
     assert_eq!(
-        ok(&json!({"op": "info"}))["friend_file_max_bytes"],
-        16 * 1024
+        info["friend_storage_total_bytes"],
+        10 * 1024 * 1024 * 1024_u64
     );
+    assert_eq!(info["friend_storage_total_files"], 1000);
+}
+
+#[test]
+fn a_friends_file_placeholders_are_checked() {
     // Placeholders: unknown handle, extra members, the same file twice.
     let (friend, owner) = (key(13), key(14));
     let ring = new_ring(&owner, T0);

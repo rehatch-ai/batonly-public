@@ -1,9 +1,8 @@
 /**
  * C44 part 3b (#1445): "Share your agent", the `sharing` window's first screen while sharing is not set up or not
  * installed. Its one button turns sharing on (`sharing_turn_on`), which asks Rust's one system question; then the
- * offer screen. Dee's words (3b); the background line is Sam's (`BACKGROUND_LINE`), and the waiting and failure lines
- * are the ones the main window's "Turn sharing on" already uses (`STARTING_WATCH_LINE`, `startFailure`,
- * `needsFixingFailure`).
+ * offer screen. Dee's words (3b); the waiting and failure lines are the ones the main window's "Turn sharing on"
+ * already uses (`STARTING_WATCH_LINE`, `startFailure`, `needsFixingFailure`).
  */
 
 import type { Failure } from "./failure";
@@ -12,7 +11,7 @@ import type { CheckLine } from "./shareSetup";
 import { unsupportedVersionWords, type VersionProblem } from "./versionWords";
 
 export const SHARE_START_TITLE = "Share your agent";
-export const SHARE_START_TEXT = "Turn sharing on first. Then you choose what your agent offers and copy an invite link.";
+export const SHARE_START_TEXT = "Turn sharing on, then pick what friends can ask for.";
 
 /**
  * Item 895 (Dee): "Sharing can't start yet" because the doctor refuses settings OpenClaw's own setup left. Its first
@@ -58,10 +57,8 @@ export const PROGRAM_LINK: Record<Program, string> = {
 
 /** `sharing_turn_on`'s answer: on, or the owner's own setup check when it did not pass (nothing installed then). */
 export type TurnedOn =
-  | { on: true; ownSaved?: false }
-  | { on: false; check: { ok: boolean; checks: CheckLine[] } }
-  /** G21, Sam's choice B: the subscription warning for these providers; its Continue presses again (a second question). */
-  | { on: false; own: { providers: string[] } };
+  | { on: true }
+  | { on: false; check: { ok: boolean; checks: CheckLine[] } };
 
 /**
  * The question's own ends that are not a yes: Cancel, a press too soon or too fast, another question open, no answer
@@ -112,5 +109,5 @@ export function turnOnFailureCode(e: unknown, code: string): string {
   // Item 895: OpenClaw set up, its program found nowhere Batonly looks.
   const why = typeof p === "object" && p !== null && "why" in p ? (p as { why: unknown }).why : null;
   if (r === "openclaw" && why === "program_not_found") return `${code}.openclaw_not_found`;
-  return r === "openclaw" || r === "hermes" ? `${code}.${r}` : code;
+  return r === "openclaw" || r === "hermes" || r === "boxed" ? `${code}.${r}` : code;
 }

@@ -39,7 +39,6 @@ import { api } from "../lib/api";
 import { COPY_FAILED, COPY_INVITE, COPIED } from "../lib/offer";
 import { shareFlowApi } from "../lib/shareFlowApi";
 import { shareSetupApi } from "../lib/shareSetupApi";
-import { ownDevicesApi } from "../lib/ownDevicesApi";
 import type { ApprovalsState } from "../lib/types";
 import ApprovalsDialog from "./ApprovalsDialog.svelte";
 import OfferCopy from "./OfferCopy.svelte";
@@ -121,8 +120,7 @@ describe("the web view lacks randomUUID, a secure context and the clipboard", ()
     flow.needsRewrite.mockResolvedValue(false);
     flow.clearLeftOver.mockResolvedValue(false);
     flow.startError.mockResolvedValue(null);
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue({ lines: [], apiKeySeen: true } as never);
-    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue([] as never);
     mounted.push(mount(ShareAgain, { target: document.body, props: { onClose: vi.fn() } }));
     flushSync();
     await settle();

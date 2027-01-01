@@ -31,6 +31,7 @@ pub(super) enum Flow {
 pub(super) fn failure_reason(f: RuntimeFailure) -> TaskReason {
     match f {
         RuntimeFailure::Error => TaskReason::RuntimeError,
+        RuntimeFailure::SignInRequired => TaskReason::SignInRequired,
         RuntimeFailure::RateLimited => TaskReason::RuntimeRateLimited,
         RuntimeFailure::ResponseTooLarge => TaskReason::RuntimeResponseTooLarge,
         RuntimeFailure::Unavailable | RuntimeFailure::Refused { .. } => {
@@ -52,6 +53,7 @@ fn error_reason(e: &AdapterError) -> TaskReason {
 fn failure_detail(r: TaskReason) -> &'static str {
     match r {
         TaskReason::RuntimeUnavailable => "B's agent is not running or not reachable",
+        TaskReason::SignInRequired => "B's agent needs its owner to sign in again",
         TaskReason::RuntimeRateLimited => "B's agent is rate limited",
         TaskReason::RuntimeResponseTooLarge => {
             "the reply is too large for B's agent to return; ask for the output as a file"

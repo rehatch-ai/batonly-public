@@ -1,8 +1,9 @@
 <script lang="ts" module>
   /** What the main window shows (C46): one view per entry of the list at the side. */
-  export type MainView = "my-agent" | "friends-agent" | `person:${string}`;
+  export type MainView = "my-agent" | "friends-agent" | "box-setup" | `person:${string}`;
   export const MY_AGENT = "My agent";
   export const USE_A_FRIENDS_AGENT = "Use a friend's agent";
+  export const SET_UP_SHARING = "Set up sharing";
   export const SETTINGS = "Settings";
 </script>
 
@@ -45,6 +46,14 @@
         aria-current={view === "friends-agent" ? "page" : undefined}
         onclick={() => onView("friends-agent")}>
         {USE_A_FRIENDS_AGENT}
+      </button>
+    </li>
+    <li>
+      <button
+        class:on={view === "box-setup"}
+        aria-current={view === "box-setup" ? "page" : undefined}
+        onclick={() => onView("box-setup")}>
+        {SET_UP_SHARING}
       </button>
     </li>
     <li><button onclick={onSettings}>{SETTINGS}</button></li>

@@ -412,6 +412,62 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "batonly-box-contract-tests"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "batonly-box-signin",
+ "batonly-claude-runner",
+ "batonly-codex-runner",
+ "batonly-connector",
+ "batonly-core",
+ "batonly-network-gate",
+ "batonly-sandbox",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "batonly-box-setup"
+version = "0.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "batonly-box-signin"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "batonly-sandbox",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "batonly-claude-runner"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "batonly-sandbox",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "batonly-cli"
 version = "0.9.1"
 dependencies = [
@@ -475,18 +531,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "batonly-codex-runner"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "batonly-sandbox",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "batonly-connector"
 version = "0.9.1"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "batonly-box-signin",
+ "batonly-claude-runner",
  "batonly-client",
+ "batonly-codex-runner",
  "batonly-connector",
  "batonly-core",
+ "batonly-network-gate",
  "batonly-proxy",
  "batonly-relay",
  "batonly-relay-client",
+ "batonly-sandbox",
  "batonly-sharing-icon",
  "batonly-winjob",
  "batonly-winpipe",
@@ -581,12 +657,17 @@ dependencies = [
 name = "batonly-desktop"
 version = "0.9.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
+ "batonly-box-setup",
+ "batonly-box-signin",
  "batonly-client",
  "batonly-connector",
  "batonly-core",
  "batonly-mac-notices",
+ "batonly-network-gate",
  "batonly-relay-client",
+ "batonly-sandbox",
  "batonly-sharing-icon",
  "batonly-update",
  "batonly-winpipe",
@@ -627,6 +708,19 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-user-notifications",
+]
+
+[[package]]
+name = "batonly-network-gate"
+version = "0.9.1"
+dependencies = [
+ "async-trait",
+ "batonly-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -740,6 +834,7 @@ dependencies = [
  "batonly-winpipe",
  "getrandom 0.4.3",
  "if-addrs",
+ "libc",
  "rustix",
  "serde",
  "serde_json",

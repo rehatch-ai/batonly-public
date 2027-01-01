@@ -18,8 +18,11 @@
 //! tested msb versions are run. Later #20 work adds the Windows profile;
 //! #22 adds the tunnel end.
 
+pub mod boxed;
 pub mod egress;
 pub mod msb;
+#[cfg(unix)]
+pub mod process_tree;
 pub mod pull;
 pub mod spec;
 pub mod ssh;
@@ -28,6 +31,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+#[cfg(any(test, target_os = "macos"))]
+pub use boxed::profile::{
+    MacBoxLauncher, PreparedMacBox, ProfileAgent, ProfileRequest, SYSTEM_SANDBOX_EXEC,
+    render_profile,
+};
+pub use boxed::{
+    AgentSpec, BoxError, BoxId, BoxLauncher, BoxLimits, BoxRequest, CLAUDE_ALLOWED_HOSTS,
+    CODEX_ALLOWED_HOSTS, CommandSpec, GatePort, NetworkGate, NoRealBoxGate, NoRealBoxLauncher,
+    NoRealBoxSignIn, NoRealBoxSkills, PROBE_SHELL_PROGRAM, PreparedBox, SignIn, SignInBoxRequest,
+    SignInBoxResult, SignInContext, SignInState, Skill, Skills, TaskControl, TaskFile, TaskRecord,
+    TaskResult, TaskRunRequest, TaskRunner, TaskStop,
+};
 pub use pull::PullLimit;
 pub use spec::{EgressEntry, ImageRef, Resources, SandboxName, SandboxSpec};
 

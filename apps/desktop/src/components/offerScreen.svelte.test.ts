@@ -19,7 +19,7 @@ import {
   SECRETS_LINE,
   TITLE,
 } from "../lib/offer";
-import { OPENCLAW_SHARING_CHANGES, OPENCLAW_SHARING_CHANGES_WITH_TOOLS } from "../lib/sharingChanges";
+import { OPENCLAW_SHARING_CHANGES } from "../lib/sharingChanges";
 import OfferScreen from "./OfferScreen.svelte";
 import SharingWindow from "./SharingWindow.svelte";
 
@@ -351,35 +351,44 @@ describe("the name line", () => {
   });
 });
 
-describe("the lines under Copy invite link", () => {
-  it("Hermes: who pays, and no OpenClaw line", async () => {
+describe("the one line under Copy invite link", () => {
+  it("Hermes: today's line, with sharing stays on, and no OpenClaw sentence", async () => {
     await open();
     expect(text("offer-last-line")).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and need an AI key, which you add once.",
+      "Friends get only what is switched on. Their tasks run on your computer and need an AI key, which you add once. Sharing stays on until you turn it off in Settings.",
     );
     expect(q("offer-changes")).toBeNull();
+    expect(q("offer-background")).toBeNull();
   });
 
-  it("OpenClaw: the second line follows, with the tools when Batonly took the profile out", async () => {
+  it("OpenClaw: one line with the OpenClaw sentence inside it, whether or not tools were removed", async () => {
     await open(fake(base({ runtime: "openclaw" })));
     expect(text("offer-last-line")).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and use your own AI account.",
+      "Friends' tasks use your AI account. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );
-    expect(text("offer-changes")).toBe(OPENCLAW_SHARING_CHANGES);
+    expect(OPENCLAW_SHARING_CHANGES).toBe("While you share, your own agents do a little less.");
+    expect(q("offer-changes")).toBeNull();
+    expect(q("offer-background")).toBeNull();
     for (const c of mounted) void unmount(c);
     mounted = [];
     document.body.innerHTML = "";
     await open(fake(base({ runtime: "openclaw", toolProfileRemoved: true, subscriptions: ["openai_codex"] })));
     expect(text("offer-last-line")).toBe(
-      "Friends get only what is switched on. A personal subscription is meant for your own use. Sharing on one is your choice.",
+      "Friends' tasks use your AI account. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );
-    expect(text("offer-changes")).toBe(OPENCLAW_SHARING_CHANGES_WITH_TOOLS);
   });
 
-  it("follows the key", async () => {
+  it("follows the key, saying OpenRouter credit first, and keeps the OpenClaw sentence", async () => {
     await open(fake(base({ keySaved: true })));
     expect(text("offer-last-line")).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and are paid from your OpenRouter credit.",
+      "Friends' tasks are paid from your OpenRouter credit. Sharing stays on until you turn it off in Settings.",
+    );
+    for (const c of mounted) void unmount(c);
+    mounted = [];
+    document.body.innerHTML = "";
+    await open(fake(base({ runtime: "openclaw", keySaved: true })));
+    expect(text("offer-last-line")).toBe(
+      "Friends' tasks are paid from your OpenRouter credit. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );
   });
 });

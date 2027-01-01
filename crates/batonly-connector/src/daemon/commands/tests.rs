@@ -438,7 +438,7 @@ fn the_arm_scan_needs_no_prefix_list() {
 /// check: the executor already refuses an op without a policy row.
 #[test]
 fn every_handled_op_has_a_row() {
-    let consts: [(&str, &str); 11] = [
+    let consts: [(&str, &str); 12] = [
         ("peers", include_str!("../peers.rs")),
         ("invites_ctl", include_str!("../invites_ctl.rs")),
         ("reverify", include_str!("../reverify.rs")),
@@ -449,6 +449,7 @@ fn every_handled_op_has_a_row() {
         ("supervise", include_str!("../supervise.rs")),
         ("erase", include_str!("../erase.rs")),
         ("pair_invite", include_str!("../pair_invite.rs")),
+        ("box_tasks", include_str!("../box_tasks.rs")),
         ("mod", include_str!("../mod.rs")),
     ];
     let mut found: BTreeSet<String> = BTreeSet::new();
@@ -651,6 +652,7 @@ fn the_age_lapse_checks_are_the_old_ones() {
 
 /// The dialog ops of ui-contract.md § 5.6, as this PR classifies them.
 const DIALOG_OPS: &[&str] = &[
+    "box.task.start",
     "grant.issue",
     "task.approve",
     "sharing.resume",

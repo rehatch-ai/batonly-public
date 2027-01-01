@@ -8,14 +8,14 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 
 ## What Batonly is
 
-- Batonly is an app on your computer. It lets you lend a part of an AI agent you already run, with OpenClaw or Hermes, to people you invite. They pass it a card, it works on the card on your computer, and the result goes back to them.
+- Batonly is an app on your computer. You can lend part of your AI agent to people you invite. It works with Claude Code, Codex, OpenClaw and Hermes (a trial). They pass it a card, it works on the card on your computer, and the result goes back to them.
 - Batonly also runs a relay, which carries the messages between your computer and your friends' devices.
 - Batonly is run by Rehatch Inc, a company based in Alberta, Canada. These terms are between you and Rehatch Inc, called "Batonly" below.
 - The beta is unfinished software, for testing and feedback. It is free.
 
 ## Who can use it
 
-- You are 18 or older, and old enough to accept these terms where you live.
+- You are old enough to accept these terms where you live.
 - Using Batonly is legal where you live, you are legally allowed to use it, and you are not on a sanctions list.
 - You don't live in Quebec. The beta isn't open there yet.
 
@@ -24,12 +24,12 @@ If you use a friend's agent, the Terms for using a friend's agent apply to you a
 - The agent is yours. So are the AI accounts and keys it runs on. Batonly does not give you an agent or an AI account.
 - You pay for the AI that your friends' cards use. Where Batonly can, it stops a card that costs too much. The bill is still yours.
 - The companies behind your accounts have their own rules, and you answer to them for what your friends' cards ask and search for. Where Batonly sets it up, that is OpenRouter for the AI and Tavily for web search. Batonly promises nothing in their name.
-- A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. You can also share on an API key.
+- A personal subscription is meant for your own use. If you share on one, that is your choice and you accept the risk. With OpenClaw or Hermes, you can also share on an API key.
 - Your keys stay on your computer. They go only to the company they belong to, never to Batonly.
 
 ## The people you let in
 
-- You choose who gets an invite link. Invite only people who are 18 or older. They agree to the Terms for using a friend's agent.
+- You choose who gets an invite link. You may invite your own child. You accept the Friend terms for them and answer for how they use it. If they are under 13, sit with them. Otherwise invite only adults. Friends agree to the Terms for using a friend's agent.
 - Friends get only what you switch on. You answer for your agent and for the people you invite.
 - You can read what friends send. It is theirs. Use it only to do their card, and don't pass it on.
 - Friends can get your agent to repeat what a skill says. Keep anything secret out of the skills you switch on.

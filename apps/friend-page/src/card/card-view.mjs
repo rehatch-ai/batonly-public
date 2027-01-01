@@ -3,10 +3,11 @@
 //
 // callbacks: {onBack(), onPass(message), onAddFile(file), onDropFile(handle)}   `newId()` makes the task id.
 //
-// "+ Add a file" (C38): the button opens the device's file picker. A photo, a PDF or a Word document is said at once by
-// its ending; any other file goes to `onAddFile(file)` (the table seals it on the page's core) and comes back through
-// `fileResult`: on the card, by its name alone, with a "×", or the line saying why not under the button. Every name
-// and line goes in as text.
+// "+ Add a file" (C38, X12b): the button opens the device's file picker. A file over the cap, with an unusable name,
+// or (while the core rules are text-only) a photo, PDF or Word file is said at once; any other file goes to
+// `onAddFile(file)` (the table seals it on the page's core) and comes back through `fileResult`: on the card, by its
+// name alone, with a "×", or the line saying why not under the button. `fileProgress` shows the core preparing it.
+// Every name and line goes in as text; nothing of a file is shown, opened or run.
 //
 // On the table of the six moments (C36, hands-view.mjs) the Pass button has under it the slide's hint and, on a
 // friend's first card or after the terms changed, the line "By passing this card you agree to the Terms." (Sam,
@@ -16,15 +17,16 @@
 // are drawn instead (the table puts them above the card, outside its face, C36).
 
 import {
-  GAP_MAX_CHARS, addNote, chooseFile, createDrafts, fileKindOf, fileNotSent, refuseFile, removeFile, removeNote, setGap, setNote, setText,
-  toggleGap, tryPass, typeGap, view,
+  GAP_MAX_CHARS, addNote, chooseFile, clearFileProgress, createDrafts, fileKindOf, fileNotSent, refuseFile, removeFile, removeNote, setFileProgress,
+  setGap, setNote, setText, toggleGap, tryPass, typeGap, view,
 } from './card-model.mjs';
+import { FRIEND_FILE_RULES, checkFile } from './file-rules.mjs';
 import { SLIDE_HINT, TERMS_LINE } from '../hands/strings.mjs';
 import { TERMS_PATH } from '../list/settings.mjs';
 
 let termsLineCount = 0;
 
-export function mountCard(container, card, { drafts = createDrafts(), ownerName = null, newId, onBack, onPass, onAddFile, onDropFile, slideHint: slideHintAtStart = false, termsLine: termsLineAtStart = null, passArea = null, onDrawn } = {}) {
+export function mountCard(container, card, { drafts = createDrafts(), ownerName = null, newId, onBack, onPass, onAddFile, onDropFile, fileRules = FRIEND_FILE_RULES, slideHint: slideHintAtStart = false, termsLine: termsLineAtStart = null, passArea = null, onDrawn } = {}) {
   let termsLine = termsLineAtStart;
   let slideHint = slideHintAtStart;
   const doc = container.ownerDocument;
@@ -39,7 +41,7 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
   };
 
   function draw() {
-    const v = view(card, draft, { ownerName });
+    const v = view(card, draft, { ownerName, fileRules });
     const root = el('section', { class: 'card', 'aria-label': v.title });
     const back = el('button', { type: 'button', class: 'back' }, v.backLabel);
     back.addEventListener('click', () => onBack?.());
@@ -136,14 +138,27 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
           const file = pick.files?.[0];
           pick.value = '';
           if (!file) return;
-          const kind = fileKindOf(file.name, file.type);
           focusKey = 'add-file';
-          if (kind) { refuseFile(draft, kind); draw(); return; }
+          // Size and name first (core order), then the text-only endings while the supported core rules are text-only.
+          const refusal = checkFile(file, fileRules);
+          if (refusal) { clearFileProgress(draft); refuseFile(draft, refusal); draw(); return; }
+          if (!fileRules.anyType) {
+            const kind = fileKindOf(file.name, file.type);
+            if (kind) { clearFileProgress(draft); refuseFile(draft, kind); draw(); return; }
+          }
+          setFileProgress(draft, { name: String(file.name ?? ''), loaded: 0, total: Number(file.size) || 0 });
+          draw();
           onAddFile?.(file);
         });
         f.addEventListener('click', () => pick.click());
         root.append(f, pick);
         if (a.limits) root.append(el('p', { class: 'file-limits', id: 'file-limits' }, a.limits));
+      }
+      if (a.progress) {
+        const wrap = el('div', { class: 'file-progress' });
+        const bar = el('progress', { class: 'file-progress-bar', max: '100', value: String(a.progress.percent), 'aria-label': a.progress.text });
+        wrap.append(bar, el('span', { class: 'file-progress-text' }, a.progress.text));
+        root.append(wrap);
       }
       if (a.said) root.append(el('p', { class: 'file-said', id: 'file-said' }, a.said));
     }
@@ -185,10 +200,27 @@ export function mountCard(container, card, { drafts = createDrafts(), ownerName 
     // What the page's core said of the chosen file (C38): `{handle, name}` sealed, `{code}` refused, or `{notSent}` the
     // pass did not go because of its file.
     fileResult(r) {
+      clearFileProgress(draft);
       if (r?.notSent) fileNotSent(draft, r.notSent);
       else if (typeof r?.handle === 'string') chooseFile(draft, r);
       else refuseFile(draft, typeof r?.code === 'string' ? r.code : 'file.failed');
       focusKey = 'add-file';
+      draw();
+    },
+    // X12b/X12c: the core is reading the chosen file (0 to 100%), before it answers `fileResult`. Progress is
+    // clamped to the file size and never goes backwards; a total of zero stays at 0%. No focus is moved.
+    fileProgress(p) {
+      if (!p) return;
+      const name = String(p.name ?? '');
+      const prev = draft.fileProgress && draft.fileProgress.name === name ? draft.fileProgress : null;
+      const totalRaw = Number(p.total);
+      const prevTotal = prev && Number.isFinite(prev.total) && prev.total > 0 ? prev.total : 0;
+      const total = Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : prevTotal;
+      const loadedRaw = Number(p.loaded);
+      let loaded = Number.isFinite(loadedRaw) && loadedRaw > 0 ? loadedRaw : 0;
+      loaded = total > 0 ? Math.min(total, loaded) : 0;
+      if (prev && prev.total === total) loaded = Math.max(prev.loaded, loaded);
+      setFileProgress(draft, { name, phase: 'sealing', loaded, total });
       draw();
     },
     // The line under the Pass button changes (a card was passed): only when it changed, so focus and the caret stay.

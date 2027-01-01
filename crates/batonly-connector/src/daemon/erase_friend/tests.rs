@@ -2,7 +2,7 @@ use batonly_core::grant::Grant;
 use batonly_core::types::{DeviceId, Timestamp};
 use serde_json::Value;
 
-use super::grants_of;
+use super::{grants_of, session_retry_wait_ms};
 
 fn device(n: u8) -> DeviceId {
     DeviceId::from_verifying_key(&ed25519_dalek::SigningKey::from_bytes(&[n; 32]).verifying_key())
@@ -61,4 +61,16 @@ fn the_old_pairs_grant_revoked_after_the_re_pair_is_erased() {
         grants_of(all, &a, Some((Timestamp::from_unix_seconds(200), None))),
         []
     );
+}
+
+/// A failed session erase waits a minute first, then doubles, capped at an
+/// hour (the first wait used to be two minutes).
+#[test]
+fn a_failed_session_erase_backs_off_from_a_minute_to_an_hour() {
+    assert_eq!(session_retry_wait_ms(1), 60_000);
+    assert_eq!(session_retry_wait_ms(2), 120_000);
+    assert_eq!(session_retry_wait_ms(3), 240_000);
+    assert_eq!(session_retry_wait_ms(6), 1_920_000);
+    assert_eq!(session_retry_wait_ms(7), 3_600_000);
+    assert_eq!(session_retry_wait_ms(u32::MAX), 3_600_000);
 }

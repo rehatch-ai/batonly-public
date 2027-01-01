@@ -350,17 +350,7 @@ fn read_skill(dir: &Path, name: &str) -> Result<SharedSkill, String> {
 /// files "Needs tools on your computer").
 pub(crate) fn read_skill_as(dir: &Path, name: &str) -> Result<SharedSkill, NotChat> {
     use NotChat::Refused;
-    if !valid_name(name) {
-        return Err(Refused(format!(
-            "{name:?} is not a skill name (lowercase letters, digits, - and _)"
-        )));
-    }
-    // The directory itself, not a link to one (`read_dir` would follow it).
-    let m =
-        std::fs::symlink_metadata(dir).map_err(|e| Refused(format!("{}: {e}", dir.display())))?;
-    if !m.is_dir() {
-        return Err(Refused("not a skill directory (a file or a link)".into()));
-    }
+    check_skill_dir(dir, name)?;
     let entries = list_dir(dir).map_err(Refused)?;
     if entries != [SKILL_FILE] {
         let others: Vec<&String> = entries.iter().filter(|e| *e != SKILL_FILE).collect();
@@ -377,6 +367,15 @@ pub(crate) fn read_skill_as(dir: &Path, name: &str) -> Result<SharedSkill, NotCh
             Refused(format!("it has no {SKILL_FILE}"))
         });
     }
+    read_skill_md(dir, name)
+}
+
+/// Read only the `SKILL.md` of a real skill directory, allowing other files
+/// beside it (the Phase 3 box runs the whole switched-on folder; the
+/// connector's approval copy is still just the one instruction file).
+pub(crate) fn read_skill_md(dir: &Path, name: &str) -> Result<SharedSkill, NotChat> {
+    use NotChat::Refused;
+    check_skill_dir(dir, name)?;
     let p = dir.join(SKILL_FILE);
     let m = std::fs::symlink_metadata(&p).map_err(|e| Refused(format!("{}: {e}", p.display())))?;
     if !m.is_file() {
@@ -416,6 +415,22 @@ pub(crate) fn read_skill_as(dir: &Path, name: &str) -> Result<SharedSkill, NotCh
         sha256: content_hash(text.as_bytes()),
         text,
     })
+}
+
+fn check_skill_dir(dir: &Path, name: &str) -> Result<(), NotChat> {
+    use NotChat::Refused;
+    if !valid_name(name) {
+        return Err(Refused(format!(
+            "{name:?} is not a skill name (lowercase letters, digits, - and _)"
+        )));
+    }
+    // The directory itself, not a link to one (`read_dir` would follow it).
+    let m =
+        std::fs::symlink_metadata(dir).map_err(|e| Refused(format!("{}: {e}", dir.display())))?;
+    if !m.is_dir() {
+        return Err(Refused("not a skill directory (a file or a link)".into()));
+    }
+    Ok(())
 }
 
 /// What `<connector dir>/shared-skills/<agent>/` holds. No directory: no
