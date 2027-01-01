@@ -275,7 +275,7 @@ async fn box_adapter_probe_failure_blocks_before_runner_and_uses_no_slot() {
         batonly_connector::runtime::RuntimeState::Failed(_)
     ));
     assert_eq!(gate.before.load(Ordering::SeqCst), 1);
-    assert!(runner.requests().is_empty());
+    assert_eq!(runner.requests().len(), 0);
     assert_eq!(
         tasks
             .usage(&submission("x", "x").peer.to_string())
@@ -349,4 +349,84 @@ fn live_box_uses_the_app_data_root_for_signin_and_skills() {
     assert!(!app.join("box-skills").exists());
     let _ = live.runner;
     let _ = live.probe_gate;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn box_adapter_erase_friend_removes_task_data_and_sessions_only_for_that_friend() {
+    use batonly_connector::daemon::box_task_run::TaskState as RunState;
+    let temp = tempfile::tempdir().unwrap();
+    let runner = RecordingRunner::new(false);
+    let state = temp.path().join("state");
+    let tasks = Arc::new(BoxTasks::from_runner(&state, runner, Arc::new(SystemClock)));
+    let request = request(temp.path(), BoxAgent::ClaudeCode);
+    let adapter = box_adapter_from_tasks(Arc::clone(&tasks), &request).unwrap();
+    let peer = submission("x", "x").peer;
+    let friend_id = peer.to_string();
+    let other = "bob";
+
+    let other = other.to_owned();
+    for (friend, task) in [
+        (friend_id.clone(), "a1"),
+        (friend_id.clone(), "a2"),
+        (other.clone(), "b1"),
+    ] {
+        let request = TaskRequest {
+            friend_id: friend,
+            task_id: task.to_owned(),
+            text: "hello".to_owned(),
+            agent: None,
+            attachments: Vec::new(),
+            timeout: Duration::from_secs(5),
+        };
+        let record = tasks.start(request).await.unwrap();
+        assert_eq!(record.state, RunState::Succeeded);
+    }
+    let box_root = request.box_data_dir.clone();
+    for agent in ["claude-code", "codex"] {
+        let base = box_root.join("box-sessions").join(agent);
+        for friend in [&friend_id, &other] {
+            let settings = base.join(friend).join("task-1/settings");
+            std::fs::create_dir_all(&settings).unwrap();
+            std::fs::write(settings.join("agent.txt"), friend.as_bytes()).unwrap();
+        }
+    }
+    for path in [
+        "sharing/claude-code/owner/signin",
+        "switched-on/claude-code/skill.md",
+        "box-probes/reports/report.json",
+    ] {
+        let path = box_root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"owner").unwrap();
+    }
+
+    adapter
+        .erase_friend_sessions(&peer, &[], true)
+        .await
+        .unwrap();
+
+    assert_eq!(tasks.history(&friend_id).unwrap().len(), 0);
+    let run_root = state.join("run/friends");
+    assert!(!run_root.join(&friend_id).exists());
+    // The other friend's task data and sessions stay.
+    assert!(run_root.join(&other).join("records/b1.json").is_file());
+    assert!(run_root.join(&other).join("results").is_dir());
+    assert_eq!(tasks.history(&other).unwrap().len(), 1);
+    for agent in ["claude-code", "codex"] {
+        let base = box_root.join("box-sessions").join(agent);
+        assert!(!base.join(&friend_id).exists());
+        assert!(
+            base.join(&other)
+                .join("task-1/settings/agent.txt")
+                .is_file()
+        );
+    }
+    // Owner-level sign-in, switched-on skills and probe reports stay.
+    for path in [
+        "sharing/claude-code/owner/signin",
+        "switched-on/claude-code/skill.md",
+        "box-probes/reports/report.json",
+    ] {
+        assert!(box_root.join(path).is_file(), "{path} stays");
+    }
 }

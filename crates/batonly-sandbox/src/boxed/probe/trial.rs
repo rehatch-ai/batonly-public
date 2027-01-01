@@ -287,12 +287,7 @@ impl Workspace {
             ProbeError::Workspace(format!("create {}: {error}", sign_in_copy.display()))
         })?;
         let mut real_refresh_tokens = Vec::new();
-        copy_sign_in_tree(
-            &resolved_sign_in,
-            &sign_in_copy,
-            0,
-            &mut real_refresh_tokens,
-        )?;
+        copy_probe_sign_in(&resolved_sign_in, &sign_in_copy, &mut real_refresh_tokens)?;
         assert_no_real_refresh_tokens(&sign_in_copy, &real_refresh_tokens)?;
         let resolved = ProbeLayout {
             work_root: resolve(&layout.work_root)?,
@@ -1800,18 +1795,13 @@ fn child_command(inner: &str) -> String {
     )
 }
 
-fn copy_sign_in_tree(
+fn copy_probe_sign_in(
     source: &Path,
     destination: &Path,
-    depth: usize,
     real_refresh_tokens: &mut Vec<String>,
 ) -> Result<(), ProbeError> {
-    const MAX_DEPTH: usize = 8;
-    if depth > MAX_DEPTH {
-        return Err(ProbeError::Workspace(
-            "sign-in folder is nested too deeply to isolate".to_owned(),
-        ));
-    }
+    const ALLOWED_CREDENTIAL_PATHS: [&str; 3] =
+        [".credentials.json", "auth.json", "codex/auth.json"];
     let source_meta = match fs::symlink_metadata(source) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1833,83 +1823,126 @@ fn copy_sign_in_tree(
         use std::os::unix::fs::PermissionsExt as _;
         let _ = fs::set_permissions(destination, fs::Permissions::from_mode(0o700));
     }
-    let entries = fs::read_dir(source)
-        .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", source.display())))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            ProbeError::Workspace(format!("read {}: {error}", source.display()))
-        })?;
-        let from = entry.path();
-        let to = destination.join(entry.file_name());
-        let meta = fs::symlink_metadata(&from)
-            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", from.display())))?;
-        if meta.file_type().is_symlink() {
-            return Err(ProbeError::Workspace(format!(
-                "probe sign-in folder contains a symbolic link: {}",
-                from.display()
-            )));
-        }
-        if meta.is_dir() {
-            fs::create_dir_all(&to).map_err(|error| {
-                ProbeError::Workspace(format!("create {}: {error}", to.display()))
-            })?;
-            copy_sign_in_tree(&from, &to, depth + 1, real_refresh_tokens)?;
-        } else if meta.is_file() {
-            let bytes = fs::read(&from).map_err(|error| {
-                ProbeError::Workspace(format!("copy {}: {error}", from.display()))
-            })?;
-            let sanitized = sanitize_sign_in_file(&from, &bytes, real_refresh_tokens)?;
-            fs::write(&to, sanitized).map_err(|error| {
-                ProbeError::Workspace(format!("copy {}: {error}", to.display()))
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
-            }
-        } else {
-            return Err(ProbeError::Workspace(format!(
-                "probe sign-in folder contains a special file: {}",
-                from.display()
-            )));
-        }
+    for relative in ALLOWED_CREDENTIAL_PATHS {
+        copy_probe_sign_in_file(
+            source,
+            destination,
+            Path::new(relative),
+            real_refresh_tokens,
+        )?;
     }
     Ok(())
 }
 
-fn sanitize_sign_in_file(
+fn copy_probe_sign_in_file(
+    source: &Path,
+    destination: &Path,
+    relative: &Path,
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<(), ProbeError> {
+    let mut current = source.to_path_buf();
+    if let Some(parent) = relative.parent() {
+        for component in parent.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(ProbeError::Workspace(format!(
+                    "probe sign-in credential path is not relative: {}",
+                    relative.display()
+                )));
+            };
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(ProbeError::Workspace(format!(
+                        "probe sign-in credential folder is a symbolic link: {}",
+                        current.display()
+                    )));
+                }
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(ProbeError::Workspace(format!(
+                        "probe sign-in credential folder is not a directory: {}",
+                        current.display()
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => {
+                    return Err(ProbeError::Workspace(format!(
+                        "read {}: {error}",
+                        current.display()
+                    )));
+                }
+            }
+        }
+    }
+    let from = source.join(relative);
+    let meta = match fs::symlink_metadata(&from) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(ProbeError::Workspace(format!(
+                "read {}: {error}",
+                from.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential is a symbolic link: {}",
+            from.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential is not a regular file: {}",
+            from.display()
+        )));
+    }
+    let bytes = fs::read(&from)
+        .map_err(|error| ProbeError::Workspace(format!("copy {}: {error}", from.display())))?;
+    let sanitized = sanitize_sign_in_credential(&from, &bytes, real_refresh_tokens)?;
+    let to = destination.join(relative);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            ProbeError::Workspace(format!("create {}: {error}", parent.display()))
+        })?;
+    }
+    fs::write(&to, sanitized)
+        .map_err(|error| ProbeError::Workspace(format!("copy {}: {error}", to.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn sanitize_sign_in_credential(
     path: &Path,
     bytes: &[u8],
     real_refresh_tokens: &mut Vec<String>,
 ) -> Result<Vec<u8>, ProbeError> {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let credential_json = std::path::Path::new(file_name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        || file_name.contains("credential")
-        || file_name.contains("auth");
-    match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(mut value) => {
-            collect_refresh_tokens(&value, real_refresh_tokens);
-            if strip_refresh_tokens(&mut value) {
-                serde_json::to_vec(&value).map_err(|error| {
-                    ProbeError::Workspace(format!(
-                        "sanitize probe sign-in file {}: {error}",
-                        path.display()
-                    ))
-                })
-            } else {
-                Ok(bytes.to_vec())
-            }
-        }
-        Err(_) if credential_json => Err(ProbeError::Workspace(format!(
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
+        ProbeError::Workspace(format!(
             "probe sign-in credential {} is not valid JSON; refusing to copy it",
             path.display()
-        ))),
-        Err(_) => Ok(bytes.to_vec()),
+        ))
+    })?;
+    if !value.is_object() {
+        return Err(ProbeError::Workspace(format!(
+            "probe sign-in credential {} is not a JSON object; refusing to copy it",
+            path.display()
+        )));
+    }
+    collect_refresh_tokens(&value, real_refresh_tokens);
+    if strip_refresh_tokens(&mut value) {
+        serde_json::to_vec(&value).map_err(|error| {
+            ProbeError::Workspace(format!(
+                "sanitize probe sign-in file {}: {error}",
+                path.display()
+            ))
+        })
+    } else {
+        Ok(bytes.to_vec())
     }
 }
 

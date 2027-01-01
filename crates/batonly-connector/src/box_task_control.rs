@@ -46,6 +46,7 @@
 //! `task_not_running`. X5 reports both cases as `TaskNotFound`, so this
 //! layer makes no finer distinction.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -54,6 +55,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::RwLock;
 
 use crate::clock::{Clock, SystemClock};
 use crate::daemon::box_task_run::{
@@ -395,6 +397,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     policy: TaskPolicy,
     admission: Mutex<()>,
+    friend_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
 }
 
 /// Connector-layer control over X5 boxed tasks: admission limits, durable
@@ -434,8 +437,19 @@ impl BoxTaskControl {
                 clock,
                 policy,
                 admission: Mutex::new(()),
+                friend_locks: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    fn friend_lock(&self, friend_id: &str) -> Arc<RwLock<()>> {
+        self.inner
+            .friend_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(friend_id.to_owned())
+            .or_insert_with(|| Arc::new(RwLock::new(())))
+            .clone()
     }
 
     /// The active policy.
@@ -543,8 +557,10 @@ impl BoxTaskControl {
     /// slot and records a failed task (fail closed).
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskControlError> {
         validate_ids(&request.friend_id, &request.task_id)?;
-        let effective_timeout = self.check_time_limit(request.timeout)?;
         let friend_id = request.friend_id.clone();
+        let friend_lock = self.friend_lock(&friend_id);
+        let _friend_guard = friend_lock.read().await;
+        let effective_timeout = self.check_time_limit(request.timeout)?;
         let task_id = request.task_id.clone();
         let mut request = request;
         request.timeout = effective_timeout;
@@ -594,6 +610,70 @@ impl BoxTaskControl {
                 Err(map_task_error(err))
             }
         }
+    }
+
+    /// Erase every box task artifact of `friend_id`: its durable history
+    /// folder and its run folder (records, results and work folders). A task
+    /// still running for the friend is stopped first and waited for, so its
+    /// open folders are never removed mid-run. Other friends are untouched.
+    ///
+    /// # Errors
+    ///
+    /// The friend id is unsafe, another running task service still has a
+    /// live task for the friend, or removing the data fails.
+    pub async fn erase_friend(&self, friend_id: &str) -> Result<(), TaskControlError> {
+        validate_component(friend_id).map_err(|()| {
+            TaskControlError::InvalidName(format!(
+                "friend id {friend_id:?} is not a safe folder name"
+            ))
+        })?;
+        let erase = self
+            .inner
+            .task_run
+            .begin_erase_friend(friend_id)
+            .await
+            .map_err(map_task_error)?;
+        let friend_lock = self.friend_lock(friend_id);
+        let _write = friend_lock.write().await;
+        self.inner
+            .task_run
+            .finish_erase_friend(erase)
+            .await
+            .map_err(map_task_error)?;
+        self.erase_history_for(friend_id)
+    }
+
+    fn erase_history_for(&self, friend_id: &str) -> Result<(), TaskControlError> {
+        let _memory = self
+            .inner
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let history_dir = self.history_dir();
+        let meta = match std::fs::symlink_metadata(&history_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(TaskControlError::Io(err)),
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(TaskControlError::CorruptHistory(
+                "history folder is not a plain folder".to_owned(),
+            ));
+        }
+        let _lock = take_history_lock(&history_dir)?;
+        let dir = history_dir.join(friend_id);
+        let meta = match std::fs::symlink_metadata(&dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(TaskControlError::Io(err)),
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(TaskControlError::CorruptHistory(
+                "history folder is not a plain folder".to_owned(),
+            ));
+        }
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     /// Ask a running task to stop gracefully (the cancel path). Same as

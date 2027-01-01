@@ -63,6 +63,75 @@ pub const SESSION_DIR: &str = "box-sessions";
 /// switched-on copies.
 pub const SKILLS_DIR: &str = "box-skills";
 
+/// Agent folder names under the box sessions root: both supported boxed
+/// agents.
+const SESSION_AGENT_DIRS: [&str; 2] = ["claude-code", "codex"];
+
+/// Remove every per-friend, per-task settings folder the boxed agents kept
+/// under `<box_root>/box-sessions/<agent>/<friend_id>/`, for both supported
+/// agents. Other friends and owner-level folders are never touched; an
+/// unsafe friend id or a symlinked path fails closed.
+///
+/// # Errors
+///
+/// The friend id is unsafe, a path is a symlink or not a folder, or removing
+/// a friend's folder fails.
+pub(crate) fn erase_friend_box_sessions(box_root: &Path, friend_id: &str) -> Result<(), String> {
+    if friend_id.is_empty()
+        || friend_id.len() > 128
+        || friend_id == "."
+        || friend_id == ".."
+        || friend_id.ends_with('.')
+        || !friend_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("the friend id is not a safe folder name".to_owned());
+    }
+    let sessions = box_root.join(SESSION_DIR);
+    match fs::symlink_metadata(&sessions) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("the box sessions folder could not be read: {err}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err("the box sessions folder is not a plain folder".to_owned());
+        }
+        Ok(_) => {}
+    }
+    for agent in SESSION_AGENT_DIRS {
+        let agent_dir = sessions.join(agent);
+        match fs::symlink_metadata(&agent_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!(
+                    "the box session agent folder could not be read: {err}"
+                ));
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("a box session agent folder is not a plain folder".to_owned());
+            }
+            Ok(_) => {}
+        }
+        let friend_dir = agent_dir.join(friend_id);
+        match fs::symlink_metadata(&friend_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "the friend's box session folder could not be read: {err}"
+                ));
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("the friend's box session path is not a plain folder".to_owned());
+            }
+            Ok(_) => {
+                fs::remove_dir_all(&friend_dir).map_err(|err| {
+                    format!("the friend's box session folder could not be removed: {err}")
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Why the live box wiring could not be built.
 #[derive(Debug, thiserror::Error)]
 pub enum BoxLiveError {
@@ -546,17 +615,32 @@ impl LiveDaemonRunner {
         agent: ProbeAgent,
         request: &RunRequest,
     ) -> Result<(PathBuf, PathBuf), TaskError> {
-        let root = self
-            .app_dir
-            .join(SESSION_DIR)
-            .join(agent.id())
-            .join(&request.friend_id)
-            .join(&request.task_id);
-        let settings = root.join("settings");
-        fs::create_dir_all(&settings)?;
-        project_private_dir(&settings)?;
-        Ok((root, settings))
+        task_dirs_at(&self.app_dir, agent, &request.friend_id, &request.task_id)
     }
+}
+
+/// The per-friend, per-task root under the canonical box sessions tree:
+/// `<box_root>/box-sessions/<agent>/<friend>/<task>`. Its `settings` folder
+/// is the task's settings home and its sibling `sessions` folder is the
+/// launcher's private session root, so the two never overlap and erase_friend
+/// removes both with the friend folder.
+fn task_dirs_at(
+    app_dir: &Path,
+    agent: ProbeAgent,
+    friend_id: &str,
+    task_id: &str,
+) -> Result<(PathBuf, PathBuf), TaskError> {
+    let root = app_dir
+        .join(SESSION_DIR)
+        .join(agent.id())
+        .join(friend_id)
+        .join(task_id);
+    fs::create_dir_all(&root)?;
+    project_private_dir(&root)?;
+    let settings = root.join("settings");
+    fs::create_dir_all(&settings)?;
+    project_private_dir(&settings)?;
+    Ok((root, settings))
 }
 
 #[cfg(unix)]
@@ -1350,7 +1434,11 @@ fn build_launcher(
             sign_in_flow: false,
         };
         let session_root = sessions.join(agent.id());
-        return Arc::new(MacBoxLauncher::new(template).with_session_root(session_root));
+        return Arc::new(
+            MacBoxLauncher::new(template)
+                .with_session_root(session_root)
+                .with_session_root_beside_settings(),
+        );
     }
     let _ = (config, program, managed_skills, sessions, agent);
     Arc::new(NoRealBoxLauncher)
@@ -1364,43 +1452,24 @@ pub struct DaemonBoxLive {
     pub probe_gate: Arc<dyn BoxTaskProbeGate>,
 }
 
-/// The app's data folder for box sign-in, skills, setup and probes.
+/// The app's data folder for box sign-in, skills, setup, probes and
+/// sessions: the same canonical box-root resolution as
+/// [`crate::box_paths::resolve_box_root`].
 ///
 /// The desktop app stores these under `~/.config/batonly`; the connector's
-/// own state lives under `~/.config/batonly-provider`. A connector using its
-/// default provider folder reads the app's existing box folder when it holds
-/// box state, so the owner does not sign in again and existing skills
-/// switches keep working. Custom data folders stay as given.
-#[must_use]
-pub fn box_app_data_dir(connector_data_dir: &Path) -> PathBuf {
-    let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-    else {
-        return connector_data_dir.to_path_buf();
-    };
-    let app = home.join(".config").join("batonly");
-    let provider = home.join(".config").join("batonly-provider");
-    let same = |a: &Path, b: &Path| std::path::absolute(a).ok() == std::path::absolute(b).ok();
-    if same(connector_data_dir, &app) {
-        return app;
-    }
-    if same(connector_data_dir, &provider) && has_box_app_state(&app) {
-        return app;
-    }
-    connector_data_dir.to_path_buf()
-}
-
-fn has_box_app_state(app: &Path) -> bool {
-    [
-        "box-setup.json",
-        "sharing",
-        "skills-switches",
-        "switched-on",
-    ]
-    .iter()
-    .any(|name| app.join(name).exists())
+/// own state lives under `~/.config/batonly-provider`. Using one resolver
+/// means the daemon's box writers and the friend erase agree on the folder
+/// for every layout, including all box state (setup, sharing, skills
+/// switches, switched-on skills, probes and sessions), custom data folders
+/// and an explicit environment override.
+///
+/// # Errors
+///
+/// [`crate::box_paths::BoxSetupError`] when the box root is unsafe.
+pub fn box_app_data_dir(
+    connector_data_dir: &Path,
+) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
+    crate::box_paths::resolve_box_root(connector_data_dir)
 }
 
 /// Builds the live daemon box wiring for `data_dir`, discovering both
@@ -1420,7 +1489,9 @@ pub fn daemon_box_live(data_dir: &Path) -> Result<DaemonBoxLive, BoxLiveError> {
         .map(PathBuf::from)
         .ok_or_else(|| BoxLiveError::Invalid("the user home folder is unavailable".into()))?;
     let real_home = resolve_box_path(&home).map_err(BoxError::Io)?;
-    let app_dir = resolve_box_path(&box_app_data_dir(data_dir)).map_err(BoxError::Io)?;
+    let app_dir = box_app_data_dir(data_dir)
+        .map_err(|error| BoxLiveError::Invalid(format!("box data folder: {}", error.code())))?;
+    let app_dir = resolve_box_path(&app_dir).map_err(BoxError::Io)?;
     let scratch = app_dir.join("agent-version-check");
     batonly_relay_client::device_dir::private_dir(&scratch)
         .map_err(|error| BoxLiveError::Invalid(error.to_string()))?;
@@ -1483,4 +1554,133 @@ pub fn daemon_box_live_with_programs(
         runner: live.live_daemon_runner(),
         probe_gate: live.both_product_probe_gate(),
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn box_app_data_dir_in(
+        connector_data_dir: &Path,
+        data_dir_env: Option<std::ffi::OsString>,
+        home: Option<&Path>,
+    ) -> Result<PathBuf, crate::box_paths::BoxSetupError> {
+        crate::box_paths::box_data_dir_in(connector_data_dir, data_dir_env, home)
+    }
+
+    fn owner_only(root: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+            if meta.is_dir()
+                && let Ok(entries) = fs::read_dir(&path)
+            {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn task_layout_is_isolated_per_friend_and_erase_removes_settings_and_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = std::fs::canonicalize(temp.path()).unwrap();
+        let (root, settings) =
+            task_dirs_at(&app, ProbeAgent::ClaudeCode, "friend-a", "task-1").expect("task dirs");
+        assert_eq!(
+            settings,
+            app.join("box-sessions/claude-code/friend-a/task-1/settings")
+        );
+        let sessions = root.join("sessions");
+        assert!(settings.is_dir());
+        assert!(!paths_overlap_test(&settings, &sessions));
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("profile.sb"), b"profile").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            for (friend, marker) in [("friend-a", "a"), ("friend-b", "b")] {
+                let task = app
+                    .join(SESSION_DIR)
+                    .join(agent)
+                    .join(friend)
+                    .join("task-1");
+                fs::create_dir_all(task.join("settings")).unwrap();
+                fs::create_dir_all(task.join("sessions")).unwrap();
+                fs::write(task.join("settings/note.txt"), marker.as_bytes()).unwrap();
+                fs::write(task.join("sessions/profile.sb"), b"profile").unwrap();
+            }
+        }
+        crate::box_live::erase_friend_box_sessions(&app, "friend-a").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            assert!(!app.join(SESSION_DIR).join(agent).join("friend-a").exists());
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/settings/note.txt")
+                    .is_file()
+            );
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/sessions/profile.sb")
+                    .is_file()
+            );
+        }
+    }
+
+    fn paths_overlap_test(a: &Path, b: &Path) -> bool {
+        a == b || a.starts_with(b) || b.starts_with(a)
+    }
+
+    #[test]
+    fn legacy_layout_with_only_probe_and_session_artifacts_erases_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let app = home.join(".config/batonly");
+        let provider = home.join(".config/batonly-provider");
+        let friend = "friend-a";
+        let other = "friend-b";
+        fs::create_dir_all(app.join("box-probes/reports")).unwrap();
+        fs::create_dir_all(provider.join("connector")).unwrap();
+        fs::write(app.join("box-probes/reports/report.json"), b"owner").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            for (id, marker) in [(friend, "a"), (other, "b")] {
+                let settings = app
+                    .join(SESSION_DIR)
+                    .join(agent)
+                    .join(id)
+                    .join("task-1/settings");
+                fs::create_dir_all(&settings).unwrap();
+                fs::write(settings.join("note.txt"), marker.as_bytes()).unwrap();
+            }
+        }
+        owner_only(&home);
+
+        // The app folder holds only probe and session artifacts: both the
+        // live writer and the friend erase must resolve it as the box root.
+        let writer_root = box_app_data_dir_in(&provider, None, Some(home.as_path())).unwrap();
+        let erase_root =
+            crate::box_paths::box_data_dir_in(&provider, None, Some(home.as_path())).unwrap();
+        assert_eq!(writer_root, app);
+        assert_eq!(erase_root, app);
+
+        erase_friend_box_sessions(&erase_root, friend).unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            assert!(!app.join(SESSION_DIR).join(agent).join(friend).exists());
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join(other)
+                    .join("task-1/settings/note.txt")
+                    .is_file()
+            );
+        }
+        assert!(app.join("box-probes/reports/report.json").is_file());
+        assert!(!provider.join(SESSION_DIR).exists());
+    }
 }
