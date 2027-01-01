@@ -181,6 +181,15 @@ const TABLE: &[(&str, Row)] = &[
     ("task.approve", Row::Slow),
     ("task.deny", Row::Slow),
     ("task.stop", Row::Commit),
+    // Box tasks: start runs a registered runner (deferred in the handler so
+    // the worker is free); stop/cancel/kill only lower exposure (safety);
+    // history and usage are reads.
+    ("box.task.cancel", Row::Commit),
+    ("box.task.history", Row::Urgent),
+    ("box.task.kill", Row::Commit),
+    ("box.task.start", Row::Slow),
+    ("box.task.stop", Row::Commit),
+    ("box.task.usage", Row::Urgent),
     // Sharing.
     ("sharing.pause", Row::Commit),
     ("sharing.resume", Row::Urgent),
@@ -331,6 +340,14 @@ pub const CONFIRM_POLICY: &[(&str, Confirm)] = &[
     ("task.approve", Confirm::Dialog),
     ("task.deny", Confirm::Never),
     ("task.stop", Confirm::Never),
+    // Box tasks: starting may spend B's compute, so it needs a yes; history,
+    // usage and stop/cancel/kill only read or end something.
+    ("box.task.cancel", Confirm::Never),
+    ("box.task.history", Confirm::Never),
+    ("box.task.kill", Confirm::Never),
+    ("box.task.start", Confirm::Dialog),
+    ("box.task.stop", Confirm::Never),
+    ("box.task.usage", Confirm::Never),
     // Sharing: resuming undoes a safety stop.
     ("sharing.pause", Confirm::Never),
     ("sharing.resume", Confirm::Dialog),

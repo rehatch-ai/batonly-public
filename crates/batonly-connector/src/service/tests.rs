@@ -163,11 +163,12 @@ fn unit_paths() {
 }
 
 #[test]
-fn spec_sets_the_data_dir_and_refuses_bad_values() {
+fn spec_leaves_baton_data_dir_out_and_refuses_bad_values() {
     let s = spec();
     let names: Vec<&str> = s.env.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["BATONLY_DATA_DIR", "OPENCLAW_CONFIG_PATH", "PATH"]);
-    assert_eq!(s.env[0].1, "/Users/b/Data & 100%/batonly");
+    assert_eq!(names, ["OPENCLAW_CONFIG_PATH", "PATH"]);
+    assert!(!s.env.iter().any(|(k, _)| k == "BATONLY_DATA_DIR"));
+    assert_eq!(s.env[0].1, "/Users/b/oc/\"$x\".json");
     assert!(ServiceSpec::new("batonly".into(), "/d".into(), vec![]).is_err());
     assert!(ServiceSpec::new("/b".into(), "d".into(), vec![]).is_err());
     assert!(ServiceSpec::new("/b".into(), "/d\nx".into(), vec![]).is_err());
@@ -193,7 +194,7 @@ fn launchd_plist_text() {
     assert!(p.contains(
         "<key>OPENCLAW_CONFIG_PATH</key>\n    <string>/Users/b/oc/&quot;$x&quot;.json</string>"
     ));
-    assert!(p.contains("<key>BATONLY_DATA_DIR</key>"));
+    assert!(!p.contains("BATONLY_DATA_DIR"));
     // Never a system daemon: no UserName, no root.
     assert!(!p.contains("UserName") && !p.contains("GroupName"));
     // XML comments may not hold "--".
@@ -208,13 +209,369 @@ fn launchd_plist_text() {
 }
 
 #[test]
+fn an_old_unit_with_baton_data_dir_is_ours_and_rewritten_without_it() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+    let old = s.launchd_plist().replace(
+        "<key>EnvironmentVariables</key>\n  <dict>\n",
+        "<key>EnvironmentVariables</key>\n  <dict>\n    <key>BATONLY_DATA_DIR</key>\n    <string>/old/provider</string>\n",
+    );
+    assert!(old.contains("<key>BATONLY_DATA_DIR</key>"));
+    assert_eq!(classify(Some(&old), &s, Platform::Launchd), Existing::Ours);
+    let unit = unit_path(Platform::Launchd, home.path(), None);
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for dir in [
+            home.path().to_path_buf(),
+            home.path().join("Library"),
+            unit.parent().unwrap().to_path_buf(),
+        ] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    std::fs::write(&unit, old).unwrap();
+    let mut fake = Fake::default();
+    let mut e = env(Platform::Launchd, home.path(), &mut fake);
+    install(&mut e, &s, true).unwrap();
+    let written = std::fs::read_to_string(&unit).unwrap();
+    assert!(!written.contains("BATONLY_DATA_DIR"), "{written}");
+    assert!(written.contains("--data-dir"));
+}
+
+/// The 0.9.8 format for `s` on `p`: the current text plus the one extra
+/// `BATONLY_DATA_DIR` environment entry 0.9.8 wrote (built here, not with
+/// the production upgrade path, so the test is independent of it).
+fn old_098_unit(s: &ServiceSpec, p: Platform) -> String {
+    let mut env = s.env.clone();
+    env.push((
+        "BATONLY_DATA_DIR".into(),
+        s.data_dir.to_string_lossy().into_owned(),
+    ));
+    env.sort();
+    ServiceSpec {
+        exe: s.exe.clone(),
+        data_dir: s.data_dir.clone(),
+        env,
+    }
+    .render(p)
+}
+
+#[test]
+fn start_and_restart_upgrade_a_098_unit_in_place() {
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let unit = unit_path(p, home.path(), None);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [
+                home.path().to_path_buf(),
+                unit.parent().unwrap().to_path_buf(),
+            ] {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        let old = old_098_unit(&s, p);
+        assert!(old.contains("BATONLY_DATA_DIR"), "{old}");
+        std::fs::write(&unit, &old).unwrap();
+
+        // `start` upgrades the file in place, then starts the service.
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(start(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(
+            written,
+            s.render(p),
+            "start did not upgrade the 0.9.8 unit in place"
+        );
+        assert!(!written.contains("BATONLY_DATA_DIR"));
+        assert!(
+            e.log.iter().any(|l| l.contains("0.9.8 format")),
+            "{:?}",
+            e.log
+        );
+
+        // `restart` upgrades a 0.9.8 unit too (write it again fresh).
+        std::fs::write(&unit, &old).unwrap();
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(restart(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(
+            written,
+            s.render(p),
+            "restart did not upgrade the 0.9.8 unit in place"
+        );
+    }
+}
+
+/// A near-miss 0.9.8 unit (still ours, still carrying the marker for this
+/// data directory, but differing beyond the one known `BATONLY_DATA_DIR`
+/// entry) is left untouched and start/restart still refuse it.
+#[test]
+fn near_miss_098_units_are_left_untouched_and_refused() {
+    type Op = fn(&mut Env<'_, Fake>, &Path) -> Result<Action, ServiceError>;
+    let loaders: [Op; 2] = [start, restart];
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let unit = unit_path(p, home.path(), None);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [
+                home.path().to_path_buf(),
+                unit.parent().unwrap().to_path_buf(),
+            ] {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        let dd = data.path().to_string_lossy().into_owned();
+        let u = unit.to_string_lossy().into_owned();
+        let legacy = old_098_unit(&s, p);
+
+        // A `BATONLY_DATA_DIR` value that disagrees with the marker.
+        let bad_value = match p {
+            Platform::Launchd => legacy.replace(
+                &format!("<key>BATONLY_DATA_DIR</key>\n    <string>{dd}</string>"),
+                "<key>BATONLY_DATA_DIR</key>\n    <string>/elsewhere</string>",
+            ),
+            Platform::Systemd => legacy.replace(
+                &format!("Environment=\"BATONLY_DATA_DIR={dd}\"\n"),
+                "Environment=\"BATONLY_DATA_DIR=/elsewhere\"\n",
+            ),
+            Platform::Windows => unreachable!(),
+        };
+        assert_ne!(bad_value, legacy);
+
+        // A whitespace change.
+        let whitespace = match p {
+            Platform::Launchd => {
+                legacy.replace("  <key>RunAtLoad</key>", "   <key>RunAtLoad</key>")
+            }
+            Platform::Systemd => legacy.replace("Type=simple\n", "Type=simple \n"),
+            Platform::Windows => unreachable!(),
+        };
+        assert_ne!(whitespace, legacy);
+
+        for near in [bad_value, whitespace] {
+            for op in loaders {
+                std::fs::write(&unit, &near).unwrap();
+                let mut fake = Fake::default();
+                let mut e = env(p, home.path(), &mut fake);
+                check(
+                    &op(&mut e, data.path()).unwrap_err(),
+                    Code::UnitChanged,
+                    &json!({ "path": u }),
+                    &format!(
+                        "{u} was written by batonly but has been changed since; run `batonly connector service install` again to write it afresh"
+                    ),
+                );
+                assert_eq!(std::fs::read_to_string(&unit).unwrap(), near);
+            }
+        }
+
+        // A unit for another data directory: refused as such, untouched.
+        let data2 = tempfile::tempdir().unwrap();
+        let s2 = ServiceSpec::new("/b/batonly".into(), data2.path().to_owned(), vec![]).unwrap();
+        let other = old_098_unit(&s2, p);
+        let d2 = data2.path().to_string_lossy().into_owned();
+        for op in loaders {
+            std::fs::write(&unit, &other).unwrap();
+            let mut fake = Fake::default();
+            let mut e = env(p, home.path(), &mut fake);
+            check(
+                &op(&mut e, data.path()).unwrap_err(),
+                Code::UnitOtherDataDir,
+                &json!({ "path": u, "data_dir": clean(&d2) }),
+                &format!(
+                    "{u} runs the connector for another data directory ({}); use `--data-dir` with that one",
+                    clean(&d2)
+                ),
+            );
+            assert_eq!(std::fs::read_to_string(&unit).unwrap(), other);
+        }
+    }
+}
+
+/// A legacy-format unit whose extra difference is still renderable (one
+/// extra environment entry, or a different executable) is absorbed and
+/// rewritten to the current format, not refused: the extra entry or exe is
+/// kept, only the known `BATONLY_DATA_DIR` entry is dropped.
+#[test]
+fn a_098_unit_with_an_extra_env_or_a_different_exe_is_absorbed_and_rewritten() {
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let unit = unit_path(p, home.path(), None);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [
+                home.path().to_path_buf(),
+                unit.parent().unwrap().to_path_buf(),
+            ] {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+
+        let s_extra = ServiceSpec::new(
+            "/b/batonly".into(),
+            data.path().to_owned(),
+            vec![("FOO".into(), "bar".into())],
+        )
+        .unwrap();
+        let old = old_098_unit(&s_extra, p);
+        assert!(old.contains("BATONLY_DATA_DIR") && old.contains("FOO"));
+        std::fs::write(&unit, &old).unwrap();
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(start(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(written, s_extra.render(p));
+        assert!(written.contains("FOO") && !written.contains("BATONLY_DATA_DIR"));
+
+        let s_exe =
+            ServiceSpec::new("/opt/other/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let old = old_098_unit(&s_exe, p);
+        assert!(old.contains("BATONLY_DATA_DIR") && old.contains("/opt/other/batonly"));
+        std::fs::write(&unit, &old).unwrap();
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(start(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(written, s_exe.render(p));
+        assert!(written.contains("/opt/other/batonly") && !written.contains("BATONLY_DATA_DIR"));
+    }
+}
+
+/// The status/state check the desktop app runs before Start and Restart
+/// ([`batonly_desktop`]'s `connector_service::setup`, which calls
+/// [`state`]) upgrades a 0.9.8-format unit in place, so it is reported
+/// as installed (not `Changed`); a near-miss is still reported `Changed`
+/// and left untouched.
+#[test]
+fn state_upgrades_a_098_unit_in_place_and_refuses_near_misses() {
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let (home, data) = installed(p);
+        write_config(data.path(), OK_CFG);
+        let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let old = old_098_unit(&s, p);
+        let unit = unit_path(p, home.path(), None);
+        let run = |_unit: &std::path::Path, p: Platform| {
+            let mut fake = match p {
+                Platform::Launchd => Fake {
+                    failing: vec![GUI_T.into(), USER_T.into()],
+                    ..Fake::default()
+                },
+                Platform::Systemd => Fake {
+                    outputs: vec![(
+                        "systemctl --user show".into(),
+                        "LoadState=loaded\nActiveState=inactive\nSubState=dead\n".into(),
+                    )],
+                    ..Fake::default()
+                },
+                Platform::Windows => unreachable!(),
+            };
+            let mut e = env(p, home.path(), &mut fake);
+            state(&mut e, data.path()).unwrap()
+        };
+
+        // The exact 0.9.8 shape is upgraded in place, not reported changed.
+        std::fs::write(&unit, &old).unwrap();
+        assert_eq!(
+            run(&unit, p),
+            SetupState::Installed {
+                running: false,
+                unit_problem: None
+            },
+            "{p:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), s.render(p));
+
+        // Near-misses (a whitespace change; a BATONLY_DATA_DIR value that
+        // disagrees with the marker) are still reported changed and left
+        // untouched.
+        let dd = data.path().to_string_lossy().into_owned();
+        let near_misses: Vec<String> = match p {
+            Platform::Launchd => vec![
+                old.replace("  <key>RunAtLoad</key>", "   <key>RunAtLoad</key>"),
+                old.replace(
+                    &format!("<key>BATONLY_DATA_DIR</key>\n    <string>{dd}</string>"),
+                    "<key>BATONLY_DATA_DIR</key>\n    <string>/elsewhere</string>",
+                ),
+            ],
+            Platform::Systemd => vec![
+                old.replace("Type=simple\n", "Type=simple \n"),
+                old.replace(
+                    &format!("Environment=\"BATONLY_DATA_DIR={dd}\"\n"),
+                    "Environment=\"BATONLY_DATA_DIR=/elsewhere\"\n",
+                ),
+            ],
+            Platform::Windows => unreachable!(),
+        };
+        for near in near_misses {
+            assert_ne!(near, old);
+            std::fs::write(&unit, &near).unwrap();
+            assert_eq!(
+                run(&unit, p),
+                SetupState::Installed {
+                    running: false,
+                    unit_problem: Some(UnitProblem::Changed)
+                },
+                "{p:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&unit).unwrap(), near);
+        }
+    }
+}
+
+#[test]
 fn systemd_unit_text() {
     let u = spec().systemd_unit();
     assert!(u.starts_with("# batonly-connector-service v1 data-dir-hex="));
     assert!(u.contains(
         "ExecStart=\"/opt/batonly/bin/batonly\" \"connector\" \"run\" \"--data-dir\" \"/Users/b/Data & 100%%/batonly\"\n"
     ));
-    assert!(u.contains("Environment=\"BATONLY_DATA_DIR=/Users/b/Data & 100%%/batonly\"\n"));
+    assert!(!u.contains("BATONLY_DATA_DIR"));
     assert!(u.contains("Environment=\"OPENCLAW_CONFIG_PATH=/Users/b/oc/\\\"$x\\\".json\"\n"));
     assert!(u.contains("Restart=on-failure\n"));
     assert!(u.contains("KillMode=mixed\nKillSignal=SIGTERM\nTimeoutStopSec=60\n"));
@@ -721,10 +1078,12 @@ fn env_may_not_name_managed_variables_and_exe_keeps_a_path_symlink() {
         let e = spec_of(dir.path(), &[k.to_owned()]).unwrap_err();
         assert_eq!(e.code, Code::BadEnv);
         assert_eq!(e.params, json!({"name": k, "problem": "set_by_service"}));
-        assert_eq!(
-            e.to_string(),
-            format!("--env {k}: the service sets {k} itself; leave it out")
-        );
+        let why = if k == "BATONLY_DATA_DIR" {
+            "the service passes the data directory itself; leave it out"
+        } else {
+            "the service sets it itself; leave it out"
+        };
+        assert_eq!(e.to_string(), format!("--env {k}: {why}"));
     }
 
     // A symlink on PATH that resolves to this executable is kept.

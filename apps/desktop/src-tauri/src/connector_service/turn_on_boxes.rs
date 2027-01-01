@@ -3,7 +3,7 @@
 //! removed and set up again) asks "Keep sharing when the app is closed?",
 //! unchanged. Starting an installed one that is switched off (turned off
 //! by the owner, or installed from a terminal) asks "Turn sharing on?",
-//! whose text depends on whether anybody is paired.
+//! whose text is the same whether or not anybody is paired (item 2456).
 
 use std::path::{Path, PathBuf};
 
@@ -49,7 +49,7 @@ fn pin_a_device(dir: &Path) {
 }
 
 #[test]
-fn turning_back_on_with_somebody_paired_says_again() {
+fn turning_back_on_with_somebody_paired_says_the_new_words() {
     let dir = tempfile::tempdir().unwrap();
     pin_a_device(dir.path());
     assert!(anybody_paired(dir.path()));
@@ -59,10 +59,7 @@ fn turning_back_on_with_somebody_paired_says_again() {
         (BACK_ON_TITLE, BACK_ON_WORDS, "Turn on")
     );
     assert_eq!(q.title, "Turn sharing on?");
-    assert_eq!(
-        q.message,
-        "Your friends can pass cards to your agent again."
-    );
+    assert_eq!(q.message, "People you invite can ask your agent for help.");
 }
 
 #[test]
@@ -74,10 +71,8 @@ fn turning_on_with_nobody_paired_does_not_say_again() {
         (q.title, q.message.as_str(), q.yes),
         (BACK_ON_TITLE, BACK_ON_NOBODY_WORDS, "Turn on")
     );
-    assert_eq!(
-        q.message,
-        "Your agent can take cards from the people you invite."
-    );
+    assert_eq!(BACK_ON_WORDS, BACK_ON_NOBODY_WORDS);
+    assert_eq!(q.message, "People you invite can ask your agent for help.");
     // An empty `peers` folder is nobody too.
     std::fs::create_dir_all(dir.path().join("peers")).unwrap();
     assert!(!anybody_paired(dir.path()));

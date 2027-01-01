@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{INVITE_CODES, access_of, sees_agent_api_key, sharing_of, stop_params};
+use super::{INVITE_CODES, access_of, sharing_of, stop_params};
 use crate::connector_service::State as Service;
 
 fn grant(peer: &str, states: &[&str]) -> Value {
@@ -111,31 +111,6 @@ fn the_owners_own_device_is_not_a_person() {
     let peers = json!({"peers": [peer("mine", None, "iphone", true)]});
     let live = json!({"grants": [grant("mine", &["active"])]});
     assert_eq!(access_of(Some(&peers), Some(&live)), (false, Value::Null));
-}
-
-#[test]
-fn an_api_key_is_seen_for_hermes_and_a_fake_runtime_is_not() {
-    let d = tempfile::tempdir().unwrap();
-    assert!(!sees_agent_api_key(d.path()), "no config: not seen");
-    std::fs::create_dir_all(batonly_connector::daemon::connector_dir(d.path())).unwrap();
-    let write = |runtime: &str| {
-        std::fs::write(
-            batonly_connector::daemon::config_path(d.path()),
-            format!("[runtime]\n{runtime}\n[[agents]]\nid = \"research\"\n"),
-        )
-        .unwrap();
-    };
-    write("kind = \"hermes\"");
-    assert!(sees_agent_api_key(d.path()), "Hermes serves on a key");
-    write("kind = \"fake\"");
-    assert!(!sees_agent_api_key(d.path()), "fake: not seen");
-    write(
-        "kind = \"openclaw\"\ngateway_url = \"http://127.0.0.1:1\"\nconfig_path = \"/nonexistent/openclaw.json\"",
-    );
-    assert!(
-        !sees_agent_api_key(d.path()),
-        "unreadable OpenClaw: not seen"
-    );
 }
 
 #[test]

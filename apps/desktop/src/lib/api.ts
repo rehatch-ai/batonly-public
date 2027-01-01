@@ -51,6 +51,7 @@ import type {
 import { RELAY_ERASE_PHASE_EVENT } from "./relayErase";
 import type { Program, Programs, TurnedOn } from "./shareStart";
 import type { FriendsPage } from "./friendsNotice";
+import type { BoxSetupRecord, BoxSetupView } from "./boxSetup";
 
 export const TASK_EVENT = "task-updated";
 export const AGENTS_EVENT = "agents-updated";
@@ -128,15 +129,6 @@ export type GrantPreview = {
  * `grant.issue`'s result as the connector gives it (ui-contract.md § 5.5): the signed grant (`Grant::to_value`), the
  * issue's coded findings, and what starter tasks can cost B.
  */
-/** What `share_own_devices` keeps (G21): who accepted which wording, when, with which versions; no secret. */
-export type OwnDevicesRecord = {
-  providers: string[];
-  confirmed_at: number;
-  agent_version: string | null;
-  app_version: string;
-  /** The warning wording version the tick was for; absent in records written before 31 Dec 2026. */
-  warning_version?: string | null;
-};
 /** What `vitals_status` gives (G22b): whether the person was asked, whether it is on, and what was sent, exactly. */
 export type VitalsBody = {
   /** The event as the collector writes it: `app_opened`, `setup_step_reached:3`, `crash:panic`. */
@@ -303,8 +295,6 @@ export type SavedHermes = {
 export type ShareCheck = {
   ok: boolean;
   checks: { check: string; status: "pass" | "warn" | "fail" | "skip"; code?: string; params?: Record<string, string> }[];
-  /** Whether the app can see the shared agent's model uses an API key (then the subscription box is not shown). */
-  apiKeySeen?: boolean;
 };
 
 export type ConnectorServiceAction = {
@@ -422,6 +412,19 @@ export const api = {
   billingStatus: () => invoke<BillingStatus>("ai_billing_status"),
   /** Ask OpenRouter about the typed key, or the stored one (null). Rejects with an `IpcError`. */
   billingTest: (key: string | null) => invoke<KeyCheck>("ai_billing_test", { key }),
+  /** Phase 3 setup once: tick or clear the one box accepting the approved sharing-step words. */
+  boxSetupAccept: (accepted: boolean, wordsVersion: number) =>
+    invoke<BoxSetupView>("box_setup_accept", { accepted, wordsVersion }),
+  /** Phase 3 setup once: finish setup and save the completion record (only switched-on skills are copied). */
+  boxSetupContinue: () => invoke<BoxSetupView>("box_setup_continue"),
+  /** Phase 3 setup once: the saved completion summary only (no finder, skills or sign-in calls). */
+  boxSetupRecord: () => invoke<BoxSetupRecord>("box_setup_record"),
+  /** Phase 3 setup once: start the one-time sign-in through the sharing folder/box interface. */
+  boxSetupSignIn: () => invoke<BoxSetupView>("box_setup_sign_in"),
+  /** Phase 3 setup once: switch one of the agent's skills on or off (all start off). */
+  boxSetupSkill: (name: string, on: boolean) => invoke<BoxSetupView>("box_setup_skill", { name, on }),
+  /** Phase 3 setup once: the current screen state, errors and Continue gating. */
+  boxSetupState: () => invoke<BoxSetupView>("box_setup_state"),
   cancel: (localId: string) => invoke<TaskView>("cancel_task", { localId }),
   /**
    * Opens the decision box (its own window, `decide`) for a card waiting for B: the only way to pass or decline it
@@ -864,13 +867,6 @@ export const api = {
   shareOpenclawRestoreSettings: (backup: string) =>
     invoke<{ restored: true }>("share_openclaw_restore_settings", { args: { backup } }),
   shareOpenclawSaved: () => invoke<SavedOpenclawState>("share_openclaw_saved"),
-  /**
-   * The subscription acceptance record (G21, updated 31 Dec 2026): with `providers` (codes from the check's
-   * `subscription_login_warning`, possibly empty when the sign-in cannot be seen) it records that the person ticked
-   * the box and gives the record back; without, it reads it (`null` when none).
-   */
-  shareOwnDevices: (providers?: string[], agentVersion?: string | null) =>
-    invoke<OwnDevicesRecord | null>("share_own_devices", { providers: providers ?? null, agentVersion: agentVersion ?? null }),
   /** Ends an invitation an earlier run left open; `held` while it stays open (G14A1-2). */
   sharerPairClearLeftOver: () => invoke<{ held: boolean }>("sharer_pair_clear_left_over"),
   /** C47 part C: close the `sharing` window, if open (the main window's key step ended without it). Only closes. */
@@ -897,6 +893,8 @@ export const api = {
   /** C15, `sharing` window only: the switch's state. */
   /** C44 part 2 (`sharing` only): "See why": the main window on Settings, Sharing, which says the cause. */
   sharingSeeWhy: () => invoke<void>("sharing_see_why"),
+  /** Legacy box setup prompt, `sharing` window only: "Continue": `main` opens on the box setup screen. */
+  sharingShowBoxSetup: () => invoke<void>("sharing_show_box_setup"),
   /** Item 895, `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
   sharingShowCheck: () => invoke<void>("sharing_show_check"),
   sharingSixWords: () => invoke<{ on: boolean }>("sharing_six_words"),
@@ -907,13 +905,12 @@ export const api = {
   /**
    * C44 part 3b: "Turn sharing on" on "Share your agent", the `sharing` window only (`wrong_window` elsewhere). Rust
    * asks its one system question, then sets up (only when not set up), checks and installs. `{on: true}`, or
-   * `{on: false, check}` when the check did not pass, `{on: false, own}` or `{on: false, subscription}` when it stopped
-   * for a subscription sign-in (G21); the question's codes (`not_confirmed`…) and the steps' codes. `own`: this press
-   * is the subscription warning's Continue. `program` (C44 part 2b): the program "Share your agent"'s line names; Rust
-   * uses it only while nothing is set up, and only when it is still ready (else `share_nothing_ready` naming it).
+   * `{on: false, check}` when the check did not pass; the question's codes (`not_confirmed`…) and the steps' codes.
+   * `program` (C44 part 2b): the program "Share your agent"'s line names; Rust uses it only while nothing is set up,
+   * and only when it is still ready (else `share_nothing_ready` naming it).
    */
-  sharingTurnOn: (own: boolean, program?: Program) =>
-    invoke<TurnedOn>("sharing_turn_on", program === undefined ? { own } : { own, program }),
+  sharingTurnOn: (program?: Program) =>
+    invoke<TurnedOn>("sharing_turn_on", program === undefined ? {} : { program }),
   /** `sharing` window only: what `main` asked it to show (C15), the key box's form, the runtime it speaks of, and the most a card may cost (C16 part 2). */
   sharingView: () => invoke<SharingView>("sharing_view"),
   /** C15: turn it on, from `main` (it narrows: one press, no question). Off is `sharing` only. */

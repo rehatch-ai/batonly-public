@@ -406,6 +406,11 @@ fn default_log_filter() -> tracing_subscriber::EnvFilter {
 
 fn main() -> ExitCode {
     batonly_core::panic_hook::install_location_only();
+    if let Some(code) =
+        batonly_connector::box_probe::run_probe_helper_cli(std::env::args_os().skip(1))
+    {
+        return ExitCode::from(code);
+    }
     let cli = Cli::parse();
     // `tunnel attach` has its own trusted data directory and runs inside a
     // runtime: it resolves and prints nothing here.

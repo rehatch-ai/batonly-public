@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 //
 // W4 and W5: the sharer's invite screen offers the download link before
-// the invite (with a copy button), and the 18+ line with the beta terms is
-// always in Settings > About (the first-run screen is the terms tick box, terms.svelte.test.ts).
+// the invite (with a copy button), and the Beta terms link is always in
+// Settings > About (the first-run screen is the terms tick box, terms.svelte.test.ts).
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -143,7 +143,7 @@ describe("the invite screen: install first, then invite (W4)", () => {
   });
 });
 
-describe("the 18+ line and the beta terms (W5)", () => {
+describe("the beta terms link (W5)", () => {
   const note = () => document.body.querySelector('[data-testid="age-terms"]');
   const termsButton = () =>
     [...note()!.querySelectorAll("button")].find((b) => clean(b.textContent) === "Beta terms")!;
@@ -169,6 +169,8 @@ describe("the 18+ line and the beta terms (W5)", () => {
     await settle();
     const headings = [...document.body.querySelectorAll("h3")].map((h) => clean(h.textContent));
     expect(headings).toContain("About");
-    expect(clean(note()?.textContent)).toBe("Batonly is for people who are 18 or older, and old enough to accept the beta terms where they live. Beta terms");
+    expect(clean(note()?.textContent)).toBe("Beta terms");
+    expect(clean(note()?.textContent)).not.toContain("18 or older");
+    expect(clean(note()?.textContent)).not.toContain("old enough");
   });
 });

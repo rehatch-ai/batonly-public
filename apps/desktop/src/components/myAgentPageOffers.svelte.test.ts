@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// C44 part 2: "What your agent offers" on C46's My agent page does what
+// C44 part 2: "What can friends ask for?" on C46's My agent page does what
 // MyAgentStart's does: with sharing running it opens the sharing window on the
 // offer screen, where "Copy invite link" is, and never today's "Sharing is on".
 // Setup as in shareEntryPath.svelte.test.ts.
@@ -73,7 +73,7 @@ beforeEach(() => {
   sent = [];
   for (const name of LISTENERS) api[name].mockResolvedValue(() => {});
   for (const name of ["agents", "peers", "reverifications", "tasks"] as Name[]) api[name].mockResolvedValue([]);
-  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "shareOwnDevices", "vitalsNote"];
+  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "vitalsNote"];
   for (const name of nothing) api[name].mockResolvedValue(null);
   api.warnings.mockResolvedValue({ lines: [], clock_off: false });
   api.backgroundSettings.mockResolvedValue({});
@@ -91,7 +91,7 @@ beforeEach(() => {
   let running = false;
   api.connectorState.mockImplementation(() => Promise.resolve({ state: running ? "running" : "not_set_up" }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   api.connectorPeers.mockResolvedValue({ peers: [{ peer: "dev-1", name: "Ada", own_device: false }] });
   api.connectorGrants.mockResolvedValue({ grants: [{ peer: "dev-1", grant: {}, agents: [{ holder_state: "active" }] }] });
   invoke.mockReset();
@@ -140,10 +140,10 @@ async function open(userAgent: string) {
 // C46's page, not MyAgentStart's strip: the button inside the page's section.
 const pageOffers = () =>
   [...document.body.querySelectorAll<HTMLButtonElement>('section[aria-label="My agent"] button')].find(
-    (b) => b.textContent?.trim() === "What your agent offers",
+    (b) => b.textContent?.trim() === "What can friends ask for?",
   );
 
-describe("C46's What your agent offers", () => {
+describe("C46's What can friends ask for?", () => {
   it.each([
     ["macOS", MAC],
     ["Windows", WINDOWS],

@@ -93,10 +93,11 @@ const sealFile = async (id, name, bytes) => {
   return friend.until(`the file ${id} checked`, (g) => g.find((m) => (m.type === 'file_sealed' || m.type === 'file_refused') && m.replyTo === id));
 };
 
-test('a file: refused before anything is sealed when it is a picture, too long or not text', async () => {
-  assert.equal((await sealFile('f-png', 'photo.png', new Uint8Array([0x89, 0x50]))).code, 'file.kind');
-  assert.equal((await sealFile('f-big', 'long.txt', enc('a'.repeat(16 * 1024 + 1)))).code, 'file.too_large');
-  assert.equal((await sealFile('f-bin', 'odd.txt', new Uint8Array([0xff, 0xfe, 0x00]))).code, 'file.not_text');
+test('a file: any type is sealed as opaque bytes; only a bad name or over-limit is refused', async () => {
+  assert.equal((await sealFile('f-png', 'photo.png', new Uint8Array([0x89, 0x50]))).type, 'file_sealed');
+  assert.equal((await sealFile('f-big', 'long.txt', enc('a'.repeat(16 * 1024 + 1)))).type, 'file_sealed');
+  assert.equal((await sealFile('f-bin', 'odd.bin', new Uint8Array([0xff, 0xfe, 0x00]))).type, 'file_sealed');
+  assert.equal((await sealFile('f-bad', 'a/b.txt', enc('x'))).code, 'file.name');
 });
 
 test('a file: sealed in the page, uploaded for the owner\'s computer only, and the agent gets its text with the card', async () => {

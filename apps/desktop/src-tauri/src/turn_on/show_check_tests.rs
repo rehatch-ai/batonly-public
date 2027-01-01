@@ -93,3 +93,36 @@ fn it_waits_while_a_system_question_is_open_and_is_handed_out_after() {
     ));
     assert_eq!(bg.take_target_unless_asking(false), Taken::Target(None));
 }
+
+#[test]
+fn box_setup_prompt_opens_its_screen_only_from_the_sharing_window() {
+    assert_eq!(
+        crate::windows::only_window("sharing_show_box_setup"),
+        Some(Window::Sharing)
+    );
+    let src = include_str!("../turn_on.rs");
+    let head = &src[src.find("pub fn sharing_show_box_setup<").unwrap()..];
+    let body = &head[..head.find("\n}\n").unwrap()];
+    assert!(body.contains("windows::require(&webview, Window::Sharing)"));
+    assert!(body.contains("crate::notices::Target::BoxSetup"));
+    for call in ["share_setup::", "connector_service::", "confirm::ask"] {
+        assert!(!body.contains(call), "{call}");
+    }
+    let mut extra = HashMap::new();
+    extra.insert(
+        TARGET_KEY.to_owned(),
+        serde_json::to_value(Target::BoxSetup).unwrap(),
+    );
+    assert_eq!(target_of(&extra), None);
+    assert_eq!(
+        serde_json::to_value(Target::BoxSetup).unwrap(),
+        json!({"kind": "box_setup"})
+    );
+    let sharing: Value =
+        serde_json::from_str(include_str!("../../capabilities/sharing.json")).unwrap();
+    assert!(
+        sharing["permissions"]
+            .to_string()
+            .contains("\"allow-sharing-show-box-setup\"")
+    );
+}

@@ -119,7 +119,8 @@ beforeEach(() => {
   api.appInfo.mockResolvedValue({ version: "0.9.1", backend: "relay", results_dir: "/tmp/batonly" });
   api.connectorState.mockImplementation(() => Promise.resolve(state));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
+  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   api.connectorPeers.mockResolvedValue({ peers: [] });
   api.connectorGrants.mockResolvedValue({ grants: [] });
   invoke.mockReset();
@@ -216,7 +217,7 @@ describe("what stays live still works (C60)", () => {
   it.each([
     ["macOS", MAC],
     ["Windows", WINDOWS],
-  ])("on %s, while sharing runs, What your agent offers opens the sharing window", async (_name, userAgent) => {
+  ])("on %s, while sharing runs, What can friends ask for? opens the sharing window", async (_name, userAgent) => {
     state = { state: "running" };
     await open(userAgent);
     await press("my-agent-offers");

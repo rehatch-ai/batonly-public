@@ -1,0 +1,20 @@
+/* The task state and result files (box slice X11): plain black text on the page's light grey, white file rows. */
+.result { color: #000; background: var(--page, #f7f7fb); overflow-wrap: anywhere; }
+.result .result-heading { font-size: 1.5rem; margin: 0 0 .25rem; }
+.result .result-line { margin: 0 0 1rem; }
+.result .result-line[hidden] { display: none; }
+.result .result-files { margin-top: 1rem; }
+.result .result-files[hidden] { display: none; }
+.result .result-files-heading { font-size: 1.125rem; margin: 0 0 .5rem; }
+.result .result-files-heading[hidden] { display: none; }
+.result .result-refusal { margin: 0 0 .5rem; }
+.result .result-refusal[hidden] { display: none; }
+.result .result-file-list { list-style: none; margin: 0; padding: 0; }
+.result .result-file { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; background: #fff; border: 1px solid var(--line, #e4e4ec); border-radius: 14px; box-shadow: 0 1px 3px rgba(0, 0, 0, .06); padding: .75rem 1rem; margin: 0 0 .5rem; }
+.result .result-file-name { flex: 1 1 12rem; min-width: 0; }
+.result .result-file-size { flex: none; font-size: .875rem; color: #595959; }
+.result .result-file-size[hidden] { display: none; }
+.result .result-download { flex: none; color: #000; background: #fff; border: 1px solid #000; border-radius: 999px; font: inherit; padding: .5rem 1.125rem; min-height: 2.75rem; min-width: 2.75rem; cursor: pointer; }
+.result .result-download[disabled] { opacity: .55; cursor: default; }
+.result .result-file-said { flex: 1 1 100%; font-size: .875rem; color: #595959; margin: 0; }
+.result .result-file-said[hidden] { display: none; }

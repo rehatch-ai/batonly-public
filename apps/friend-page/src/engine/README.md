@@ -6,11 +6,11 @@ Plain JavaScript modules, no packages, nothing the page's content policy forbids
 
 | File | What it does |
 | --- | --- |
-| `settings.mjs` | Every fixed value: the one record kept, the card list's lifetime, a friend's file's times (C38) |
+| `settings.mjs` | Every fixed value: the one record kept, the card list's lifetime, a friend's file's whole-time and stall waits (C38/X12c) |
 | `kind.mjs` | `deviceKind(navigator)`: the kind of device sent with the join, only one the page is sure of, else `other` |
 | `wire.mjs` | Pure. The Agent Card and the grant to the page's `cards`; `pass_card`, `answer`, `ask_change`, `take_back` to A2A requests; the engine's tasks to the page's `task`; every reason and code to a slip's cause |
 | `owner-channel.mjs` | `openOwnerChannel({...})`: `{ready, send, subscribe, stop, forget}`. The join, the record, the outbox, what comes in |
-| `real-channel.mjs` | `realChannels({...})`: the `openChannel` the list calls. Returns at once; loads the core, opens the store, makes or loads the friend's key, then starts `openOwnerChannel`. What is sent meanwhile waits and goes in order |
+| `real-channel.mjs` | `realChannels({...})`: the `openChannel` the list calls. Returns at once; loads the core, opens the store, makes or loads the friend's key, then starts `openOwnerChannel`. What is sent meanwhile waits and goes in order. After the core loads, `fileRules` reflects the effective page limits: the smaller of the core's advertised file cap and the page's 16 KiB guard, kept text-only until the page/connector wiring allows more (the relay default is now 64 MiB); `shell.mjs` hands that to the table |
 
 The page's start is [`../shell.mjs`](../shell.mjs) (`startPage`, called by `App.svelte`): the list (C33) on
 `realChannels`, a `list_tasks` at each start so a reload knows where its cards are, and the table (C36, `mountHands`)
@@ -81,17 +81,20 @@ work under way since the engine's start or the answer, whichever is later). A ca
 
 | Page | What happens |
 | --- | --- |
-| `seal_file {id, file}` | The core checks the chosen file (size before it is read, then name, kind by its ending, UTF-8: `file.too_large`, `file.name`, `file.kind`, `file.not_text`) and seals it: `file_sealed {replyTo, file}` (the core's handle) or `file_refused {replyTo, code}`. Nothing is sent or stored; the sealed bytes wait in memory |
+| `seal_file {id, file}` | The core checks the chosen file (size before it is read, then name: `file.too_large`, `file.name`) and seals it as opaque bytes; any file type is accepted, including pictures, PDFs, binary files and an empty file; the extension only gives an advisory media type and nothing parses or runs the content. The name is a display label (1 to 255 UTF-8 bytes, no control character, no `/` or `\`, not `.` or `..`). The core accepts any type up to its 64 MiB cap and the relay default now matches it, but the connector path is still 16 KiB text documents and page wiring for larger files is a later slice; the page's rules in `../card/file-rules.mjs` therefore keep the effective 16 KiB text-document limit (the smaller of the core's advertised cap and the page's 16 KiB guard), and the table's wording and pre-check follow that effective limit until that wiring lands. It reports `file_progress {replyTo, phase: 'sealing', loaded, total}` while it reads the bytes (never its content), then gives `file_sealed {replyTo, file}` (the core's handle) or `file_refused {replyTo, code}`. Nothing is sent or stored; the sealed bytes wait in memory |
 | `drop_file {file}` | The chosen file is let go (`file_forget`) |
-| `pass_card {..., file}` | Only on a card whose switch is on, never "Something else" (`card_file_not_allowed`). `blob.put` readable by the owner's computer only, 7 days at most, then one `PUT` to the build's file store (`../relay/files.mjs`), within 2 minutes; then the pass, with the file's part after the note (the core puts the part, with its key, in place of `{batonly_file, blob_id, expires_at}`). A file that could not go: `error {replyTo, code}` (`relay.quota_exceeded`, `relay.not_allowed`, `relay.rate_limited`, `relay.transfer`, ...), the card not passed, the file still chosen, and a file already uploaded deleted (`blob.delete`). `blob.put` is never sent again by itself |
-| `open_file {id, version}` | A piece that is a file (a version's `file {name, mediaType, refused}`, never its handle): `blob.get`, whose size must be the sealed length the reference names (else `file.integrity`, nothing downloaded), the download of exactly that size, within 2 minutes, the core's `openFile` (every chunk, the size and the SHA-256). `file {replyTo, version, name, mediaType, text}` (`text` null: not a text file) or `file {replyTo, version, code}` (`relay.not_found`, `relay.transfer`, `file.decrypt`, `file.integrity`, `file.too_large`, ...) |
+| `pass_card {..., file}` | Only on a card whose switch is on, never "Something else" (`card_file_not_allowed`). `blob.put` readable by the owner's computer only, 7 days at most, then one `PUT` to the build's file store (`../relay/files.mjs`), within 2 minutes (`FILE_SEND_MS`); on the browser XHR upload path it is stopped if no bytes are sent for 30 seconds (`FILE_STALL_MS`), suspended once all bytes are sent so a slow store response waits only on `FILE_SEND_MS` (the fetch test path has no bytes-sent progress, so only the whole-time limit applies). It reports `file_progress {replyTo, phase: 'uploading', loaded, total}` for bytes sent (clamped 0..total, never backwards); `cancel_upload {id}` stops it (`error {replyTo, code: 'file.cancelled'}`), deletes any uploaded blob and keeps the sealed file so passing again retries the upload; then the pass, with the file's part after the note (the core puts the part, with its key, in place of `{batonly_file, blob_id, expires_at}`). A file that could not go: `error {replyTo, code}` (`relay.transfer_timeout` for the whole-time or stall limit, `relay.quota_exceeded`, `relay.not_allowed`, `relay.rate_limited`, `relay.transfer`, ...), the card not passed, the file still chosen, and a file already uploaded deleted (`blob.delete`). `blob.put` is never sent again by itself |
+| `open_file {id, version}` | A piece that is a file (a version's `file {name, mediaType, refused}`, never its handle): `blob.get`, whose size must be the sealed length the reference names (else `file.integrity`, nothing downloaded), the download of exactly that size, within 2 minutes (`FILE_OPEN_MS`) and stopped if no bytes arrive for 30 seconds (`FILE_STALL_MS`), the core's `openFile` (every chunk, the size and the SHA-256). `file {replyTo, version, name, mediaType, text}` (`text` null: not a text file) or `file {replyTo, version, code}` (`relay.not_found`, `relay.transfer`, `relay.transfer_timeout`, `file.decrypt`, `file.integrity`, `file.too_large`, ...) |
 
 A file moves only to and from the build's file store (`deploy/targets.mjs` `fileStore`, the origin the content
 policy's `connect-src` names): a signed address on any other origin is refused before anything is fetched, and a
 signed address is never logged or stored. After a reload the core no longer holds the key of a piece's file: the
 channel keeps the newest 8 envelopes that carried a file (sealed, as they came; an older one naming only files a newer
 one names goes) and has the core read the key again with the page's own key (`file_reopen`). `stop()` ends every
-transfer still running.
+transfer still running, aborts uploads and downloads, and clears the in-memory sealed files and uploads. A
+cancelled, failed or timed-out upload keeps the sealed file for a retry and deletes any blob already put; a
+timeout/stall answers `relay.transfer_timeout`, which the table says under "+ Add a file" (or in the piece's
+place for an opened file).
 
 ## Tests
 
@@ -99,12 +102,11 @@ transfer still running.
   examples through the wire mapping; every state and every cause; the channel on fakes of the core, the key and the
   relay (the join and what is stored before what is pushed, a decline, the whole road of a card, take it back before
   and after the task's ID, the expired notice, a refused pass, a sharing pause, a reload, an envelope left unpushed;
-  the friend's file both ways, its refusals and a reload); the content policy.
+  the friend's file both ways, its refusals and a reload; X12b/X12c progress edges, cancel, whole-time and stall
+  timeouts, stop cleanup and retry); the content policy.
 - `node --test "apps/friend-page/src/relay/test/*.test.mjs"`: `blob.put` and `blob.get`; the transfers to the page's
-  own file store only, of exactly the size given.
-- `tests/engine-e2e.mjs` (C38): a picture, a long file and one that is not text refused before anything is sealed;
-  a file passed with a card reaches the agent; a piece that is a file opens as text; neither file's words reach the
-  relay's envelopes.
+  own file store only, of exactly the size given, with progress edges, timeout/stall cancellation and body cleanup.
+- `tests/engine-e2e.mjs` (C38): a picture, a file over 16 KiB and a binary file sealed as opaque bytes, and a path-shaped name refused; a file passed with a card reaches the agent; a piece that is a file opens as text; neither file's words reach the relay's envelopes. The channel's X12b/X12c tests (sealing and upload progress, progress edges, cancel, network failure, timeout/stall and retry) run on fake XHR/core in `src/engine/test/owner-channel.test.mjs`.
 - The core's ops natively (`core-wasm/src/tests_invite.rs`), against the owner's side of the core itself.
 
 Windows: nothing here is specific to an operating system.

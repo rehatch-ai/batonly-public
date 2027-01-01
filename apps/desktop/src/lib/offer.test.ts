@@ -1,50 +1,57 @@
 // C44: the last line under "Copy invite link" follows the key and the program, and "Your name" cuts at 30 and
 // leaves which names are taken to the connector's rule.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { OPENCLAW_SHARING_CHANGES } from "./sharingChanges";
 import {
   FRIENDS_GET,
   HERMES_NEEDS_KEY,
   NAME_MAX,
   OWN_ACCOUNT,
   PAID_BY_KEY,
-  SUBSCRIPTION_LINE,
+  SHARING_STAYS_ON,
   cutName,
   lastLine,
   nameBlank,
 } from "./offer";
 
-describe("the last line", () => {
-  it("follows the key for both programs", () => {
-    for (const runtime of ["openclaw", "hermes"] as const) {
-      expect(lastLine({ runtime, keySaved: true, subscriptions: ["openai_codex"] })).toBe(`${FRIENDS_GET} ${PAID_BY_KEY}`);
-    }
-    expect(lastLine({ runtime: "hermes", keySaved: false, subscriptions: [] })).toBe(`${FRIENDS_GET} ${HERMES_NEEDS_KEY}`);
-    expect(lastLine({ runtime: "openclaw", keySaved: false, subscriptions: [] })).toBe(`${FRIENDS_GET} ${OWN_ACCOUNT}`);
-  });
+describe("the one bottom line", () => {
+  const hermes = `${FRIENDS_GET} ${HERMES_NEEDS_KEY} ${SHARING_STAYS_ON}`;
+  const plain = `${OWN_ACCOUNT} ${SHARING_STAYS_ON}`;
+  const withLess = `${OWN_ACCOUNT} ${OPENCLAW_SHARING_CHANGES} ${SHARING_STAYS_ON}`;
+  const keyed = `${PAID_BY_KEY} ${SHARING_STAYS_ON}`;
+  const keyedWithLess = `${PAID_BY_KEY} ${OPENCLAW_SHARING_CHANGES} ${SHARING_STAYS_ON}`;
 
-  it("is Dee's exact sentences", () => {
-    expect(lastLine({ runtime: "openclaw", keySaved: false, subscriptions: [] })).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and use your own AI account.",
-    );
-    expect(lastLine({ runtime: "hermes", keySaved: false, subscriptions: [] })).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and need an AI key, which you add once.",
-    );
-    expect(lastLine({ runtime: "hermes", keySaved: true, subscriptions: [] })).toBe(
-      "Friends get only what is switched on. Their tasks run on your computer and are paid from your OpenRouter credit.",
+  it("is Dee's exact sentence, with the OpenClaw sentence only where that line showed", () => {
+    expect(lastLine({ runtime: "openclaw", keySaved: false }, null)).toBe(plain);
+    expect(lastLine({ runtime: "openclaw", keySaved: false }, OPENCLAW_SHARING_CHANGES)).toBe(withLess);
+    expect(withLess).toBe(
+      "Friends' tasks use your AI account. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );
   });
 
-  it("uses the one subscription line for every sign-in, without the plan's name, for OpenClaw with no key", () => {
-    // "Friends get only what is switched on." always stands first (Dee, 15 Dec).
-    expect(SUBSCRIPTION_LINE).toBe("A personal subscription is meant for your own use. Sharing on one is your choice.");
-    for (const subscriptions of [["openai_codex"], ["anthropic_claude"], ["anthropic_claude", "openai_codex"], ["other_oauth"]]) {
-      expect(lastLine({ runtime: "openclaw", keySaved: false, subscriptions })).toBe(`${FRIENDS_GET} ${SUBSCRIPTION_LINE}`);
-    }
-    // Hermes without a key needs one, whatever the check found.
-    expect(lastLine({ runtime: "hermes", keySaved: false, subscriptions: ["openai_codex"] })).toBe(
-      `${FRIENDS_GET} ${HERMES_NEEDS_KEY}`,
+  it("says where an OpenRouter key pays in the first sentence", () => {
+    expect(lastLine({ runtime: "hermes", keySaved: true }, null)).toBe(keyed);
+    expect(lastLine({ runtime: "openclaw", keySaved: true }, OPENCLAW_SHARING_CHANGES)).toBe(keyedWithLess);
+    expect(PAID_BY_KEY).toBe("Friends' tasks are paid from your OpenRouter credit.");
+  });
+
+  it("Hermes without a key keeps today's line", () => {
+    expect(lastLine({ runtime: "hermes", keySaved: false }, null)).toBe(hermes);
+    expect(hermes).toBe(
+      "Friends get only what is switched on. Their tasks run on your computer and need an AI key, which you add once. Sharing stays on until you turn it off in Settings.",
     );
+  });
+
+  it("no longer carries the provider-policy subscription sentence", () => {
+    for (const subscriptions of [[], ["openai_codex"], ["anthropic_claude", "openai_codex"], ["other_oauth"]]) {
+      const v = { runtime: "openclaw" as const, keySaved: false, subscriptions } as never;
+      expect(lastLine(v as never)).toBe(plain);
+    }
+    const src = readFileSync(new URL("./offer.ts", import.meta.url), "utf8");
+    expect(src).not.toContain("personal Claude");
+    expect(src).not.toContain("personal ChatGPT");
   });
 });
 

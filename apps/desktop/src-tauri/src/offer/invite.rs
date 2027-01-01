@@ -193,23 +193,6 @@ pub(crate) fn own_api_key_of(dir: &std::path::Path) -> bool {
         .is_ok_and(|cfg| model_login::login_kind(&cfg).is_owner_api_key())
 }
 
-/// Whether the app can see that the shared agent's model uses an API key:
-/// OpenClaw when [`own_api_key_of`] finds the owner's API key for certain;
-/// Hermes because its shared home is served only on a key (`openrouter` or
-/// `custom`); false for the fake runtime and anything that cannot be read.
-/// When false, the subscription warning and its tick box are due.
-pub(crate) fn sees_agent_api_key(dir: &std::path::Path) -> bool {
-    use batonly_connector::daemon::{self, RuntimeConfig};
-    let Ok(cfg) = daemon::ConnectorConfig::load(&daemon::config_path(dir)) else {
-        return false;
-    };
-    match &cfg.runtime {
-        RuntimeConfig::Hermes { .. } => true,
-        RuntimeConfig::Openclaw { .. } => own_api_key_of(dir),
-        RuntimeConfig::Fake { .. } => false,
-    }
-}
-
 /// What a press of "Copy invite link" needs to know first. `sharing` only;
 /// reads only.
 ///

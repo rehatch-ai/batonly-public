@@ -71,7 +71,7 @@ impl Conn {
                 .err(
                     rid,
                     ErrorCode::TooLarge,
-                    "a file from a web page is above browser.file_max_bytes of text, sealed",
+                    "a file from a web page is above browser.file_max_bytes, sealed",
                     None,
                 )
                 .await;

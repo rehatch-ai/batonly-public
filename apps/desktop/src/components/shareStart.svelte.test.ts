@@ -1,19 +1,16 @@
 // @vitest-environment happy-dom
 //
 // C44 part 3b: "Share your agent", the `sharing` window's first screen. Nothing is asked when it opens; its one button
-// asks Rust's question; Cancel leaves it as it was; the waiting and failure lines are the main window's; a
-// subscription sign-in stops before the install for the subscription warning (G21, Sam's choice B).
+// asks Rust's question once; Cancel leaves it as it was; the waiting and failure lines are the main window's; there is
+// no subscription box or second question (item 2456).
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OfferView } from "../lib/api";
 import { CHECK_AGAIN } from "../lib/checkWords";
-import { BACKGROUND_LINE } from "../lib/offer";
-import { OWN_NOT_SAVED, OWN_USE_KEY_BACK } from "../lib/ownDevices";
-import { SUBSCRIPTION_WARNING_TEXT, SUBSCRIPTION_WARNING_TICK, SUBSCRIPTION_WARNING_TITLE } from "../lib/subscriptionWarning";
 import { STARTING_WATCH_LINE } from "../lib/shareFlow";
-import type { TurnedOn } from "../lib/shareStart";
+import { SHARE_START_TEXT, type Program, type TurnedOn } from "../lib/shareStart";
 import ShareStart from "./ShareStart.svelte";
 
 let mounted: Record<string, unknown>[] = [];
@@ -38,16 +35,10 @@ async function press(id: string) {
   b.click();
   await settle();
 }
-async function tick() {
-  const b = q("sub-warning-tick") as HTMLInputElement;
-  if (!b) throw new Error("no sub-warning-tick");
-  b.click();
-  await settle();
-}
 
 const TIMES = { everyMs: 10, forMs: 100 };
 
-function start(turnOn: (own: boolean) => Promise<TurnedOn>, read: () => Promise<OfferView> = () => Promise.resolve({} as OfferView)) {
+function start(turnOn: (program?: Program) => Promise<TurnedOn>, read: () => Promise<OfferView> = () => Promise.resolve({} as OfferView)) {
   const onOn = vi.fn();
   const calls = vi.fn(turnOn);
   mounted.push(mount(ShareStart, { target: document.body, props: { onOn, turnOn: calls, read, times: TIMES } }));
@@ -56,12 +47,13 @@ function start(turnOn: (own: boolean) => Promise<TurnedOn>, read: () => Promise<
 }
 
 describe("Share your agent", () => {
-  it("shows Dee's title, sentence, Sam's line and one button, and asks nothing on opening", async () => {
+  it("shows Dee's title, sentence and one button, with no Batonly-keeps line, and asks nothing on opening", async () => {
     const { calls } = start(async () => ({ on: true }));
     await settle();
     expect(document.getElementById("share-start-title")?.textContent).toBe("Share your agent");
-    expect(text("share-start-text")).toBe("Turn sharing on first. Then you choose what your agent offers and copy an invite link.");
-    expect(text("share-start-background")).toBe(BACKGROUND_LINE);
+    expect(text("share-start-text")).toBe("Turn sharing on, then pick what friends can ask for.");
+    expect(text("share-start-text")).toBe(SHARE_START_TEXT);
+    expect(q("share-start-background")).toBeNull();
     expect(text("share-start-turn-on")).toBe("Turn sharing on");
     expect(calls).not.toHaveBeenCalled();
   });
@@ -71,7 +63,8 @@ describe("Share your agent", () => {
     async (code) => {
       const { calls, onOn } = start(async () => Promise.reject({ code }));
       await press("share-start-turn-on");
-      expect(calls).toHaveBeenCalledWith(false);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveBeenCalledWith();
       expect(q("share-start-turn-on")).not.toBeNull();
       expect(q("share-start-failed")).toBeNull();
       expect(q("share-start-starting")).toBeNull();
@@ -157,7 +150,7 @@ describe("Share your agent", () => {
     expect(text("share-start-failed-cause")).toBe(cause);
     expect(text("share-start-failed-fix")).toBe(CHECK_AGAIN);
     expect(q("share-start-failed-copy")).toBeNull();
-    // A0b: the "Turn sharing on first..." paragraph is hidden for an unsupported version, and kept for other failures.
+    // A0b: the "Turn sharing on, then..." paragraph is hidden for an unsupported version, and kept for other failures.
     const versionProblem = "version_problem" in params ? params.version_problem : null;
     if (versionProblem) {
       expect(q("share-start-text")).toBeNull();
@@ -169,57 +162,25 @@ describe("Share your agent", () => {
     expect(calls).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the one warning and tick box; Continue waits for the tick, then presses again as its Continue", async () => {
-    const answers: TurnedOn[] = [{ on: false, own: { providers: ["anthropic_claude"] } }, { on: true, ownSaved: false }];
-    const { calls, onOn } = start(async () => answers.shift()!, () => new Promise(() => {}));
+  it("has no subscription box and no second question: the button asks once and turns sharing on", async () => {
+    const { calls, onOn } = start(async () => ({ on: true }), () => new Promise(() => {}));
     await press("share-start-turn-on");
-    expect(document.getElementById("sub-warning-title")?.textContent).toBe(SUBSCRIPTION_WARNING_TITLE);
-    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_TEXT);
-    expect(q("sub-warning")?.textContent).toContain(SUBSCRIPTION_WARNING_TICK);
-    expect(q("sub-warning")?.querySelector('input[type="checkbox"]')).not.toBeNull();
-    expect(q("sub-warning")?.querySelector("a")).toBeNull();
-    expect([...q("sub-warning")!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Use an API key instead", "Continue"]);
-    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(true);
-    expect(document.body.textContent).not.toContain("These are my own devices");
-    expect(q("share-start")).toBeNull();
-    expect(onOn).not.toHaveBeenCalled();
-    await press("sub-warning-continue");
     expect(calls).toHaveBeenCalledTimes(1);
-    await tick();
-    expect((q("sub-warning-continue") as HTMLButtonElement).disabled).toBe(false);
-    await press("sub-warning-continue");
-    expect(calls).toHaveBeenLastCalledWith(true);
-    expect(q("share-start-starting")).not.toBeNull();
-    // The record could not be saved: said, and sharing goes on.
-    expect(text("share-start-not-saved")).toBe(OWN_NOT_SAVED);
-  });
-
-  it("a sign-in the app cannot see (empty provider list) still shows the warning", async () => {
-    start(async () => ({ on: false, own: { providers: [] } }));
-    await press("share-start-turn-on");
-    expect(q("sub-warning")).not.toBeNull();
-    expect(text("sub-warning-text")).toBe(SUBSCRIPTION_WARNING_TEXT);
-  });
-
-  it("Cancel on the second question goes back to the first screen, unchanged", async () => {
-    const answers: (() => Promise<TurnedOn>)[] = [
-      async () => ({ on: false, own: { providers: ["anthropic_claude"] } }),
-      async () => Promise.reject({ code: "not_confirmed" }),
-    ];
-    start(() => answers.shift()!());
-    await press("share-start-turn-on");
-    await tick();
-    await press("sub-warning-continue");
+    expect(calls).toHaveBeenCalledWith();
     expect(q("sub-warning")).toBeNull();
-    expect(q("share-start-turn-on")).not.toBeNull();
-    expect(q("share-start-failed")).toBeNull();
+    expect(document.body.textContent).not.toContain("Use an API key instead");
+    expect(document.body.textContent).not.toContain("This is the last step");
+    expect(q("share-start-starting")).not.toBeNull();
+    expect(onOn).not.toHaveBeenCalled();
   });
 
-  it("'Use an API key instead' goes back to the first screen with the advice for Turn sharing on", async () => {
-    start(async () => ({ on: false, own: { providers: ["openai_codex"] } }));
+  it("a check that does not pass still asks once and offers Try again, with no second question", async () => {
+    const { calls } = start(async () => ({ on: false, check: { ok: false, checks: [{ code: "check_failed", status: "fail", params: {} }] } }));
     await press("share-start-turn-on");
-    await press("sub-warning-use-key");
-    expect(q("share-start-turn-on")).not.toBeNull();
-    expect(text("share-start-use-key")).toBe(OWN_USE_KEY_BACK);
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveBeenCalledWith();
+    expect(text("share-start-failed-title")).toBe("Sharing can't start yet");
+    expect(q("sub-warning")).toBeNull();
   });
+
 });

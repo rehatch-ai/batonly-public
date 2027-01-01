@@ -2,7 +2,8 @@
 """Downloads in ci.yml give up a stalled try and finish in time (#1370).
 
 Run: python3 -I scripts/ci/test_ci_downloads.py. Standard library only. It
-runs in the "release scripts (channels)" job, so every pull request checks it.
+runs in the "release scripts (channels)" job, which checks pull requests
+except PRs into the phase branch (skipped there for hosted Mac capacity).
 It only reads ci.yml and scripts/ci/download.sh; how the script behaves was
 tried by hand against a slow local server (the pull request for #1370 has
 the log).

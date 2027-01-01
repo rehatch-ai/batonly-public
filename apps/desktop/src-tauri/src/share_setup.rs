@@ -141,6 +141,7 @@ pub(crate) mod code {
 pub enum RuntimeChoice {
     Openclaw,
     Hermes,
+    Boxed,
 }
 
 /// What [`create`] takes: a choice and a name. Unknown fields are
@@ -324,6 +325,7 @@ where
     let init_runtime = match runtime {
         RuntimeChoice::Openclaw => InitRuntime::Openclaw,
         RuntimeChoice::Hermes => InitRuntime::Hermes,
+        RuntimeChoice::Boxed => InitRuntime::Boxed,
     };
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let env = |k: &str| std::env::var_os(k);
@@ -356,7 +358,11 @@ where
     .map_err(|_| IpcError::new(code::INTERNAL))?;
     match outcome {
         Ok(o) => Ok(json!({
-            "runtime": match runtime { RuntimeChoice::Openclaw => "openclaw", RuntimeChoice::Hermes => "hermes" },
+            "runtime": match runtime {
+                RuntimeChoice::Openclaw => "openclaw",
+                RuntimeChoice::Hermes => "hermes",
+                RuntimeChoice::Boxed => "boxed",
+            },
             "openclawFound": o.found.is_some(),
             "next": o.next.into_iter().map(next_code).collect::<Vec<_>>(),
         })),
@@ -743,9 +749,8 @@ pub(crate) async fn check(place: Place) -> Result<Value, IpcError> {
         return Err(refused(code::NOT_SET_UP));
     }
     let dir = place.dir;
-    let check_dir = dir.clone();
     let checks = one_at_a_time(&CHECKING, CHECK_WITHIN, move || {
-        let mut o = doctor::DoctorOptions::new(&check_dir);
+        let mut o = doctor::DoctorOptions::new(&dir);
         // The connector runs as the user's service, which has none of the
         // app's environment variables: a key read from one is not there.
         o.service_env = true;
@@ -758,16 +763,7 @@ pub(crate) async fn check(place: Place) -> Result<Value, IpcError> {
     let (ok, lines) = app_lines(checks);
     // The sharing screen's line on a personal subscription (C44).
     crate::offer::remember_check(&lines);
-    // Whether the app can see the shared agent's model uses an API key; when
-    // not, the subscription warning and its tick box are shown (files and
-    // SQLite: off the async runtime).
-    let api_dir = dir;
-    let api_key_seen = tauri::async_runtime::spawn_blocking(move || {
-        crate::offer::invite::sees_agent_api_key(&api_dir)
-    })
-    .await
-    .unwrap_or(false);
-    Ok(json!({"ok": ok, "checks": lines, "apiKeySeen": api_key_seen}))
+    Ok(json!({"ok": ok, "checks": lines}))
 }
 
 /// A private folder in the user's temporary folder for detection's
@@ -918,6 +914,44 @@ async fn detect_with(
             v["hermes_found"][i]["version_problem"] = json!(p.as_str());
         }
     }
+    // The boxed setup is a third way to share: when its one-time setup
+    // record is complete with a program, it is ready (no OpenClaw/Hermes
+    // install needed). The record path is the canonical box data root; the
+    // UI gets the agent and version only, never the program path.
+    let box_root = place
+        .map_or_else(
+            || {
+                batonly_connector::box_paths::resolve_box_root(
+                    &batonly_relay_client::device_dir::DataDir::default_root(),
+                )
+            },
+            |p| batonly_connector::box_paths::resolve_box_root(&p.dir),
+        )
+        .ok();
+    let info = box_root.map_or(
+        batonly_connector::box_paths::SetupRecordInfo {
+            complete: false,
+            agent: None,
+            version: None,
+            program: None,
+        },
+        |root| batonly_connector::box_paths::read_setup_record(&root),
+    );
+    v["boxed"] = match (info.complete, info.agent, info.program) {
+        (true, Some(agent), Some(_)) => json!({
+            "agent": agent.id(),
+            "version": info.version,
+        }),
+        // A completed legacy record without a usable program (for example
+        // one written before `program` existed) is readable, but not ready:
+        // the UI shows it needs finishing, never the OpenClaw/Hermes fallback.
+        (true, Some(agent), None) => json!({
+            "agent": agent.id(),
+            "version": info.version,
+            "needs_finish": true,
+        }),
+        _ => Value::Null,
+    };
     // #1490: whether the folder is set up already, by the same test
     // [`create`] refuses on, so the window goes to the check and never
     // to a create that is refused.

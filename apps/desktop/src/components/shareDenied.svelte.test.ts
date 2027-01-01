@@ -16,12 +16,6 @@ vi.mock("../lib/api", async (importOriginal) => {
   sharing.fake = sharingWindowFake();
   return { ...real, api: { ...real.api, sharingOpen: sharing.fake.sharingOpen, onSharingKeyStep: sharing.fake.onSharingKeyStep, sharingClose: sharing.fake.sharingClose } };
 });
-// A plain copy of lib/ownDevices, so a test can spy on `needsConfirmation`. ShareAgain shows the subscription warning
-// (Sam's choice B); its own tests are `shareAgainSubscription.svelte.test.ts`.
-vi.mock("../lib/ownDevices", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../lib/ownDevices")>();
-  return { ...real };
-});
 vi.mock("../lib/shareFlowApi", () => ({
   shareFlowApi: {
     keepSharing: vi.fn(),

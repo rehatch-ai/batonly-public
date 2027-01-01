@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "Copy invite link" on "What should your agent offer?" (C44 part 2, #1445), with Dee's lines of 16 Dec. A press
+  // "Copy invite link" on "What can friends ask for?" (C44 part 2, #1445; item 2456), with Dee's lines of 16 Dec. A press
   // reads what it needs first (`offer_invite_facts`): C17's `atCopyInvite` decides between the AI key box (C16), the
   // Windows "already lent" box and a copy; sharing that is off is turned on first (Rust's own question), sharing that
   // is starting is waited for, and sharing that isn't working says so with "See why". The link is made and taken once
@@ -16,7 +16,6 @@
     COPIED,
     COPY_FAILED,
     COPY_INVITE,
-    LINK_COPIED,
     MAKING,
     NOT_WORKING,
     ON_AND_COPIED,
@@ -42,7 +41,7 @@
     make = () => api.offerInviteCopy(),
     write = copyText,
     stop = (link: string) => api.offerInviteStop(link),
-    turnOn = () => api.sharingTurnOn(false),
+    turnOn = () => api.sharingTurnOn(),
     seeWhy = () => api.sharingSeeWhy(),
     times = SHARING_WATCH,
     slowMs = 2_000,
@@ -56,8 +55,8 @@
     onKeyBox: (runtime: "openclaw" | "hermes") => void;
     /** Windows, while a person has access: the "already lent" box (C17). */
     onLent: (holder: InviteFacts["holder"]) => void;
-    /** Sharing was off and turning it on needs more than the question (a check to fix, the subscription warning):
-     * the sharing window's "Turn sharing on" screen takes over. */
+    /** Sharing was off and turning it on needs more than the question (a check to fix): the sharing window's
+     * "Turn sharing on" screen takes over. */
     onNeedsTurnOn: () => void;
     facts?: () => Promise<InviteFacts>;
     make?: () => Promise<{ link: string }>;
@@ -125,13 +124,11 @@
     });
   }
 
-  // Makes the link and copies it. For its first two seconds nothing else shows; after that "Making your link…", and a
-  // copy after such a wait leaves "Your link is copied." (Dee: the two-second "Copied" is too easy to miss then).
+  // Makes the link and copies it. For its first two seconds nothing else shows; after that "Making your link…". Once
+  // copied, the one person line carries "Link copied." once, with no separate copied line.
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   async function copy(waited: boolean) {
-    let slow = false;
     const making = later(slowMs, () => {
-      slow = true;
       if (!waited) line = MAKING;
     });
     let link: string;
@@ -182,7 +179,7 @@
       copied = false;
       copiedTimer = null;
     });
-    line = waited ? ON_AND_COPIED : slow ? LINK_COPIED : null;
+    line = waited ? ON_AND_COPIED : null;
   }
 
   async function endOpenLink() {
@@ -206,10 +203,6 @@
     paused = false;
     line = null;
     try {
-      if (keySaved) {
-        await copy(false);
-        return;
-      }
       let f: InviteFacts;
       try {
         f = await facts();
@@ -273,7 +266,7 @@
         failure = failureFor(null, { fix: "try_again" });
         return;
       }
-      const at = atCopyInvite({ runtime: f.runtime, windows: f.windows, keySaved: f.keySaved, someoneHasAccess: f.someoneHasAccess });
+      const at = keySaved ? { show: "copy" as const } : atCopyInvite({ runtime: f.runtime, windows: f.windows, keySaved: f.keySaved, someoneHasAccess: f.someoneHasAccess });
       if (at.show === "key_box") {
         line = null;
         onKeyBox(at.runtime);

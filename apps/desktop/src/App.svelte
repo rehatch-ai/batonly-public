@@ -27,6 +27,7 @@
   import GrantNoticeList from "./components/GrantNoticeList.svelte";
   import AgentNoticeList from "./components/AgentNoticeList.svelte";
   import MyAgentPage from "./components/MyAgentPage.svelte";
+  import BoxSetup from "./components/BoxSetup.svelte";
   import SideList, { type MainView } from "./components/SideList.svelte";
   import { allEmpty, ownerGroups, type ActivityLike, type ApprovalLike } from "./lib/ownerCards";
   import { handUnreadable, type OwnerHand } from "./lib/handUnreadable";
@@ -177,8 +178,8 @@
   function handOver(to: "where" | "again") {
     if (share === null && document.querySelector("dialog[open]") === null) share = to;
   }
-  // "What your agent offers" on C46's page does what MyAgentStart's does: the `sharing` window on the offer screen.
-  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What your agent offers" now, Dee) opens the sharing window's offer screen, where "Copy invite link"
+  // "What can friends ask for?" on C46's page does what MyAgentStart's does: the `sharing` window on the offer screen.
+  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What can friends ask for?" now, Dee) opens the sharing window's offer screen, where "Copy invite link"
   // is the one way to make a link (the old link dialog, ShareInvite, and the grant screen after it are gone).
   // #1842: an open of the `sharing` window that failed is said (the words `failureFor` has), not dropped; "Try again"
   // opens the same step again. The Rust side writes the reason to app.log.
@@ -436,6 +437,9 @@
         // Item 895: "Show these settings" in the sharing window. "Is everything ready?" with its check, never over another
         // dialog or a share screen (then the window is only in front).
         if (share === null && !showSettings && document.querySelector("dialog[open]") === null) share = "again";
+      } else if (opened.open === "box_setup") {
+        // A legacy box setup record: "Continue" opens the setup screen, never over another dialog or share screen.
+        if (share === null && !showSettings && document.querySelector("dialog[open]") === null) view = "box-setup";
       }
     } catch {
       // The window is in front; the inbox shows the task.
@@ -844,12 +848,13 @@
 
   <!-- C44 part 3a: the one way in to sharing ("My agent", C46's emptyAgent until C46 builds its page), shown with or
        without a task selected. Read again each time a share screen or Settings closes. -->
-  {#if share === null && !showSettings}
+  {#if share === null && !showSettings && view !== "box-setup"}
     <MyAgentStart
       platform={platformOf(navigator.userAgent)}
       backend={info?.backend}
       hasCards={!allEmpty(owner) || !!handLine}
-      onHandOver={handOver} />
+      onHandOver={handOver}
+      openBoxSetup={() => (view = "box-setup")} />
   {/if}
   <main class="body">
     <SideList {view} {people} onView={(v) => (view = v)} onSettings={() => (showSettings = true)} />
@@ -871,6 +876,8 @@
           <PersonPage {row} onCheck={(again) => openCheck(row.peer, again)} onChanged={() => void refreshOwnerPeers()} />
         {/key}
       {/if}
+    {:else if view === "box-setup"}
+      <div class="box-setup-page" data-testid="box-setup-page"><BoxSetup /></div>
     {:else}
       <!-- C53: "Use a friend's agent" is the friend's page in the app; the old Inbox and "New task" are no longer the
            way in. -->
@@ -1116,6 +1123,10 @@
     display: grid;
     grid-template-columns: minmax(180px, 220px) 1fr;
     min-height: 0;
+  }
+  .box-setup-page {
+    padding: 16px 20px;
+    overflow-y: auto;
   }
   .update-banner {
     display: flex;

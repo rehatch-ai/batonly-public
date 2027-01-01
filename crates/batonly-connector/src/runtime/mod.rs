@@ -27,6 +27,8 @@
 //!   [`RuntimeAdapter::follow_task`]); `/health` is green ~10 s before
 //!   turns work and tasks sent then complete empty ([`Readiness`]).
 
+pub mod acp;
+pub mod boxed;
 // Only in debug builds, tests and the `test-util` feature: a release binary
 // has no stand-in runtime to ask for (#359).
 #[cfg(any(test, debug_assertions, feature = "test-util"))]
@@ -245,6 +247,9 @@ pub struct RuntimeHandle {
 pub enum RuntimeFailure {
     /// The runtime failed the task (`runtime_error`).
     Error,
+    /// The boxed agent's owner sign-in is missing, empty or unusable
+    /// (`sign_in_required`).
+    SignInRequired,
     /// The runtime's own rate limit persisted (`runtime_rate_limited`).
     RateLimited,
     /// The reply is over the runtime's limit (`runtime_response_too_large`).

@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://batonly.ai/download"><img src="docs/images/front/download.png" width="240" alt="Download Batonly"></a><br><a href="#how-it-works">How it works</a></p>
 
-<p align="center"><sub>Free beta for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3. For people 18 and over.</sub></p>
+<p align="center"><sub>Free, early beta, for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.</sub></p>
 
 <p align="center"><a href="https://github.com/rehatch-ai/batonly-releases/releases"><img src="https://img.shields.io/github/v/release/rehatch-ai/batonly-releases?include_prereleases&label=release" alt="latest release"></a> <a href="docs/LICENSING.md"><img src="https://img.shields.io/badge/licence-Apache%202.0%2C%20relay%20BSL%201.1-blue" alt="Apache 2.0, relay BSL 1.1"></a> <img src="https://img.shields.io/badge/systems-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS | Windows | Linux"></p>
 
@@ -82,10 +82,10 @@ Back came a whole shopping list, in **22 seconds**. (One run, on 30 December 202
 
 - **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share.
 - **What you see:** you can read what your friend sends. The AI company your agent uses gets it too, and a search service may get parts of it.
-- **Cost:** Batonly is free during the beta. Your friend's tasks use your own AI account, and you pay for that. With an API key, set a spending limit.
+- **Cost:** Batonly is free. Your friend's tasks use your own AI account, and you pay for that. With an API key, set a spending limit.
 - **Changed your mind?** Stop sharing any time.
 
-Free beta for people 18 and over, on Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.
+Free, early beta, on Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.
 
 **[All the details, in one place](docs/good-to-know.md)**
 

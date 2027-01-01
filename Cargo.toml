@@ -10,6 +10,12 @@ members = [
     "crates/batonly-proxy",
     "crates/batonly-update",
     "crates/batonly-sandbox",
+    "crates/batonly-box-signin",
+    "crates/batonly-claude-runner",
+    "crates/batonly-codex-runner",
+    "crates/batonly-network-gate",
+    "crates/batonly-box-setup",
+    "crates/batonly-box-contract-tests",
     # Opts out of [workspace.lints]: one of the four shipped crates that
     # may use `unsafe` (with batonly-sharing-icon, batonly-mac-notices and
     # batonly-core-wasm), for its Win32 calls; it denies it everywhere else
@@ -35,7 +41,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -49,6 +55,9 @@ batonly-client = { path = "crates/batonly-client" }
 batonly-relay = { path = "crates/batonly-relay" }
 batonly-relay-client = { path = "crates/batonly-relay-client" }
 batonly-sandbox = { path = "crates/batonly-sandbox" }
+batonly-box-signin = { path = "crates/batonly-box-signin" }
+batonly-network-gate = { path = "crates/batonly-network-gate" }
+batonly-box-setup = { path = "crates/batonly-box-setup" }
 batonly-winpipe = { path = "crates/batonly-winpipe" }
 batonly-winjob = { path = "crates/batonly-winjob" }
 batonly-connector = { path = "crates/batonly-connector" }

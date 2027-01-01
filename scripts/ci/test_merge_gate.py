@@ -365,6 +365,48 @@ class LightMatrix(unittest.TestCase):
                    "friend-page: skipped")
         self.fails("push", needs(friend_page="failure"), "friend-page: failure")
 
+    # A pull request into feature/phase3-claude-code-mac skips every job that
+    # runs on a macOS runner, and only that pull request base.
+    PHASE3 = "feature/phase3-claude-code-mac"
+
+    def phase3_mac_skips(self):
+        return needs(quick="true", deny="skipped", release_scripts="skipped",
+                     check_macos_1="skipped", check_macos_2="skipped", check_macos="skipped",
+                     check_macos_x64_1="skipped", check_macos_x64_2="skipped",
+                     check_macos_x64="skipped", check_macos_quick="skipped",
+                     desktop_ui="skipped", friend_page="skipped", friend_page_core="skipped")
+
+    def test_phase3_mac_pr_target_accepts_skipped_macos_jobs(self):
+        rc, out = run("pull_request", self.phase3_mac_skips(), BASE_REF=self.PHASE3,
+                      WINDOWS_QUICK_DUE="true")
+        self.assertEqual(rc, 0, out)
+
+    def test_phase3_mac_pr_target_still_requires_linux_and_windows_jobs(self):
+        for job in ("fmt", "protocol-spec", "check-linux", "check-linux-all"):
+            n = self.phase3_mac_skips()
+            n[job]["result"] = "skipped"
+            self.fails("pull_request", n, job + ": skipped", BASE_REF=self.PHASE3,
+                       WINDOWS_QUICK_DUE="true")
+        n = self.phase3_mac_skips()
+        n["check-windows-quick"]["result"] = "skipped"
+        self.fails("pull_request", n, "check-windows-quick", BASE_REF=self.PHASE3,
+                   WINDOWS_QUICK_DUE="true")
+
+    def test_phase3_mac_pr_target_still_fails_on_a_macos_job_failure(self):
+        for job in ("deny", "release-scripts", "check-macos-1", "check-macos-2",
+                    "check-macos-quick", "check-macos-x64-1", "check-macos-x64-2",
+                    "desktop-ui", "friend-page", "friend-page-core"):
+            n = self.phase3_mac_skips()
+            n[job]["result"] = "failure"
+            self.fails("pull_request", n, job + ": failure", BASE_REF=self.PHASE3,
+                       WINDOWS_QUICK_DUE="true")
+
+    def test_macos_skips_fail_off_the_phase3_pr_base(self):
+        for event, base in (("pull_request", "develop"), ("pull_request", "main"),
+                            ("pull_request", "release/beta"), ("pull_request", "feature/other"),
+                            ("push", ""), ("workflow_dispatch", ""), ("push", self.PHASE3)):
+            self.fails(event, self.phase3_mac_skips(), "deny: skipped", BASE_REF=base)
+
 
 class TreeProven(unittest.TestCase):
     """Windows legs skipped on a proven tree (15 Dec 2026): on a phase push whose
@@ -618,7 +660,7 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         self.assertIsNotNone(m, "the quick Node tests step in friend page")
         self.assertEqual([l.strip() for l in m.group(1).splitlines()], want)
         # friend page itself runs on every quick PR but a docs-only one.
-        self.assertEqual(job_if(page.split("\n\n", 1)[0]), "needs.changes.outputs.ui == 'true'")
+        self.assertEqual(job_if(page.split("\n\n", 1)[0]), "${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}")
 
     def test_the_desktop_tests_are_a_quick_job_of_their_own(self):
         # Train 166, then PR 1801's measurement (16 Dec 2026): a quick PR that is not
@@ -654,7 +696,7 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
             self.assertIn("needs.changes.outputs.quick != 'true'", job_if(block), job)
         # desktop UI runs on a quick PR too (train 165): only the docs-only `ui` gates it.
         ui = job_block(self.text, "desktop-ui").split("\n\n", 1)[0]
-        self.assertEqual(job_if(ui), "needs.changes.outputs.ui == 'true'")
+        self.assertEqual(job_if(ui), "${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.ui == 'true' }}")
         quick = job_block(self.text, "check-linux-quick").split("\n\n", 1)[0]
         self.assertEqual(job_if(quick), "needs.changes.outputs.quick == 'true'")
         self.assertIn("\n    name: clippy (ubuntu-latest, quick)\n", quick)
@@ -674,9 +716,9 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
         self.assertIn("\n    needs: [changes, check-macos-1, check-macos-2]\n", mac)
         for job in ("check-macos-1", "check-macos-2"):
             part = job_block(self.text, job).split("\n\n", 1)[0]
-            self.assertEqual(job_if(part), "needs.changes.outputs.quick != 'true'")
+            self.assertEqual(job_if(part), "${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick != 'true' }}")
         macq = job_block(self.text, "check-macos-quick").split("\n\n", 1)[0]
-        self.assertEqual(job_if(macq), "needs.changes.outputs.quick == 'true'")
+        self.assertEqual(job_if(macq), "${{ !(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac') && needs.changes.outputs.quick == 'true' }}")
         self.assertIn("\n    name: clippy (macos-arm64, quick)\n", macq)
         self.assertNotIn("\n    strategy:", macq)
         self.assertIn("- run: cargo clippy --locked --workspace --all-targets -- -D warnings\n        if: needs.changes.outputs.code == 'true'", macq)
@@ -748,6 +790,70 @@ class DueFlagsMatchTheJobs(unittest.TestCase):
             self.assertNotIn("self-hosted", re.sub(r"(?m)^\s*#.*$", "", body), name)
 
 
+class MacRunnerSkipOnPhase3Pr(unittest.TestCase):
+    """Only a pull request whose base is feature/phase3-claude-code-mac skips
+    the jobs that run on macOS runners; every other event and base keeps them."""
+
+    MAC_RUNNER_JOBS = (
+        "deny", "release-scripts", "check-macos-1", "check-macos-2",
+        "check-macos-x64-1", "check-macos-x64-2", "check-macos-quick",
+        "desktop-ui", "friend-page", "friend-page-core",
+    )
+    GUARD = "!(github.event_name == 'pull_request' && github.base_ref == 'feature/phase3-claude-code-mac')"
+
+    @classmethod
+    def setUpClass(cls):
+        with open(WORKFLOW, encoding="utf-8") as fh:
+            cls.text = fh.read()
+
+    def evaluate(self, job, event, base_ref="", ref="", quick="false", code="true", ui="true"):
+        expr = job_if(job_block(self.text, job))
+        ctx = {
+            "github.event_name": event,
+            "github.base_ref": base_ref,
+            "github.ref": ref,
+            "needs.changes.outputs.quick": quick,
+            "needs.changes.outputs.code": code,
+            "needs.changes.outputs.ui": ui,
+            "needs.changes.result": "success",
+        }
+        return ConcurrencyCancel.evaluate(expr, ctx)
+
+    def test_every_job_on_a_macos_runner_has_the_exact_skip_guard(self):
+        found = set()
+        for m in re.finditer(r"\n  ([a-z0-9-]+):\n(.*?)(?=\n  [a-z0-9-]+:|\Z)", self.text, re.S):
+            if re.search(r"\n    runs-on: macos-", m.group(2)):
+                found.add(m.group(1))
+        self.assertEqual(found, set(self.MAC_RUNNER_JOBS))
+        for job in self.MAC_RUNNER_JOBS:
+            self.assertIn(self.GUARD, job_if(job_block(self.text, job)), job)
+
+    def test_phase3_mac_pr_skips_every_macos_runner_job(self):
+        for job in self.MAC_RUNNER_JOBS:
+            for quick in ("true", "false"):
+                self.assertFalse(self.evaluate(job, "pull_request", base_ref="feature/phase3-claude-code-mac",
+                                               quick=quick, ref="refs/pull/1/merge"), (job, quick))
+
+    def test_other_pr_bases_keep_the_full_mac_set(self):
+        expected = {"deny": True, "release-scripts": True, "check-macos-1": True,
+                    "check-macos-2": True, "check-macos-quick": False,
+                    "check-macos-x64-1": False, "check-macos-x64-2": False,
+                    "desktop-ui": True, "friend-page": True, "friend-page-core": True}
+        for base in ("develop", "main", "release/beta"):
+            for job, want in expected.items():
+                self.assertEqual(self.evaluate(job, "pull_request", base_ref=base, quick="false",
+                                               ref="refs/pull/1/merge"), want, (base, job))
+
+    def test_pushes_to_phase3_and_other_branches_keep_the_full_mac_set(self):
+        expected = {"deny": True, "release-scripts": True, "check-macos-1": True,
+                    "check-macos-2": True, "check-macos-quick": False,
+                    "check-macos-x64-1": True, "check-macos-x64-2": True,
+                    "desktop-ui": True, "friend-page": True, "friend-page-core": True}
+        for ref in ("refs/heads/feature/phase3-claude-code-mac", "refs/heads/develop"):
+            for job, want in expected.items():
+                self.assertEqual(self.evaluate(job, "push", quick="false", ref=ref), want, (ref, job))
+
+
 class ConcurrencyCancel(unittest.TestCase):
     """A running run is cancelled only for a non-merge-train PR and a push to a
     phase branch (the tip, 15 Dec 2026); every other event and ref, never."""
@@ -814,12 +920,11 @@ class ConcurrencyCancel(unittest.TestCase):
 
         def eq():
             v = primary()
-            while peek() == "==":
-                take()
+            while peek() in ("==", "!="):
+                op = take()
                 w = primary()
-                v = str(v).lower() == str(w).lower()
-            if peek() == "!=":
-                raise ValueError("!= not modelled")
+                equal = str(v).lower() == str(w).lower()
+                v = equal if op == "==" else not equal
             return v
 
         def and_():
