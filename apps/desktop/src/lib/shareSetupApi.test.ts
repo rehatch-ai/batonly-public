@@ -116,6 +116,19 @@ describe("the check", () => {
       { code: "subscription_login_warning", status: "warn", params: {} },
     ]);
   });
+  it("keeps the boxed setup's passing coded line among its plain passing lines", () => {
+    const lines = checkLines({
+      ok: true,
+      checks: [
+        { check: "Connector", status: "pass" },
+        { check: "Connector config", status: "pass" },
+        { check: "Box setup", status: "pass", code: "runtime_release", params: { runtime: "boxed", version: "0.180.0", status: "reviewed" } },
+        { check: "Relay", status: "pass" },
+        { check: "Key storage", status: "pass" },
+      ],
+    });
+    expect(lines).toEqual([{ code: "runtime_release", status: "pass", params: { runtime: "boxed", version: "0.180.0", status: "reviewed" } }]);
+  });
   it("a failing check without a code still fails the screen's check", () => {
     const lines = checkLines({ ok: false, checks: [{ check: "x", status: "fail" }] });
     expect(lines).toEqual([{ code: "check_failed", status: "fail", params: {} }]);
