@@ -35,6 +35,14 @@ const NORMAL_FREEZE_WAIT: Duration = Duration::from_millis(500);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const NORMAL_LOOKUP_RETRIES: usize = 3;
+const FREEZE_LOOKUP_RETRIES: usize = 3;
+/// How often a running task refreshes its tracked descendants in the first
+/// seconds after start, and after that. Tracking while the root is alive keeps
+/// an own-process-group child in the tracked set even if the root exits and
+/// reparents it before cancel or timeout cleanup starts.
+pub const TRACK_INTERVAL_FAST: Duration = Duration::from_millis(100);
+pub const TRACK_INTERVAL_SLOW: Duration = Duration::from_secs(1);
+pub const TRACK_FAST_WINDOW: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 static TEST_SNAPSHOT_FAILURES: std::sync::atomic::AtomicUsize =
@@ -46,7 +54,7 @@ struct ProcInfo {
     pid: u32,
     ppid: u32,
     pgid: u32,
-    uid: u32,
+    uid: i64,
     start: String,
     state: String,
 }
@@ -120,13 +128,35 @@ impl TaskProcessTree {
             tracked: Mutex::new(Tracked::default()),
             finished: AtomicBool::new(false),
         };
-        if let Ok(Some(root)) = read_process(root_pid) {
+        if let Ok(Some(root)) = read_process(root_pid)
+            && root.uid == i64::from(caller_user)
+        {
             let mut tracked = tree.tracked.lock().unwrap_or_else(PoisonError::into_inner);
             let identity = root.identity();
             tracked.root = Some(identity.clone());
             tracked.known.insert(root_pid, identity);
         }
         tree
+    }
+
+    /// Refreshes the tracked descendants from the current process table.
+    ///
+    /// Callers run this while the root is alive (for example from the task
+    /// wait loop) so a child that starts its own process group or session is
+    /// already tracked when the root exits or is killed and the child is
+    /// reparented to pid 1. A failed lookup leaves the existing tracked set
+    /// unchanged.
+    ///
+    /// # Errors
+    ///
+    /// The process table could not be read.
+    pub fn track(&self) -> io::Result<()> {
+        if self.finished.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let all = snapshot()?;
+        let _ = self.refresh(&all);
+        Ok(())
     }
 
     /// Asks every tracked process to stop gracefully (`SIGTERM`), then lets
@@ -332,8 +362,22 @@ impl TaskProcessTree {
     fn freeze_for(&self, limit: Duration) -> io::Result<Vec<ProcInfo>> {
         let deadline = Instant::now() + limit;
         let mut previous: HashSet<Identity> = HashSet::new();
+        let mut lookup_failures = 0_usize;
         loop {
-            let all = snapshot()?;
+            let all = match snapshot() {
+                Ok(all) => {
+                    lookup_failures = 0;
+                    all
+                }
+                Err(error) => {
+                    lookup_failures += 1;
+                    if lookup_failures >= FREEZE_LOOKUP_RETRIES || Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
+                    continue;
+                }
+            };
             let active = self.refresh(&all);
             let mut sent = false;
             for proc_info in &active {
@@ -367,10 +411,16 @@ impl TaskProcessTree {
         Ok(self.refresh(&all))
     }
 
+    fn is_ours(&self, proc_info: &ProcInfo) -> bool {
+        proc_info.uid == i64::from(self.caller_user)
+    }
+
     fn refresh(&self, all: &[ProcInfo]) -> Vec<ProcInfo> {
         let mut tracked = self.tracked.lock().unwrap_or_else(PoisonError::into_inner);
         if tracked.root.is_none()
-            && let Some(root) = all.iter().find(|proc_info| proc_info.pid == self.root_pid)
+            && let Some(root) = all
+                .iter()
+                .find(|proc_info| proc_info.pid == self.root_pid && self.is_ours(proc_info))
         {
             let identity = root.identity();
             tracked.root = Some(identity.clone());
@@ -392,7 +442,7 @@ impl TaskProcessTree {
         if root_usable {
             for proc_info in all
                 .iter()
-                .filter(|proc_info| proc_info.pgid == self.root_pid)
+                .filter(|proc_info| proc_info.pgid == self.root_pid && self.is_ours(proc_info))
             {
                 if self.safe_target(proc_info.pid) {
                     tracked
@@ -419,6 +469,7 @@ impl TaskProcessTree {
                 if live_parents.contains(&proc_info.ppid)
                     && !tracked.known.contains_key(&proc_info.pid)
                     && self.safe_target(proc_info.pid)
+                    && self.is_ours(proc_info)
                 {
                     tracked.known.insert(proc_info.pid, proc_info.identity());
                     expanded = true;
@@ -486,7 +537,7 @@ impl TaskProcessTree {
                 if current.identity() != *identity || current.is_zombie() {
                     return Ok(SignalOutcome::Gone);
                 }
-                if current.uid != self.caller_user {
+                if current.uid != i64::from(self.caller_user) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         format!("task process {} changed owner", identity.pid),
@@ -507,7 +558,7 @@ impl TaskProcessTree {
         if current.identity() != *identity || current.is_zombie() {
             return Ok(SignalOutcome::Gone);
         }
-        if current.uid != self.caller_user {
+        if current.uid != i64::from(self.caller_user) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("task process {} changed owner", identity.pid),
@@ -528,7 +579,7 @@ impl TaskProcessTree {
         if current.identity() != *identity || current.is_zombie() {
             return Ok(SignalOutcome::Gone);
         }
-        if current.uid != self.caller_user {
+        if current.uid != i64::from(self.caller_user) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("task process {} changed owner", identity.pid),
@@ -634,7 +685,7 @@ fn parse_linux_stat(pid: u32, uid: u32, stat: &str) -> io::Result<Option<ProcInf
         pid,
         ppid: parse_field(fields[1])?,
         pgid: parse_field(fields[2])?,
-        uid,
+        uid: i64::from(uid),
         start: fields[19].to_owned(),
         state: fields[0].to_owned(),
     }))
@@ -643,7 +694,7 @@ fn parse_linux_stat(pid: u32, uid: u32, stat: &str) -> io::Result<Option<ProcInf
 #[cfg(not(target_os = "linux"))]
 fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
     let output = Command::new("/bin/ps")
-        .args(["-axww", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="])
+        .args(["-axww", "-o", "pid=,ppid=,pgid=,uid=,lstart=,stat="])
         .env_clear()
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
@@ -659,16 +710,23 @@ fn snapshot_os() -> io::Result<Vec<ProcInfo>> {
     }
     let text = String::from_utf8(output.stdout)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "/bin/ps output is not UTF-8"))?;
+    let caller_user = i64::from(rustix::process::geteuid().as_raw());
     let mut out = Vec::new();
     for line in text.lines() {
         if line
             .split_whitespace()
             .next()
             .is_some_and(|first| first.bytes().all(|byte| byte.is_ascii_digit()))
-            && let Some(info) = parse_ps_line(line)?
+            && let Some(info) = parse_ps_line(line, caller_user)?
         {
             out.push(info);
         }
+    }
+    if out.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "/bin/ps returned no readable process lines",
+        ));
     }
     Ok(out)
 }
@@ -680,7 +738,7 @@ fn snapshot_pid(pid: u32) -> io::Result<Option<ProcInfo>> {
             "-p",
             &pid.to_string(),
             "-o",
-            "pid=,ppid=,pgid=,uid=,stat=,lstart=",
+            "pid=,ppid=,pgid=,uid=,lstart=,stat=",
         ])
         .env_clear()
         .env("LC_ALL", "C")
@@ -700,34 +758,67 @@ fn snapshot_pid(pid: u32) -> io::Result<Option<ProcInfo>> {
     }
     let text = String::from_utf8(output.stdout)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "/bin/ps output is not UTF-8"))?;
-    parse_ps_line(text.trim())
+    let caller_user = i64::from(rustix::process::geteuid().as_raw());
+    parse_ps_line(text.trim(), caller_user)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn parse_ps_line(line: &str) -> io::Result<Option<ProcInfo>> {
+#[cfg(any(test, not(target_os = "linux")))]
+fn parse_ps_line(line: &str, caller_user: i64) -> io::Result<Option<ProcInfo>> {
     if line.trim().is_empty() {
         return Ok(None);
     }
     let fields: Vec<&str> = line.split_whitespace().collect();
-    if fields.len() < 10 {
+    // A malformed line for a process that is clearly another user can be
+    // skipped without affecting this task; a malformed line for our own uid
+    // (or an unreadable uid) fails closed.
+    let foreign_uid = fields
+        .get(3)
+        .and_then(|value| value.parse::<i64>().ok())
+        .is_some_and(|uid| uid != caller_user);
+    // pid, ppid, pgid, uid, then `lstart` (five words: `Thu Jan 1 09:55:23
+    // 2027`), then the state. The state is last because macOS `ps` can print
+    // it blank (`mach_state_table[0]` is a space), leaving nine tokens.
+    if fields.len() < 9 {
+        if foreign_uid {
+            return Ok(None);
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("malformed /bin/ps line: {line}"),
         ));
     }
-    let parse_field = |value: &str| -> io::Result<u32> {
+    // macOS prints negative uids for legacy users (for example `-2` for
+    // nobody); uid is signed here so those lines parse and are then ignored
+    // as foreign in `refresh`. The other numeric columns must be plain
+    // unsigned ids.
+    let uid = fields[3].parse::<i64>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("bad uid in /bin/ps line: {line}"),
+        )
+    })?;
+    let parse_id = |value: &str| -> io::Result<u32> {
         value
             .parse::<u32>()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad number in /bin/ps"))
     };
-    Ok(Some(ProcInfo {
-        pid: parse_field(fields[0])?,
-        ppid: parse_field(fields[1])?,
-        pgid: parse_field(fields[2])?,
-        uid: parse_field(fields[3])?,
-        state: fields[4].to_owned(),
-        start: fields[5..].join(" "),
-    }))
+    let parsed = (|| -> io::Result<ProcInfo> {
+        Ok(ProcInfo {
+            pid: parse_id(fields[0])?,
+            ppid: parse_id(fields[1])?,
+            pgid: parse_id(fields[2])?,
+            uid,
+            start: fields[4..9].join(" "),
+            state: fields
+                .get(9..)
+                .map_or_else(String::new, |rest| rest.join(" ")),
+        })
+    })();
+    match parsed {
+        Ok(info) => Ok(Some(info)),
+        Err(_) if uid != caller_user => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -736,9 +827,10 @@ mod tests {
     use std::os::unix::process::CommandExt as _;
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
+    use std::sync::{Mutex, atomic::AtomicBool};
     use std::time::{Duration, Instant};
 
-    use super::{TEST_SNAPSHOT_FAILURES, TaskProcessTree};
+    use super::{ProcInfo, TEST_SNAPSHOT_FAILURES, TaskProcessTree, Tracked, parse_ps_line};
 
     static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -751,6 +843,14 @@ mod tests {
     }
 
     struct ChildGuard(Option<Child>);
+
+    struct TreeDropGuard<'a>(&'a TaskProcessTree);
+
+    impl Drop for TreeDropGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill_blocking();
+        }
+    }
 
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -895,5 +995,196 @@ mod tests {
             assert!(tracked.root.is_some(), "root identity must be captured");
         }
         let _cleanup = ChildGuard(Some(live));
+    }
+
+    #[test]
+    fn parses_macos_ps_lines_with_and_without_state() {
+        let normal = parse_ps_line("72642 71968 72642 501 Thu Jan  1 09:55:23 2027 Ss", 501)
+            .expect("normal line")
+            .expect("process");
+        assert_eq!(normal.pid, 72642);
+        assert_eq!(normal.ppid, 71968);
+        assert_eq!(normal.pgid, 72642);
+        assert_eq!(normal.uid, 501);
+        assert_eq!(normal.start, "Thu Jan 1 09:55:23 2027");
+        assert_eq!(normal.state, "Ss");
+
+        // macOS `ps` can print an empty state (a space from mach_state_table),
+        // leaving the line as pid, ppid, pgid, uid and the five `lstart` words.
+        let empty_state = parse_ps_line("72653 72642 72653 501 Thu Jan  1 09:55:23 2027", 501)
+            .expect("empty-state line")
+            .expect("process");
+        assert_eq!(empty_state.pid, 72653);
+        assert_eq!(empty_state.start, "Thu Jan 1 09:55:23 2027");
+        assert_eq!(empty_state.state, "");
+        assert!(parse_ps_line("72653 72642", 501).is_err());
+
+        // macOS `ps` prints negative uids for legacy users; this is the line
+        // that broke every snapshot with "bad number in /bin/ps" on the real
+        // Mac (`nobody` is -2).
+        let distnoted = parse_ps_line(
+            "359 1 359 -2 Thu Jan  1 09:55:23 2027 Ss /usr/sbin/distnoted",
+            501,
+        )
+        .expect("negative uid line")
+        .expect("process");
+        assert_eq!(distnoted.pid, 359);
+        assert_eq!(distnoted.ppid, 1);
+        assert_eq!(distnoted.pgid, 359);
+        assert_eq!(distnoted.uid, -2);
+        assert_eq!(distnoted.start, "Thu Jan 1 09:55:23 2027");
+
+        // Large signed/unsigned-style uids parse too, and mixed lists accept
+        // the foreign lines that used to fail the whole table.
+        let large = parse_ps_line("360 1 360 4294967294 Thu Jan  1 09:55:23 2027 S", 501)
+            .expect("large uid line")
+            .expect("process");
+        assert_eq!(large.uid, 4_294_967_294);
+        let table = "  359     1   359     -2 Thu Jan  1 09:55:23 2027 Ss\n\
+                     72642 71968 72642 501 Thu Jan  1 09:55:23 2027 Ss\n\
+                     999999999999 1 359 -2 Thu Jan  1 09:55:23 2027 S\n\
+                     361 1 361 -2";
+        let parsed = table
+            .lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+            .filter_map(|line| parse_ps_line(line, 501).expect("foreign malformed lines skip"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parsed.iter().map(|p| (p.pid, p.uid)).collect::<Vec<_>>(),
+            vec![(359, -2), (72642, 501)]
+        );
+
+        // Malformed lines for our uid (or unreadable uid) still fail closed.
+        assert!(parse_ps_line("999999999999 1 359 501 Thu Jan  1 09:55:23 2027 S", 501).is_err());
+        assert!(
+            parse_ps_line(
+                "72653 72642 72653 not-a-uid Thu Jan  1 09:55:23 2027 S",
+                501
+            )
+            .is_err()
+        );
+        assert!(
+            parse_ps_line("72653 72642 72653 501", 501).is_err(),
+            "short our-uid line must fail closed"
+        );
+    }
+
+    #[test]
+    fn refresh_never_tracks_another_uid() {
+        let caller_user = rustix::process::geteuid().as_raw();
+        let uid = i64::from(caller_user);
+        let tree = TaskProcessTree {
+            root_pid: 500,
+            caller_id: u32::MAX,
+            caller_user,
+            tracked: Mutex::new(Tracked::default()),
+            finished: AtomicBool::new(false),
+        };
+        let all = vec![
+            ProcInfo {
+                pid: 500,
+                ppid: 1,
+                pgid: 500,
+                uid,
+                start: "Thu Jan 1 09:55:23 2027".to_owned(),
+                state: "S".to_owned(),
+            },
+            ProcInfo {
+                pid: 501,
+                ppid: 500,
+                pgid: 501,
+                uid: -2,
+                start: "Thu Jan 1 09:55:23 2027".to_owned(),
+                state: "S".to_owned(),
+            },
+            ProcInfo {
+                pid: 502,
+                ppid: 500,
+                pgid: 502,
+                uid: uid + 1,
+                start: "Thu Jan 1 09:55:23 2027".to_owned(),
+                state: "S".to_owned(),
+            },
+            ProcInfo {
+                pid: 503,
+                ppid: 500,
+                pgid: 503,
+                uid,
+                start: "Thu Jan 1 09:55:23 2027".to_owned(),
+                state: "S".to_owned(),
+            },
+        ];
+        let active = tree.refresh(&all);
+        assert_eq!(
+            active.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![500, 503]
+        );
+        let tracked = tree.tracked.lock().expect("tracked");
+        assert!(!tracked.known.contains_key(&501));
+        assert!(!tracked.known.contains_key(&502));
+    }
+
+    #[tokio::test]
+    async fn tracked_own_group_child_is_killed_after_parent_exits() {
+        if let Some(pid_path) = std::env::var_os("BATONLY_PROCESS_TREE_UNIT_CHILD") {
+            rustix::process::setsid().expect("child setsid");
+            std::fs::write(pid_path, std::process::id().to_string()).expect("write child pid");
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        let _lock = TEST_LOCK.lock().await;
+        let _reset = SnapshotFailureGuard;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let child_path = dir.path().join("child.pid");
+        let go_path = dir.path().join("go");
+        let exe = std::env::current_exe().expect("current exe");
+        let script = format!(
+            "BATONLY_PROCESS_TREE_UNIT_CHILD={child} {exe} process_tree::tests::tracked_own_group_child_is_killed_after_parent_exits --exact --nocapture >/dev/null 2>&1 &\n\
+             while [ ! -s {child} ]; do /bin/sleep 0.02; done\n\
+             while [ ! -f {go} ]; do /bin/sleep 0.02; done\n\
+             exit 0",
+            child = sh_quote(child_path.to_str().unwrap()),
+            go = sh_quote(go_path.to_str().unwrap()),
+            exe = sh_quote(exe.to_str().unwrap()),
+        );
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.process_group(0);
+        let root = command.spawn().expect("spawn root");
+        let mut root_guard = ChildGuard(Some(root));
+        let tree = TaskProcessTree::new(root_guard.0.as_ref().expect("root").id());
+        let _tree_drop = TreeDropGuard(&tree);
+        wait_for_file(&child_path);
+        let child_pid: u32 = std::fs::read_to_string(&child_path)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        assert!(process_alive(child_pid));
+        tree.track().expect("track descendants before parent exit");
+        std::fs::write(&go_path, b"go").expect("let root exit");
+        assert!(
+            root_guard
+                .0
+                .as_mut()
+                .expect("root")
+                .wait()
+                .expect("wait root")
+                .success()
+        );
+        // Re-parented to pid 1 with its own process group now; the tracked
+        // identity must still take it down.
+        assert!(process_alive(child_pid));
+        tree.kill().await.expect("kill tracked tree");
+        wait_gone(child_pid);
     }
 }

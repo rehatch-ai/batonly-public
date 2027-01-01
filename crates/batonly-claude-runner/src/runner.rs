@@ -28,7 +28,9 @@ use batonly_sandbox::boxed::{
     SignInState, Skills,
 };
 #[cfg(unix)]
-use batonly_sandbox::process_tree::TaskProcessTree;
+use batonly_sandbox::process_tree::{
+    TRACK_FAST_WINDOW, TRACK_INTERVAL_FAST, TRACK_INTERVAL_SLOW, TaskProcessTree,
+};
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
@@ -257,7 +259,9 @@ impl RunControl {
 
     fn request(&self, reason: StopReason) {
         self.tx.send_if_modified(|current| {
-            if current.is_none() {
+            if current.is_none()
+                || (*current == Some(StopReason::Stop) && reason == StopReason::Cancel)
+            {
                 *current = Some(reason);
                 true
             } else {
@@ -307,7 +311,7 @@ impl RunningTask {
 }
 
 struct RunningInner {
-    guard: ChildGuard,
+    guard: Option<ChildGuard>,
     child: Option<Child>,
     writer: Option<JoinHandle<()>>,
     stdout: Option<JoinHandle<Capture>>,
@@ -334,7 +338,9 @@ impl Drop for RunningInner {
         }
         // Fields drop in declaration order: `guard` drops first, while
         // `child` is still alive, and kills the whole task process tree;
-        // `child` has kill_on_drop as a backstop for the direct child.
+        // `child` has kill_on_drop as a backstop for the direct child. In
+        // `wait_inner` the taken guard is declared after `child` for the same
+        // reason.
     }
 }
 
@@ -714,7 +720,7 @@ impl ClaudeRunner {
         let (control, stop_rx) = RunControl::new();
         let inner = RunningInner {
             child: Some(child),
-            guard,
+            guard: Some(guard),
             writer,
             stdout,
             stderr,
@@ -1238,11 +1244,18 @@ async fn wait_inner(
         .child
         .take()
         .expect("RunningInner is only built with a child");
+    // Declared after `child` so on a dropped wait future the tree guard drops
+    // (and scans/kills the tree) before `child`'s kill-on-drop kills only the
+    // root and orphans its own-process-group children.
+    let guard = inner
+        .guard
+        .take()
+        .expect("RunningInner is only built with a process tree guard");
     let stop_rx = inner
         .stop_rx
         .take()
         .expect("RunningInner is only built with a stop receiver");
-    let outcome = wait_for_child(&mut child, &inner.guard, &inner.context.timeout, stop_rx).await;
+    let outcome = wait_for_child(&mut child, &guard, &inner.context.timeout, stop_rx).await;
     let gate_close = inner.gate.as_mut().map_or(Ok(()), GateLease::release);
 
     let writer = inner.writer.take();
@@ -1551,6 +1564,30 @@ async fn wait_for_child(
     }
     let deadline = tokio::time::sleep(*timeout);
     tokio::pin!(deadline);
+    #[cfg(unix)]
+    let outcome = {
+        let started = Instant::now();
+        loop {
+            let track_sleep = tokio::time::sleep(if started.elapsed() < TRACK_FAST_WINDOW {
+                TRACK_INTERVAL_FAST
+            } else {
+                TRACK_INTERVAL_SLOW
+            });
+            tokio::pin!(track_sleep);
+            tokio::select! {
+                result = child.wait() => break WaitOutcome::Exited(result),
+                () = &mut deadline => break WaitOutcome::TimedOut,
+                _ = stop_rx.changed() => {
+                    let reason = *stop_rx.borrow();
+                    break WaitOutcome::Stopped(reason.unwrap_or(StopReason::Cancel));
+                }
+                () = &mut track_sleep => {
+                    let _ = guard.track();
+                }
+            }
+        }
+    };
+    #[cfg(not(unix))]
     let outcome = tokio::select! {
         result = child.wait() => WaitOutcome::Exited(result),
         () = &mut deadline => WaitOutcome::TimedOut,
@@ -1652,6 +1689,13 @@ impl ChildGuard {
     async fn cleanup_after_exit(&self) -> CleanupResult {
         if let Some(tree) = &self.tree {
             return tree.cleanup_after_exit().await;
+        }
+        Ok(())
+    }
+
+    fn track(&self) -> CleanupResult {
+        if let Some(tree) = &self.tree {
+            return tree.track();
         }
         Ok(())
     }
