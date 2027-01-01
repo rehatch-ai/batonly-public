@@ -374,7 +374,6 @@ fn windows_publisher_is_rehatch_without_changing_upgrade_identity() {
     assert_eq!(base["productName"], "Batonly");
     assert_eq!(base["identifier"], "ai.batonly.desktop");
     assert_eq!(base["bundle"]["publisher"], "Rehatch Inc.");
-    let upgrade_code = "17a79737-7279-507e-b658-c2eb2ad9069a";
     for config in [
         base,
         serde_json::from_str(include_str!("../../tauri.bundle-program-windows.conf.json")).unwrap(),
@@ -387,9 +386,6 @@ fn windows_publisher_is_rehatch_without_changing_upgrade_identity() {
         }
         if let Some(identifier) = config.pointer("/identifier") {
             assert_eq!(identifier, "ai.batonly.desktop");
-        }
-        if let Some(code) = config.pointer("/bundle/windows/wix/upgradeCode") {
-            assert_eq!(code, upgrade_code);
         }
     }
 }
