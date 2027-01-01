@@ -589,6 +589,72 @@ mod real_path_e2e {
         }
     }
 
+    /// A helper binary installed at an app-bundle-like path under
+    /// `/Applications`. The probe profile denies app execution under
+    /// `/Applications`; the probe-only helper exception must still allow this
+    /// exact binary to load and execute, as it does for the installed app.
+    struct AppBundleHelper {
+        root: PathBuf,
+        helper: PathBuf,
+    }
+
+    impl AppBundleHelper {
+        fn new(source: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            use std::process::Command;
+            let root = PathBuf::from("/Applications")
+                .join(format!("Batonly-E2E-{}.app", std::process::id()));
+            let macos = root.join("Contents/MacOS");
+            if fs::create_dir_all(&macos).is_err() {
+                let uid = String::from_utf8_lossy(
+                    &Command::new("/usr/bin/id")
+                        .arg("-u")
+                        .output()
+                        .expect("run id -u")
+                        .stdout,
+                )
+                .trim()
+                .to_owned();
+                let gid = String::from_utf8_lossy(
+                    &Command::new("/usr/bin/id")
+                        .arg("-g")
+                        .output()
+                        .expect("run id -g")
+                        .stdout,
+                )
+                .trim()
+                .to_owned();
+                let script = format!(
+                    "mkdir -p '{macos}' && chown -R {uid}:{gid} '{root}'",
+                    macos = macos.display(),
+                    root = root.display()
+                );
+                let output = Command::new("/usr/bin/sudo")
+                    .args(["-n", "/bin/sh", "-c", &script])
+                    .output()
+                    .expect("run sudo for app-bundle helper folder");
+                assert!(
+                    output.status.success(),
+                    "could not create app-bundle helper folder under /Applications: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            let helper = macos.join("batonly");
+            if fs::hard_link(source, &helper).is_err() {
+                fs::copy(source, &helper).expect("copy helper into app-bundle-like path");
+                fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
+                    .expect("make app-bundle helper executable");
+            }
+            Self { root, helper }
+        }
+    }
+
+    impl Drop for AppBundleHelper {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
     fn write_exec(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt as _;
         if let Some(parent) = path.parent() {
@@ -732,6 +798,12 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();
         let _keychain = TempKeychain::new(&root);
+        let app_helper = AppBundleHelper::new(Path::new(env!("CARGO_BIN_EXE_batonly-connector")));
+        assert!(
+            app_helper.helper.starts_with("/Applications"),
+            "helper must run from an app-bundle-like path under /Applications: {}",
+            app_helper.helper.display()
+        );
         let fixed_peer: DeviceId = "_BgVrUQAQABSoFL7u3fE4uRoh1nd585rFQanIXZMFt4"
             .parse()
             .unwrap();
@@ -832,7 +904,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
                 codex_program,
                 claude_home: None,
                 codex_home: None,
-                probe_helper_program: Some(PathBuf::from(env!("CARGO_BIN_EXE_batonly-connector"))),
+                probe_helper_program: Some(app_helper.helper.clone()),
             };
             let live = LiveBox::new(&config).expect("live box builds with realistic setup");
             let tasks = Arc::new(
