@@ -175,7 +175,7 @@ async fn probe_gate_blocks_live_agent_task_before_the_runner_starts() {
 }
 
 #[tokio::test]
-async fn probe_gate_allows_after_pass_and_blocks_after_update_failure() {
+async fn probe_gate_allows_after_pass_and_blocks_persistent_failures_after_update() {
     let temp = tempfile::tempdir().expect("tempdir");
     let runner = Arc::new(FakeProbeRunner::passing());
     let probes = probes_with(
@@ -207,7 +207,7 @@ async fn probe_gate_allows_after_pass_and_blocks_after_update_failure() {
     assert_eq!(runner.call_count(), 1);
 
     // The agent updated and its post-update probe fails: the old verdict is
-    // removed, the new version blocks, and the next task does not start.
+    // removed and the new version blocks.
     runner.push(FakeScript::Fail(CODE_WRITE_ISOLATION.to_owned()));
     let blocked = gated
         .after_agent_update("1.1.0")
@@ -219,16 +219,32 @@ async fn probe_gate_allows_after_pass_and_blocks_after_update_failure() {
     assert_eq!(runner.call_count(), 2);
     assert_eq!(runner.calls()[1].phase, ProbePhase::AfterUpdate);
 
+    // The stored post-update block is not reused for good: the next task
+    // reruns the probe. While the failure persists the task is still refused.
+    runner.push(FakeScript::Fail(CODE_WRITE_ISOLATION.to_owned()));
     let error = gated
         .run_task(agent_task_request("task-3"), TaskControl::new())
         .await
-        .expect_err("post-update block must block tasks");
+        .expect_err("persistent post-update failure still blocks tasks");
     assert!(error.to_string().contains("probe blocked"));
     assert_eq!(
         inner.calls(),
         2,
-        "the inner runner is not called after update failure"
+        "the inner runner is not called after a fresh failed probe"
     );
+    assert_eq!(runner.call_count(), 3);
+    assert_eq!(runner.calls()[2].phase, ProbePhase::BeforeFirstTask);
+    assert_eq!(runner.calls()[2].version, "1.1.0");
+
+    // Once conditions are fixed, the next task's rerun passes and proceeds.
+    let _ = gated
+        .run_task(agent_task_request("task-4"), TaskControl::new())
+        .await
+        .expect("recovered probe allows the task");
+    assert_eq!(inner.calls(), 3);
+    assert_eq!(runner.call_count(), 4);
+    assert_eq!(runner.calls()[3].phase, ProbePhase::BeforeFirstTask);
+    assert_eq!(runner.calls()[3].version, "1.1.0");
 }
 
 #[tokio::test]
@@ -257,14 +273,16 @@ async fn probe_gate_blocks_live_box_task_run_on_failure_and_after_update() {
     assert_eq!(first.state, TaskState::Succeeded);
     assert_eq!(inner.waits(), 1);
 
-    // Post-update probe fails: the next live task record fails without
-    // starting the process runner.
+    // Post-update probe fails: the next live task reruns the probe instead of
+    // reusing the stored block. While the failure persists the task record
+    // fails without starting the process runner.
     runner.push(FakeScript::Fail(CODE_READ_ISOLATION.to_owned()));
     let blocked = gated
         .after_agent_update("1.1.0")
         .await
         .expect_err("update probe failure blocks");
     assert_eq!(blocked.code(), "probe.failed");
+    runner.push(FakeScript::Fail(CODE_READ_ISOLATION.to_owned()));
     let after_update = task_run
         .run(daemon_task_request("alice", "task-2"))
         .await
@@ -278,6 +296,17 @@ async fn probe_gate_blocks_live_box_task_run_on_failure_and_after_update() {
         "{after_update:?}"
     );
     assert_eq!(inner.waits(), 1, "blocked task must not start the runner");
+    assert_eq!(runner.call_count(), 3);
+
+    // Once conditions are fixed, the next task's rerun passes and runs.
+    let recovered = task_run
+        .run(daemon_task_request("alice", "task-3"))
+        .await
+        .expect("run record");
+    assert_eq!(recovered.state, TaskState::Succeeded);
+    assert_eq!(inner.waits(), 2);
+    assert_eq!(runner.call_count(), 4);
+    assert_eq!(runner.calls()[3].phase, ProbePhase::BeforeFirstTask);
 
     // A fresh passing update lets the next task run.
     let temp2 = tempfile::tempdir().expect("tempdir");
@@ -420,7 +449,8 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
     assert_eq!(tasks.history("alice").expect("history").len(), 0);
 
     // Version reader path: a pass allows a task; a failing post-update probe
-    // for the new version blocks both the update and the next task.
+    // for the new version blocks the update, and the next task reruns the
+    // probe instead of reusing the stored block.
     let temp2 = tempfile::tempdir().expect("tempdir");
     let runner2 = Arc::new(FakeProbeRunner::passing());
     let probes2 = probes_with(
@@ -464,14 +494,32 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
         .await
         .expect_err("failed post-update probe blocks");
     assert_eq!(update_error.code(), "box_task_probe_failed");
+    runner2.push(FakeScript::Fail(CODE_WRITE_ISOLATION.to_owned()));
     let error = tasks2
         .start(daemon_task_request("alice", "task-2"))
         .await
-        .expect_err("blocked update keeps tasks refused");
+        .expect_err("persistent failure still blocks admission");
     assert_eq!(error.code(), "box_task_probe_failed");
     assert_eq!(inner2.waits(), 1);
     assert_eq!(tasks2.usage("alice").expect("usage").used, 1);
     assert_eq!(tasks2.history("alice").expect("history").len(), 1);
+    assert_eq!(runner2.call_count(), 3);
+    assert_eq!(runner2.calls()[2].phase, ProbePhase::BeforeFirstTask);
+    assert_eq!(runner2.calls()[2].version, "1.1.0");
+
+    // Once fixed, the next task reruns the probe, passes and is admitted.
+    runner2.push(FakeScript::Pass);
+    let recovered = tasks2
+        .start(daemon_task_request("alice", "task-3"))
+        .await
+        .expect("recovered probe allows the task");
+    assert_eq!(recovered.state, TaskState::Succeeded);
+    assert_eq!(inner2.waits(), 2);
+    assert_eq!(tasks2.usage("alice").expect("usage").used, 2);
+    assert_eq!(tasks2.history("alice").expect("history").len(), 2);
+    assert_eq!(runner2.call_count(), 4);
+    assert_eq!(runner2.calls()[3].phase, ProbePhase::BeforeFirstTask);
+    assert_eq!(runner2.calls()[3].version, "1.1.0");
 }
 
 #[cfg(target_os = "macos")]
