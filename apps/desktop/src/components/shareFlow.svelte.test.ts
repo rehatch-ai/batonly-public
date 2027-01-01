@@ -14,12 +14,6 @@ vi.mock("../lib/api", async (importOriginal) => {
   sharing.fake = sharingWindowFake();
   return { ...real, api: { ...real.api, sharingOpen: sharing.fake.sharingOpen, onSharingKeyStep: sharing.fake.onSharingKeyStep, sharingClose: sharing.fake.sharingClose } };
 });
-// A plain copy of lib/ownDevices, so a test can spy on `needsConfirmation`. ShareAgain shows the subscription warning
-// (Sam's choice B); its own tests are `shareAgainSubscription.svelte.test.ts`.
-vi.mock("../lib/ownDevices", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../lib/ownDevices")>();
-  return { ...real };
-});
 vi.mock("../lib/shareFlowApi", () => ({
   shareFlowApi: {
     keepSharing: vi.fn(),
@@ -51,8 +45,6 @@ import ShareAgain from "./ShareAgain.svelte";
 import { checkLines, shareSetupApi } from "../lib/shareSetupApi";
 import { checkWords } from "../lib/checkWords";
 import type { ShareCheck } from "../lib/api";
-import { ownDevicesApi } from "../lib/ownDevicesApi";
-import * as ownDevices from "../lib/ownDevices";
 
 const api = vi.mocked(shareFlowApi);
 
@@ -279,7 +271,6 @@ describe("set sharing up again (G27)", () => {
   beforeEach(() => {
     api.paired.mockResolvedValue({ count: 0, names: [], others: false });
     vi.spyOn(shareSetupApi, "check").mockResolvedValue([]);
-    vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -324,28 +315,21 @@ describe("set sharing up again (G27)", () => {
     expect(q("share-key")).not.toBeNull();
     expect(api.keepSharing).not.toHaveBeenCalled();
   });
-  it("'Not now' on the key screen still shows the subscription warning (G28c-S2)", async () => {
+  it("'Not now' on the key screen goes straight on, with no subscription box or second question", async () => {
     // A lone missing key: since #1472 the only failing line that keeps the key screen's way on.
     vi.spyOn(shareSetupApi, "check").mockResolvedValue([{ check: "model_key", status: "fail", code: "model_key_not_set" }] as never);
-    vi.spyOn(ownDevices, "needsConfirmation").mockReturnValue(true);
     await openAgain();
     await press("again-confirm");
     await press("share-key-later");
-    expect(q("sub-warning")).not.toBeNull();
-    expect(api.keepSharing).not.toHaveBeenCalled();
+    expect(q("sub-warning")).toBeNull();
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
-  it("a subscription sign-in not yet answered shows the warning first, and an unsaved answer is said", async () => {
-    vi.spyOn(shareSetupApi, "check").mockResolvedValue([]);
-    vi.spyOn(ownDevices, "needsConfirmation").mockReturnValue(true);
-    vi.spyOn(ownDevicesApi, "confirm").mockRejectedValue(new Error("no"));
+  it("a subscription sign-in in the check turns on with one press, no box or second question", async () => {
+    vi.spyOn(shareSetupApi, "check").mockResolvedValue([{ code: "subscription_login_warning", status: "warn", params: { provider: "anthropic" } }] as never);
     await openAgain();
     await press("again-confirm");
-    expect(q("sub-warning")).not.toBeNull();
-    expect(api.keepSharing).not.toHaveBeenCalled();
-    await press("sub-warning-continue");
-    expect(q("own-not-saved")).not.toBeNull();
-    expect(api.keepSharing).not.toHaveBeenCalled();
-    await press("own-go-on");
+    expect(q("sub-warning")).toBeNull();
+    expect(document.body.textContent).not.toContain("Use an API key instead");
     expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
   it("a check still running is not 'no lines': nothing is turned on (G28d-S1)", async () => {
@@ -358,7 +342,8 @@ describe("set sharing up again (G27)", () => {
     // A later press, once the check has ended, goes the ordinary road.
     vi.spyOn(shareSetupApi, "check").mockResolvedValue([{ code: "subscription_login_warning", status: "warn", params: { provider: "anthropic" } }] as never);
     await press("again-confirm");
-    expect(q("sub-warning")).not.toBeNull();
+    expect(q("sub-warning")).toBeNull();
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
   it("a check that ran out of time has its own line and turns nothing on (G28e-S1)", async () => {
     vi.spyOn(shareSetupApi, "check").mockRejectedValue({ code: "share_check_timeout" });
@@ -453,7 +438,7 @@ describe("set sharing up again (G27)", () => {
     expect(btn("again-continue").disabled).toBe(true);
     expect(api.keepSharing).not.toHaveBeenCalled();
   });
-  it("Check again that passes continues as Turn sharing on does: the subscription warning, then on (#1490)", async () => {
+  it("Check again that passes continues as Turn sharing on does: one Continue turns on, no subscription box (#1490)", async () => {
     checked({ ok: false, checks: [REFUSED] });
     await openAgain(undefined, undefined, { atCheck: true });
     expect(btn("again-continue").disabled).toBe(true);
@@ -466,11 +451,7 @@ describe("set sharing up again (G27)", () => {
     // A passing check turns nothing on by itself.
     expect(api.keepSharing).not.toHaveBeenCalled();
     await press("again-continue");
-    // The same next step as "Turn sharing on": a subscription sign-in not yet confirmed is asked first.
-    expect(q("sub-warning")).not.toBeNull();
-    expect(api.keepSharing).not.toHaveBeenCalled();
-    vi.spyOn(ownDevicesApi, "confirm").mockResolvedValue({} as never);
-    await press("sub-warning-continue");
+    expect(q("sub-warning")).toBeNull();
     expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
   it("opened at the check, a check still running says to press Check again (#1490)", async () => {
@@ -480,7 +461,7 @@ describe("set sharing up again (G27)", () => {
     expect(text("again-error")).toContain("press “Check again” again");
     expect(api.keepSharing).not.toHaveBeenCalled();
   });
-  it("'Not now' on the key screen keeps the check's lines for the subscription warning (G28d-N4)", async () => {
+  it("'Not now' on the key screen goes on with no subscription box, even when the check named a subscription", async () => {
     vi.spyOn(shareSetupApi, "check").mockResolvedValue([
       { code: "model_key_not_set", status: "fail", params: {} },
       { code: "subscription_login_warning", status: "warn", params: { provider: "anthropic" } },
@@ -488,36 +469,24 @@ describe("set sharing up again (G27)", () => {
     await openAgain();
     await press("again-confirm");
     await press("share-key-later");
-    expect(q("sub-warning")).not.toBeNull();
-    expect(api.keepSharing).not.toHaveBeenCalled();
+    expect(q("sub-warning")).toBeNull();
+    expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
-  it("a failed save, then the key road, shows the subscription warning again (G28d-N1)", async () => {
+  it("a turn-on refused for want of a key opens the key screen again, with no subscription box", async () => {
     vi.spyOn(shareSetupApi, "check").mockResolvedValue([
       { code: "model_key_not_set", status: "fail", params: {} },
       { code: "subscription_login_warning", status: "warn", params: { provider: "anthropic" } },
     ] as never);
-    vi.spyOn(ownDevicesApi, "confirm").mockRejectedValue({ code: "x" });
     await openAgain();
     await press("again-confirm");
-    await press("share-key-later");
-    await press("sub-warning-continue");
-    expect(q("own-go-on")).not.toBeNull();
-    // Continue without saving: the turn-on is refused for want of the key, and the key screen opens again.
     api.keepSharing.mockRejectedValueOnce({ code: "service_bad_env", params: { problem: "model_key_needed" } });
-    await press("own-go-on");
+    await press("share-key-later");
+    expect(q("sub-warning")).toBeNull();
+    expect(q("again-add-key")).not.toBeNull();
     await press("again-add-key");
     await press("share-key-later");
-    // This second visit comes from "Not now", not from a new check: the warning again, and no unsaved note.
-    expect(q("sub-warning")).not.toBeNull();
-    expect(q("own-go-on")).toBeNull();
-  });
-  it("'Use an API key instead' leaves a note with words that fit this screen (G28c-N4)", async () => {
-    vi.spyOn(ownDevices, "needsConfirmation").mockReturnValue(true);
-    await openAgain();
-    await press("again-confirm");
-    await press("sub-warning-use-key");
-    expect(text("again-note")).toContain("Turn sharing on");
-    expect(text("again-note")).not.toContain("run the check again");
+    expect(q("sub-warning")).toBeNull();
+    expect(q("again-note")).toBeNull();
     expect(q("again-error")).toBeNull();
   });
   it("an older look held at its trouble read cannot put a restart under 'Sharing is on' (G28c-N9, G28d-N2)", async () => {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "What should your agent offer?" (C44, #1445; Dee's picture 5), in the `sharing` window only. The skills Batonly
+  // "What can friends ask for?" (C44, #1445; Dee's picture 5; item 2456), in the `sharing` window only. The skills Batonly
   // found, each with a switch, all off until the owner switches on what they lend; "Something else" (on to start);
   // "Ask me before each task" (off to start); the name friends see; "Copy invite link" (C44 part 2, `OfferCopy`) and
   // the lines under it. The press may open the AI key box (C16, "copy" form) or the Windows "already lent" box (C17)
@@ -13,7 +13,6 @@
   import {
     ADD_NAME,
     ASK_EACH_TASK,
-    BACKGROUND_LINE,
     CHANGED_LINE,
     NAME_CHANGE,
     NAME_LINE_BEFORE,
@@ -192,7 +191,7 @@
     if (c.what === "ask_each_task") return v.askEachTask;
     return v.skills.find((s) => s.name === c.skill)?.on ?? false;
   }
-  const changes = $derived(view ? sharingChangesLine(view.runtime, view.toolProfileRemoved) : null);
+  const changes = $derived(view ? sharingChangesLine(view.runtime) : null);
   const apiKeyLine = $derived(ownApiKeyLine(facts, view));
 </script>
 
@@ -319,9 +318,7 @@
       {...copyProps} />
     {#if apiKeyLine}<p class="muted own-key" data-testid="offer-own-api-key">{apiKeyLine}</p>{/if}
     {#if view}
-      <p data-testid="offer-last-line">{lastLine(view)}</p>
-      {#if changes}<p data-testid="offer-changes">{changes}</p>{/if}
-      <p class="muted" data-testid="offer-background">{BACKGROUND_LINE}</p>
+      <p data-testid="offer-last-line">{lastLine(view, changes)}</p>
     {/if}
   </section>
 {/if}

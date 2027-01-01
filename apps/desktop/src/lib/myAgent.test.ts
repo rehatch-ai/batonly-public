@@ -45,8 +45,8 @@ describe("Dee's words for My agent (C44 part 3a)", () => {
     expect(notSetUpText("hermes")).toBe("There's nothing to share until Hermes is set up on this computer.");
     expect(LOOKING).toBe("Looking for your agent…");
     expect(LOOKING_AFTER_MS).toBe(1000);
-    expect(NO_CARDS).toBe("No cards right now. When a friend passes one, it shows here.");
-    expect(OFFERS).toBe("What your agent offers");
+    expect(NO_CARDS).toBe("No tasks yet. Your friend's tasks will show here.");
+    expect(OFFERS).toBe("Share my agent");
     expect(OFF_LINE).toBe("Sharing is off. Nobody can pass you a card until you turn it on.");
     expect(TURN_ON).toBe("Turn sharing on");
     expect(LINUX_LINK).toBe("How to set it up");

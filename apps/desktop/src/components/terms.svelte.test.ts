@@ -51,18 +51,19 @@ afterEach(() => {
 
 describe("the first-run terms screen (D4)", () => {
   it("shows the screen, not the app, when the terms are not accepted", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     expect(screen()).not.toBeNull();
     expect(app()).toBeNull();
-    expect(clean(document.body.textContent)).toContain("Batonly can't be used until you accept the Beta Terms.");
-    expect(clean(document.body.querySelector(".tick span")?.textContent)).toBe(
-      "I'm 18 or older and old enough to accept the beta terms where I live. I've read the beta terms. Using Batonly is legal where I live, I'm legally allowed to use it, and I'm not on a sanctions list.",
-    );
+    expect(clean(document.body.querySelector("h1")?.textContent)).toBe("Before you start");
+    expect(clean(document.body.querySelector(".tick span")?.textContent)).toBe("I accept the Beta Terms.");
+    expect(clean(document.body.textContent)).not.toContain("18 or older");
+    expect(clean(document.body.textContent)).not.toContain("sanctions");
+    expect(document.querySelector('[data-testid="terms-needed"]')).toBeNull();
   });
 
   it("keeps Continue disabled until the box is ticked, and enables it when it is", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     expect(box().checked).toBe(false);
     expect(cont().disabled).toBe(true);
@@ -78,14 +79,14 @@ describe("the first-run terms screen (D4)", () => {
   });
 
   it("records the acceptance of the version it was told, once", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     box().click();
     flushSync();
     cont().click();
     cont().click();
     await settle();
-    expect(mocked.acceptTerms).toHaveBeenCalledExactlyOnceWith("2026-12-15");
+    expect(mocked.acceptTerms).toHaveBeenCalledExactlyOnceWith("2027-01-01");
   });
 
   it("asks again for a new version, with the version the backend names", async () => {
@@ -100,7 +101,7 @@ describe("the first-run terms screen (D4)", () => {
   });
 
   it("skips the screen and opens the app when the current version is stored", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: true });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: true });
     await start();
     expect(screen()).toBeNull();
     expect(app()).not.toBeNull();
@@ -115,7 +116,7 @@ describe("the first-run terms screen (D4)", () => {
   });
 
   it("stays on the screen and says so when the choice can't be saved", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     mocked.acceptTerms.mockRejectedValue({ code: "terms_not_saved", params: {} });
     await start();
     box().click();
@@ -129,7 +130,7 @@ describe("the first-run terms screen (D4)", () => {
   });
 
   it("does not accept when Continue is pressed with the box unticked, even if the button is enabled", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     cont().removeAttribute("disabled");
     cont().click();
@@ -138,11 +139,11 @@ describe("the first-run terms screen (D4)", () => {
   });
 
   it("opens the beta terms and the privacy notice through their fixed-address commands only", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     expect(document.body.querySelector("a")).toBeNull();
     const link = (name: string) => [...document.body.querySelectorAll("button")].find((b) => clean(b.textContent) === name)!;
-    link("beta terms").click();
+    link("Beta Terms").click();
     await settle();
     expect(mocked.openBetaTerms).toHaveBeenCalledExactlyOnceWith();
     expect(mocked.openPrivacyNotice).not.toHaveBeenCalled();
@@ -170,7 +171,7 @@ describe("sharing on the terms screen", () => {
     notes: [],
   } as const;
   const open = async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     await start();
     await settle();
   };
@@ -183,7 +184,7 @@ describe("sharing on the terms screen", () => {
 
   // G14A2-4
   it("says that sharing was stopped for the update", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     mocked.connectorState.mockResolvedValue({ state: "installed_stopped", setup: { state: "installed", running: false, unit_problem: null }, source: "installed_unit", notes: [{ code: "stopped_for_update", params: {} }] } as never);
     await start();
     expect(document.body.textContent).toContain("stopped for the update. Accept the new terms to bring it back");
@@ -194,13 +195,13 @@ describe("sharing on the terms screen", () => {
     ["a state that could not be read", { state: "connect_failed", setup: null, source: "default" }],
     ["a refused lookup", { state: "refused", setup: null, source: "default" }],
   ])("does not say sharing was stopped for %s", async (_n, st) => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     mocked.connectorState.mockResolvedValue({ ...st, notes: [{ code: "stopped_for_update", params: {} }] } as never);
     await start();
     expect(document.body.textContent).not.toContain("stopped for the update");
   });
   it("does not say sharing was stopped while it runs", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     mocked.connectorState.mockResolvedValue({ ...installed, notes: [{ code: "stopped_for_update", params: {} }] } as never);
     await start();
     expect(q("terms-sharing")).not.toBeNull();
@@ -208,7 +209,7 @@ describe("sharing on the terms screen", () => {
   });
   // G14A2-1
   it("offers turn off and remove for a service of another folder", async () => {
-    mocked.termsStatus.mockResolvedValue({ version: "2026-12-15", accepted: false });
+    mocked.termsStatus.mockResolvedValue({ version: "2027-01-01", accepted: false });
     mocked.connectorState.mockResolvedValue({ state: "not_installed", reason: "other_data_dir", setup: { state: "not_installed", reason: "other_data_dir" }, source: "default", notes: [] } as never);
     await start();
     expect(document.querySelector('[data-testid="terms-sharing-off"]')).not.toBeNull();

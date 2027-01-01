@@ -56,6 +56,12 @@ describe("check words", () => {
     expect(rust).toContain(JSON.stringify(CODEX_INSTALLED_LINE));
   });
 
+  it("the subscription warning names no provider policy (item 2456)", () => {
+    const s = checkWords("subscription_login_warning");
+    expect(s).toBe("Your shared agent's model can use your own subscription sign-in. You can use an API key for that model instead.");
+    expect(s).not.toMatch(/terms|policy|rules|allow|subscription is meant|own use/i);
+  });
+
   it("covers as many codes as the doctor reports", () => {
     const rust = readFileSync(new URL("../../../../crates/batonly-connector/src/daemon/doctor.rs", import.meta.url), "utf8");
     const m = /pub const CODES: &\[&str\] = &\[([^\]]*)\];/.exec(rust);

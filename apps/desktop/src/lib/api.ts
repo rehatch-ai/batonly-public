@@ -914,13 +914,12 @@ export const api = {
   /**
    * C44 part 3b: "Turn sharing on" on "Share your agent", the `sharing` window only (`wrong_window` elsewhere). Rust
    * asks its one system question, then sets up (only when not set up), checks and installs. `{on: true}`, or
-   * `{on: false, check}` when the check did not pass, `{on: false, own}` or `{on: false, subscription}` when it stopped
-   * for a subscription sign-in (G21); the question's codes (`not_confirmed`…) and the steps' codes. `own`: this press
-   * is the own-devices screen's Continue. `program` (C44 part 2b): the program "Share your agent"'s line names; Rust
-   * uses it only while nothing is set up, and only when it is still ready (else `share_nothing_ready` naming it).
+   * `{on: false, check}` when the check did not pass; the question's codes (`not_confirmed`…) and the steps' codes.
+   * `program` (C44 part 2b): the program "Share your agent"'s line names; Rust uses it only while nothing is set up,
+   * and only when it is still ready (else `share_nothing_ready` naming it).
    */
-  sharingTurnOn: (own: boolean, program?: Program) =>
-    invoke<TurnedOn>("sharing_turn_on", program === undefined ? { own } : { own, program }),
+  sharingTurnOn: (program?: Program) =>
+    invoke<TurnedOn>("sharing_turn_on", program === undefined ? {} : { program }),
   /** `sharing` window only: what `main` asked it to show (C15), the key box's form, the runtime it speaks of, and the most a card may cost (C16 part 2). */
   sharingView: () => invoke<SharingView>("sharing_view"),
   /** C15: turn it on, from `main` (it narrows: one press, no question). Off is `sharing` only. */

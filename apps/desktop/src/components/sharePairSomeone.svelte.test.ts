@@ -144,7 +144,7 @@ describe("What your agent offers (was Pair someone), from 'Sharing is on'", () =
     await press("again-continue");
     expect(text("again-done")).toBe("Sharing is on.");
     expect(api.sharingOpen).not.toHaveBeenCalled();
-    expect(text("again-pair")).toBe("What your agent offers");
+    expect(text("again-pair")).toBe("Share my agent");
     await press("again-pair");
     expect(api.sharingOpen).toHaveBeenCalledTimes(1);
     expect(api.sharingOpen).toHaveBeenCalledWith("offer");

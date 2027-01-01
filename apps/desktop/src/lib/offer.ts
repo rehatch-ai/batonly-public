@@ -1,8 +1,9 @@
-// "What should your agent offer?" (C44, #1445): the words of the screen in the `sharing` window, Dee's exactly, and
-// which line shows when. A word nobody gave yet is an empty `OPEN_` constant, and the screen leaves its line out.
+// "What can friends ask for?" (C44, #1445; item 2456): the words of the screen in the `sharing` window, Dee's
+// exactly, and which line shows when. A word nobody gave yet is an empty `OPEN_` constant, and the screen leaves its
+// line out.
 import type { OfferView } from "./api";
 
-export const TITLE = "What should your agent offer?";
+export const TITLE = "What can friends ask for?";
 
 /** A skill that needs tools: in grey where the switch would be. */
 export const NEEDS_TOOLS_MARK = "Can't be offered yet";
@@ -28,15 +29,7 @@ export const SOMETHING_ELSE = "Something else";
 export const ASK_EACH_TASK = "Ask me before each task";
 
 /** Said once, here, and not on each card's screen (C45; Dee's ninth handover, Sam, 15 Dec). */
-export const SECRETS_LINE = "If they ask, the agent may repeat how your skill is worded, so keep secrets out of it.";
-
-/**
- * Sharing goes on in the background after the first share, with no question (Sam, 15 Dec, #1445 comment, point 4).
- * The off switch it names is "Turn sharing off" in Settings, under Sharing (`TermsSharing`), which since C44 part 2
- * says what this line promises (`SETTINGS_OFF_WORDS.intro`) and, while off, has "Turn sharing on".
- */
-export const BACKGROUND_LINE =
-  "Batonly keeps sharing while this window is closed and after you restart the computer. You can turn it off in Settings, under Sharing.";
+export const SECRETS_LINE = "Friends may see what a skill says, so keep secrets out.";
 
 /** The name line (picture 5, second version). */
 export const NAME_LINE_BEFORE = "Friends see you as";
@@ -70,20 +63,18 @@ export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. 
 export const COPY_INVITE = "Copy invite link";
 /** The button's words for two seconds after a copy. */
 export const COPIED = "Copied";
-/** Under the button, above "Friends get only what is switched on.", from the first copy until the owner leaves. */
-export const ONE_PERSON = "The link lets one person in and works for 24 hours.";
+/** Under the button, from the first copy until the owner leaves. */
+export const ONE_PERSON = "Link copied. It works for one person, for 24 hours.";
 /** The clipboard refused (the button keeps its words); gone at the next press. */
 export const COPY_FAILED = "Batonly couldn't copy the link, so nothing was copied. Try again.";
 /** After two seconds of making a link, one grey line under the grey button. */
 export const MAKING = "Making your link…";
-/** When the wait was longer than those two seconds: in place of "Making your link…", until the next press. */
-export const LINK_COPIED = "Your link is copied.";
 /** Sharing was turned off: the press turns it on first, then copies. */
 export const TURNING_ON_FIRST = "Turning sharing on first. The link is copied when your agent answers, which can take a minute or two.";
 /** Sharing is still starting: the same wait. */
 export const STILL_STARTING = "Sharing is still starting. The link is copied when your agent answers, which can take a minute or two.";
-/** The two endings of that wait. */
-export const ON_AND_COPIED = "Sharing is on. Your link is copied.";
+/** The ending of that wait: the new link line beside it carries the copied words. */
+export const ON_AND_COPIED = "Sharing is on.";
 export const TOOK_TOO_LONG = "Your agent is taking a while to start, so no link was copied. Try again in a minute.";
 /** Sharing is switched on and not running, with the quiet link to "My agent", which says why. */
 export const NOT_WORKING = "No link was copied, because sharing isn't working.";
@@ -95,33 +86,20 @@ export const SEE_WHY = "See why";
  */
 export const PAUSED_NO_LINK = "No link was copied, because sharing is paused.";
 
-/** The last line under "Copy invite link": its first sentence, and who pays. */
+/** The bottom line under "Copy invite link": who pays, what sharing changes, and that it stays on. */
 export const FRIENDS_GET = "Friends get only what is switched on.";
-export const PAID_BY_KEY = "Their tasks run on your computer and are paid from your OpenRouter credit.";
+export const PAID_BY_KEY = "Friends' tasks are paid from your OpenRouter credit.";
 export const HERMES_NEEDS_KEY = "Their tasks run on your computer and need an AI key, which you add once.";
-export const OWN_ACCOUNT = "Their tasks run on your computer and use your own AI account.";
-
-/** The plan's own name, for the personal-subscription sentence; a provider not here keeps the line above. */
-const PLAN_NAME: Record<string, string> = {
-  openai_codex: "ChatGPT",
-  anthropic_claude: "Claude",
-};
-
-/** Where the agent runs on one personal AI subscription (Dee). */
-export const subscriptionLine = (plan: string): string => `Friends' tasks will use your personal ${plan} subscription.`;
+export const OWN_ACCOUNT = "Friends' tasks use your AI account.";
+export const SHARING_STAYS_ON = "Sharing stays on until you turn it off in Settings.";
 
 /**
- * The last line under "Copy invite link". It follows the key: with an AI key saved, for both programs, the tasks are
- * paid from the OpenRouter credit; Hermes without one needs one; OpenClaw without one uses the owner's own AI account,
- * and where that is one personal subscription the plan's sentence takes the place of the second sentence. "Friends get
- * only what is switched on." always stands first (Dee, 15 Dec).
+ * The one bottom line under "Copy invite link": who pays, the OpenClaw sentence when it shows, and that sharing stays
+ * on. Where an OpenRouter key pays, the first sentence says so; Hermes without a key keeps today's line.
  */
-export function lastLine(v: Pick<OfferView, "runtime" | "keySaved" | "subscriptions">): string {
-  if (v.keySaved) return `${FRIENDS_GET} ${PAID_BY_KEY}`;
-  if (v.runtime === "hermes") return `${FRIENDS_GET} ${HERMES_NEEDS_KEY}`;
-  const plans = v.subscriptions.map((p) => PLAN_NAME[p]);
-  if (plans.length === 1 && plans[0] !== undefined) return `${FRIENDS_GET} ${subscriptionLine(plans[0])}`;
-  return `${FRIENDS_GET} ${OWN_ACCOUNT}`;
+export function lastLine(v: Pick<OfferView, "runtime" | "keySaved">, openclaw: string | null = null): string {
+  if (v.runtime === "hermes" && !v.keySaved) return `${FRIENDS_GET} ${HERMES_NEEDS_KEY} ${SHARING_STAYS_ON}`;
+  return [v.keySaved ? PAID_BY_KEY : OWN_ACCOUNT, openclaw, SHARING_STAYS_ON].filter((s) => s !== null).join(" ");
 }
 
 /** The field's text cut at {@link NAME_MAX} characters (not UTF-16 units: an emoji part is one). */

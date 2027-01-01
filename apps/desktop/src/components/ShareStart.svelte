@@ -3,9 +3,7 @@
   // installed. Nothing is asked when it opens. Its one button calls `sharing_turn_on`, which asks Rust's system
   // question ("Turn sharing on?") before anything is set up or installed; Cancel leaves this screen as it was. While
   // sharing starts (Hermes can take two minutes) it says the main window's waiting line, and reads the offer screen
-  // until the connector answers; then the offer screen. For OpenClaw, Rust stops before the install for a subscription
-  // sign-in not yet answered (G21, Sam's choice B): the subscription warning, whose Continue presses again (a second
-  // question). Only our words.
+  // until the connector answers; then the offer screen. The system box is asked once; only our words.
   // C44 part 2b (#1445, Steerer's ruling B): with both programs found and sharing never set up (`sharing_programs`),
   // Dee's grey line under the button names the program it sets up, with a link to the other; a press on the link
   // changes only that line (and clears a failure the last press left), asks nothing, and the button then passes the
@@ -19,8 +17,6 @@
   import { api, type OfferView } from "../lib/api";
   import { failureFor, needsFixingFailure, startErrorCode, startFailure, type Failure } from "../lib/failure";
   import { TURN_ON } from "../lib/myAgent";
-  import { BACKGROUND_LINE } from "../lib/offer";
-  import { OWN_NOT_SAVED, OWN_USE_KEY_BACK } from "../lib/ownDevices";
   import { boundedRead, ON_RECHECK_MS, SHARING_WATCH, STARTING_WATCH_LINE, watchUntil, type WatchTimes } from "../lib/shareFlow";
   import { failReasons, type CheckLine } from "../lib/shareSetup";
   import { removableSettings } from "../lib/checkWords";
@@ -41,12 +37,11 @@
   } from "../lib/shareStart";
   import { failureCode } from "../lib/vitals";
   import FailureBox from "./FailureBox.svelte";
-  import SubscriptionWarning from "./SubscriptionWarning.svelte";
 
   let {
     onOn,
     askAtOnce = false,
-    turnOn = (own: boolean, program?: Program) => (program === undefined ? api.sharingTurnOn(own) : api.sharingTurnOn(own, program)),
+    turnOn = (program?: Program) => (program === undefined ? api.sharingTurnOn() : api.sharingTurnOn(program)),
     programs = () => api.sharingPrograms(),
     showCheck = () => api.sharingShowCheck(),
     read = () => api.offerView(),
@@ -59,9 +54,8 @@
     onOn: () => void;
     /** C108: press the button once, by itself, when the screen opens. */
     askAtOnce?: boolean;
-    /** `own`: this press is the subscription warning's Continue. */
     /** `program`: the one the grey line names, only while the line shows. */
-    turnOn?: (own: boolean, program?: Program) => Promise<TurnedOn>;
+    turnOn?: (program?: Program) => Promise<TurnedOn>;
     /** C44 part 2b: both programs found and nothing set up yet, else null. */
     programs?: () => Promise<Programs>;
     /** Item 895: "Show these settings" opens main on "Is everything ready?". */
@@ -86,10 +80,6 @@
   let versionNotice = $state(false);
   // What the failure's button does: press "Turn sharing on" again, or watch again.
   let again = $state<"turn_on" | "watch">("turn_on");
-  // G21: the subscription warning's providers while it shows.
-  let own = $state<string[] | null>(null);
-  let keyBack = $state(false);
-  let notSaved = $state(false);
   let stop: (() => void) | null = null;
   let gone = false;
   // C106 (#1853; Tess, Windows, 17 Dec): the failure said when the wait ran out, while the screen still reads after it.
@@ -156,7 +146,7 @@
       return;
     }
     // The denied keychain prompt's words stay: the window is fronted again when that system question closes.
-    if (!yes || gone || busy || starting || own !== null || failure === null || failure.code === DENIED) return;
+    if (!yes || gone || busy || starting || failure === null || failure.code === DENIED) return;
     failure = null;
     refused = false;
     versionNotice = false;
@@ -250,25 +240,23 @@
     }, recheckMs);
   }
 
-  async function press(confirmOwn = false) {
+  async function press() {
     if (busy || starting) return;
     busy = true;
     failure = null;
     refused = false;
     versionNotice = false;
-    keyBack = false;
     let r: TurnedOn;
     try {
       await found;
       if (gone) return;
-      r = line ? await turnOn(confirmOwn, line.shares) : await turnOn(confirmOwn);
+      r = line ? await turnOn(line.shares) : await turnOn();
     } catch (e) {
       if (gone) return;
       const code = failureCode(e);
       if (!KEEPS_PROGRAM_LINE.includes(code)) found = readPrograms();
       // Cancel (or any other end of the question that is not a yes) changes nothing on the screen.
       if (!LEFT_AS_IT_WAS.includes(code)) {
-        own = null;
         again = "turn_on";
         const unsupported = unsupportedTurnOnFailure(e, code);
         versionNotice = unsupported !== null;
@@ -280,24 +268,17 @@
           const words = failureFor(said);
           failure = words.unknown && words.title === failureFor(null).title ? failureFor(said, { fix: "try_again" }) : words;
         }
-      } else if (confirmOwn) {
-        // Cancel on the second question: back to the first screen, unchanged (Dee).
-        own = null;
       }
       return;
     } finally {
       busy = false;
     }
     if (gone) return;
-    own = null;
-    // Not on: the setup was made before the stop (the subscription warning, or a check that did not pass); the line
-    // is read again (null once set up), so it never names a program Rust would no longer use.
+    // Not on: the setup was made before a check that did not pass; the line is read again (null once set up), so it
+    // never names a program Rust would no longer use.
     if (!r.on) found = readPrograms();
     if (r.on) {
-      notSaved = r.ownSaved === false;
       watch();
-    } else if ("own" in r) {
-      own = r.own.providers;
     } else {
       again = "turn_on";
       const lines = r.check.checks ?? [];
@@ -324,24 +305,12 @@
   {/if}
 {/snippet}
 
-{#if own}
-  <SubscriptionWarning
-    providers={own}
-    {busy}
-    onContinue={() => void press(true)}
-    onUseKey={() => {
-      own = null;
-      keyBack = true;
-    }} />
-{:else}
-  <section class="start" aria-labelledby="share-start-title" data-testid="share-start">
-    <h2 id="share-start-title">{SHARE_START_TITLE}</h2>
-    {#if !versionNotice}<p data-testid="share-start-text">{SHARE_START_TEXT}</p>{/if}
-    <p class="muted" data-testid="share-start-background">{BACKGROUND_LINE}</p>
-    {#if starting}
-      <p class="muted" role="status" data-testid="share-start-starting">{STARTING_WATCH_LINE}</p>
-      {#if notSaved}<p class="muted" data-testid="share-start-not-saved">{OWN_NOT_SAVED}</p>{/if}
-    {:else if failure && refused}
+<section class="start" aria-labelledby="share-start-title" data-testid="share-start">
+  <h2 id="share-start-title">{SHARE_START_TITLE}</h2>
+  {#if !versionNotice}<p data-testid="share-start-text">{SHARE_START_TEXT}</p>{/if}
+  {#if starting}
+    <p class="muted" role="status" data-testid="share-start-starting">{STARTING_WATCH_LINE}</p>
+  {:else if failure && refused}
       <!-- Item 895: the settings' own screen first (main's "Is everything ready?"), "Check again" beside it, quieter. -->
       <FailureBox {failure} busy={busy} testid="share-start-failed" />
       <div class="row">
@@ -360,13 +329,11 @@
         onFix={() => (again === "watch" ? watch() : void press())}
         testid="share-start-failed" />
       {#if !versionNotice}{@render programLine()}{/if}
-    {:else}
-      <button class="primary" disabled={busy} onclick={() => void press()} data-testid="share-start-turn-on">{TURN_ON}</button>
-      {@render programLine()}
-      {#if keyBack}<p class="muted" data-testid="share-start-use-key">{OWN_USE_KEY_BACK}</p>{/if}
-    {/if}
-  </section>
-{/if}
+  {:else}
+    <button class="primary" disabled={busy} onclick={() => void press()} data-testid="share-start-turn-on">{TURN_ON}</button>
+    {@render programLine()}
+  {/if}
+</section>
 
 <style>
   .muted {

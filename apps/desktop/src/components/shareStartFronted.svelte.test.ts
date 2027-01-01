@@ -111,25 +111,16 @@ describe("Share your agent and an old failure", () => {
     expect(q("share-start-failed")).not.toBeNull();
   });
 
-  it("a subscription warning showing: it stays, the mark is used up, and a later failure survives a plain focus", async () => {
+  it("a failure under a press survives the focus coming back, with no second question", async () => {
     const fronted = { next: false };
-    const { turnOn, wasFronted } = await start([{ on: false, own: { providers: ["anthropic_claude"] } }, REFUSED], fronted);
-    q("share-start-turn-on")!.click();
-    await settle();
-    const cont = () => [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
-    expect(cont()).toBeDefined();
-    fronted.next = true;
+    const { turnOn, wasFronted } = await start([REFUSED], fronted);
+    await pressAndFail(turnOn);
     await focus();
     expect(wasFronted).toHaveBeenCalledTimes(1);
     expect(fronted.next).toBe(false);
-    expect(cont()).toBeDefined();
-    // Continue: the second press fails; a plain focus keeps that failure.
-    cont()!.click();
-    await settle();
-    expect(turnOn).toHaveBeenCalledTimes(2);
     expect(q("share-start-failed")).not.toBeNull();
-    await focus();
-    expect(q("share-start-failed")).not.toBeNull();
+    expect(q("sub-warning")).toBeNull();
+    expect(turnOn).toHaveBeenCalledTimes(1);
   });
 
   it("busy (a press under way): the mark is used up, and the failure that press brings survives a plain focus", async () => {

@@ -12,7 +12,6 @@ import {
   COPIED,
   COPY_FAILED,
   COPY_INVITE,
-  LINK_COPIED,
   MAKING,
   NOT_WORKING,
   ON_AND_COPIED,
@@ -110,6 +109,9 @@ describe("a press that copies at once", () => {
     expect(d.write).toHaveBeenCalledWith(LINK);
     expect(text("offer-copy-invite")).toBe(COPIED);
     expect(text("offer-one-person")).toBe(ONE_PERSON);
+    expect(ONE_PERSON).toBe("Link copied. It works for one person, for 24 hours.");
+    expect(document.body.textContent?.match(/Link copied\./g)).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Your link is copied.");
     expect(q("offer-copy-line")).toBeNull();
     // The link itself is never on the screen.
     expect(document.body.textContent).not.toContain("secret-part");
@@ -150,7 +152,9 @@ describe("a press that copies at once", () => {
     expect(text("offer-copy-line")).toBe(MAKING);
     finish({ link: LINK });
     await settleFake();
-    expect(text("offer-copy-line")).toBe(LINK_COPIED);
+    expect(q("offer-copy-line")).toBeNull();
+    expect(text("offer-one-person")).toBe(ONE_PERSON);
+    expect(document.body.textContent?.match(/Link copied\./g)).toHaveLength(1);
   });
 
   it("a failed copy ends the live link again, keeps the button's words, and clears at the next press", async () => {
@@ -266,8 +270,8 @@ describe("sharing that isn't running (Dee, 16 Dec)", () => {
     expect(d.make).not.toHaveBeenCalled();
   });
 
-  it("off: a turn-on that needs more (a check, the subscription warning) hands over to 'Turn sharing on'", async () => {
-    const d = deps({ facts: vi.fn(async () => facts({ sharing: "off" })), turnOn: vi.fn(async () => ({ on: false, own: { providers: ["anthropic_claude"] } })) });
+  it("off: a turn-on that needs more (a check) hands over to 'Turn sharing on'", async () => {
+    const d = deps({ facts: vi.fn(async () => facts({ sharing: "off" })), turnOn: vi.fn(async () => ({ on: false, check: { ok: false, checks: [] } })) });
     start(d);
     await press("offer-copy-invite");
     expect(d.onNeedsTurnOn).toHaveBeenCalledTimes(1);

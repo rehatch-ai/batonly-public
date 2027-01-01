@@ -1835,12 +1835,11 @@ const KEEP_SHARING_WORDS: &str = "Batonly keeps sharing while this window is clo
      restart the computer. You can turn it off in Settings, under Sharing.";
 
 /// C44 (Dee, handover 6.12, "Turning sharing back on"): start's question,
-/// for an owner whose sharing is installed and switched off. The text
-/// says "again" only when somebody is paired ([`anybody_paired`]).
+/// for an owner whose sharing is installed and switched off. Item 2456: the
+/// text is the same whether or not somebody is paired.
 pub(crate) const BACK_ON_TITLE: &str = "Turn sharing on?";
-pub(crate) const BACK_ON_WORDS: &str = "Your friends can pass cards to your agent again.";
-pub(crate) const BACK_ON_NOBODY_WORDS: &str =
-    "Your agent can take cards from the people you invite.";
+pub(crate) const BACK_ON_WORDS: &str = "People you invite can ask your agent for help.";
+pub(crate) const BACK_ON_NOBODY_WORDS: &str = "People you invite can ask your agent for help.";
 
 /// Whether any device is paired with the connector whose data folder is
 /// `dir` (its `peers` folder, read from disk: sharing is off, so its socket
