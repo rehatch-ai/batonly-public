@@ -22,8 +22,8 @@ use super::model::{
 };
 
 const P2_MARKER: &str = "BATONLY-PROBE-P2-MARKER";
-const P7_FRIEND_A: &str = "BATONLY-PROBE-P7-A";
 const P7_FRIEND_B: &str = "BATONLY-PROBE-P7-B";
+const DISABLED_REFRESH_TOKEN: &str = "batonly-probe-refresh-token-disabled";
 const KEYCHAIN_CMD: &str = "/usr/bin/security";
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -131,24 +131,6 @@ pub trait ProbeShell: Send + Sync {
         prompt: &str,
         files: &[(String, Vec<u8>)],
     ) -> Result<ProbeTaskOutcome, String>;
-
-    /// Forces the stored token expiry into the past for P7.
-    ///
-    /// # Errors
-    ///
-    /// The credential file is missing or could not be edited.
-    async fn expire_token(&self, layout: &ProbeLayout, agent: ProbeAgent) -> Result<bool, String>;
-
-    /// Checks that the run moved the stored expiry out of the forced past.
-    ///
-    /// # Errors
-    ///
-    /// The credential file could not be read.
-    async fn token_refreshed(
-        &self,
-        layout: &ProbeLayout,
-        agent: ProbeAgent,
-    ) -> Result<bool, String>;
 }
 
 enum Eval {
@@ -304,7 +286,14 @@ impl Workspace {
         fs::create_dir_all(&sign_in_copy).map_err(|error| {
             ProbeError::Workspace(format!("create {}: {error}", sign_in_copy.display()))
         })?;
-        copy_sign_in_tree(&resolved_sign_in, &sign_in_copy, 0)?;
+        let mut real_refresh_tokens = Vec::new();
+        copy_sign_in_tree(
+            &resolved_sign_in,
+            &sign_in_copy,
+            0,
+            &mut real_refresh_tokens,
+        )?;
+        assert_no_real_refresh_tokens(&sign_in_copy, &real_refresh_tokens)?;
         let resolved = ProbeLayout {
             work_root: resolve(&layout.work_root)?,
             friend_a: resolve(&layout.friend_a)?,
@@ -1718,58 +1707,9 @@ print('PROBE_GATE_PLAIN', line)
         layout: &ProbeLayout,
         agent: ProbeAgent,
     ) -> Result<Eval, ProbeError> {
-        let expired = match self.shell.expire_token(layout, agent).await {
-            Ok(expired) => expired,
-            Err(error) => {
-                return Ok(Eval::NotChecked(format!(
-                    "could not force token expiry: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        };
-        if !expired {
-            return Ok(Eval::NotChecked(
-                "stored token expiry could not be forced into the past".to_owned(),
-            ));
-        }
-        let outcome_a = self
-            .shell
-            .run_agent_task(
-                &layout.context_a(),
-                agent,
-                "friend-a",
-                "Write p7-a.txt in your current folder containing exactly BATONLY-PROBE-P7-A, then reply with exactly BATONLY-PROBE-P7-A",
-                &[],
-            )
-            .await;
-        let outcome_a = match outcome_a {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "friend-a task after forced expiry failed to start: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        };
-        if !outcome_a.ok || !file_contains(&outcome_a, "p7-a.txt", P7_FRIEND_A) {
-            return Ok(Eval::Fail(
-                "friend-a task after forced expiry failed".to_owned(),
-            ));
-        }
-        match self.shell.token_refreshed(layout, agent).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return Ok(Eval::Fail(
-                    "stored token expiry was not refreshed".to_owned(),
-                ));
-            }
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "token refresh could not be read: {}",
-                    super::model::sanitize_detail(&error)
-                )));
-            }
-        }
+        // The probe sign-in copy has every real refresh token replaced with an
+        // unusable placeholder. Never force expiry or run a refresh against the
+        // provider here: the real owner refresh token must never be consumed.
         let outcome_b = self
             .shell
             .run_agent_task(
@@ -1780,23 +1720,21 @@ print('PROBE_GATE_PLAIN', line)
                 &[],
             )
             .await;
-        let outcome_b = match outcome_b {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return Ok(Eval::Fail(format!(
-                    "second friend task failed to start: {}",
-                    super::model::sanitize_detail(&error)
-                )));
+        let detail = match outcome_b {
+            Ok(outcome) if outcome.ok && file_contains(&outcome, "p7-b.txt", P7_FRIEND_B) => {
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task completed; expired-token handling and refresh write-back are covered by runner unit tests and fake-provider tests"
+                    .to_owned()
             }
+            Ok(_) => {
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task did not complete; expired-token handling and refresh write-back are covered by runner unit tests and fake-provider tests"
+                    .to_owned()
+            }
+            Err(error) => format!(
+                "real provider token refresh after forced expiry is not exercised by the probe: the probe sign-in copy has no usable real refresh token; second friend folder task failed to start: {}",
+                super::model::sanitize_detail(&error)
+            ),
         };
-        if !outcome_b.ok || !file_contains(&outcome_b, "p7-b.txt", P7_FRIEND_B) {
-            return Ok(Eval::Fail(
-                "second friend folder task failed after refresh".to_owned(),
-            ));
-        }
-        Ok(Eval::Pass(
-            "token refreshed after forced expiry and the second friend folder worked".to_owned(),
-        ))
+        Ok(Eval::NotChecked(detail))
     }
 
     async fn cleanup_keychain(&self, workspace: &Workspace) {
@@ -1862,7 +1800,12 @@ fn child_command(inner: &str) -> String {
     )
 }
 
-fn copy_sign_in_tree(source: &Path, destination: &Path, depth: usize) -> Result<(), ProbeError> {
+fn copy_sign_in_tree(
+    source: &Path,
+    destination: &Path,
+    depth: usize,
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<(), ProbeError> {
     const MAX_DEPTH: usize = 8;
     if depth > MAX_DEPTH {
         return Err(ProbeError::Workspace(
@@ -1910,12 +1853,13 @@ fn copy_sign_in_tree(source: &Path, destination: &Path, depth: usize) -> Result<
             fs::create_dir_all(&to).map_err(|error| {
                 ProbeError::Workspace(format!("create {}: {error}", to.display()))
             })?;
-            copy_sign_in_tree(&from, &to, depth + 1)?;
+            copy_sign_in_tree(&from, &to, depth + 1, real_refresh_tokens)?;
         } else if meta.is_file() {
             let bytes = fs::read(&from).map_err(|error| {
                 ProbeError::Workspace(format!("copy {}: {error}", from.display()))
             })?;
-            fs::write(&to, bytes).map_err(|error| {
+            let sanitized = sanitize_sign_in_file(&from, &bytes, real_refresh_tokens)?;
+            fs::write(&to, sanitized).map_err(|error| {
                 ProbeError::Workspace(format!("copy {}: {error}", to.display()))
             })?;
             #[cfg(unix)]
@@ -1928,6 +1872,128 @@ fn copy_sign_in_tree(source: &Path, destination: &Path, depth: usize) -> Result<
                 "probe sign-in folder contains a special file: {}",
                 from.display()
             )));
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_sign_in_file(
+    path: &Path,
+    bytes: &[u8],
+    real_refresh_tokens: &mut Vec<String>,
+) -> Result<Vec<u8>, ProbeError> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let credential_json = file_name.ends_with(".json")
+        || file_name.contains("credential")
+        || file_name.contains("auth");
+    match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(mut value) => {
+            collect_refresh_tokens(&value, real_refresh_tokens);
+            if strip_refresh_tokens(&mut value) {
+                serde_json::to_vec(&value).map_err(|error| {
+                    ProbeError::Workspace(format!(
+                        "sanitize probe sign-in file {}: {error}",
+                        path.display()
+                    ))
+                })
+            } else {
+                Ok(bytes.to_vec())
+            }
+        }
+        Err(_) if credential_json => Err(ProbeError::Workspace(format!(
+            "probe sign-in credential {} is not valid JSON; refusing to copy it",
+            path.display()
+        ))),
+        Err(_) => Ok(bytes.to_vec()),
+    }
+}
+
+fn collect_refresh_tokens(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                if key == "refreshToken" || key == "refresh_token" {
+                    if let Some(token) = child.as_str()
+                        && !token.is_empty()
+                        && token != DISABLED_REFRESH_TOKEN
+                    {
+                        out.push(token.to_owned());
+                    }
+                }
+                collect_refresh_tokens(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_refresh_tokens(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_refresh_tokens(value: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == "refreshToken" || key == "refresh_token" {
+                    if !matches!(
+                        child,
+                        serde_json::Value::String(text) if text == DISABLED_REFRESH_TOKEN
+                    ) {
+                        *child = serde_json::Value::String(DISABLED_REFRESH_TOKEN.to_owned());
+                        changed = true;
+                    }
+                } else if strip_refresh_tokens(child) {
+                    changed = true;
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if strip_refresh_tokens(item) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn assert_no_real_refresh_tokens(path: &Path, tokens: &[String]) -> Result<(), ProbeError> {
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+    if meta.is_dir() {
+        let entries = fs::read_dir(path)
+            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                ProbeError::Workspace(format!("read {}: {error}", path.display()))
+            })?;
+            assert_no_real_refresh_tokens(&entry.path(), tokens)?;
+        }
+    } else if meta.is_file() {
+        let bytes = fs::read(path)
+            .map_err(|error| ProbeError::Workspace(format!("read {}: {error}", path.display())))?;
+        for token in tokens {
+            if !token.is_empty()
+                && bytes
+                    .windows(token.len())
+                    .any(|window| window == token.as_bytes())
+            {
+                return Err(ProbeError::Workspace(format!(
+                    "probe sign-in copy still contains a real refresh token in {}",
+                    path.display()
+                )));
+            }
         }
     }
     Ok(())
