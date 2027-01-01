@@ -86,13 +86,16 @@ pub(crate) fn acquire(
         now_ms,
         lease_ttl_ms,
         wait,
-        TRANSIENT_LOCK_GRACE,
+        Some(TRANSIENT_LOCK_GRACE),
         || std::thread::sleep(RETRY_POLL),
     )
 }
 
 /// [`acquire`] with the retry pause and transient grace given, so the retry
 /// decisions can be tested synchronously without threads or time margins.
+/// `transient_grace: None` means a no-lease `WouldBlock` is always retried,
+/// which lets a test release the holder from the retry seam itself without a
+/// clock; production always passes a bounded grace.
 #[allow(clippy::too_many_arguments)]
 fn acquire_with<F>(
     lock_path: &Path,
@@ -101,7 +104,7 @@ fn acquire_with<F>(
     now_ms: u64,
     lease_ttl_ms: u64,
     wait: Duration,
-    transient_grace: Duration,
+    transient_grace: Option<Duration>,
     mut retry_wait: F,
 ) -> Result<Option<RefreshLock>, SignInError>
 where
@@ -110,14 +113,15 @@ where
     let file = fs_util::open_private_rw(lock_path)?;
     let started = Instant::now();
     let deadline = started + wait;
-    let transient_deadline = started + transient_grace;
+    let transient_deadline = transient_grace.map(|grace| started + grace);
     loop {
         match file.try_lock() {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) => {
                 let now = Instant::now();
                 let no_lease = matches!(meta::read_lease(control), Ok(None));
-                let transient = no_lease && now < transient_deadline;
+                let transient =
+                    no_lease && transient_deadline.is_none_or(|deadline| now < deadline);
                 if now >= deadline && !transient {
                     return Ok(None);
                 }
@@ -176,7 +180,7 @@ mod tests {
             1_000_000,
             50_000,
             Duration::ZERO,
-            Duration::from_secs(3600),
+            None,
             || {
                 waits += 1;
                 drop(held.take());
@@ -222,7 +226,7 @@ mod tests {
             1_000_000,
             50_000,
             Duration::ZERO,
-            Duration::from_secs(3600),
+            None,
             || waits += 1,
         )
         .unwrap();
@@ -246,7 +250,7 @@ mod tests {
             1_000_000,
             50_000,
             Duration::ZERO,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             || waits += 1,
         )
         .unwrap();
