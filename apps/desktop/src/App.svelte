@@ -178,8 +178,8 @@
   function handOver(to: "where" | "again") {
     if (share === null && document.querySelector("dialog[open]") === null) share = to;
   }
-  // "What your agent offers" on C46's page does what MyAgentStart's does: the `sharing` window on the offer screen.
-  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What your agent offers" now, Dee) opens the sharing window's offer screen, where "Copy invite link"
+  // "What can friends ask for?" on C46's page does what MyAgentStart's does: the `sharing` window on the offer screen.
+  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What can friends ask for?" now, Dee) opens the sharing window's offer screen, where "Copy invite link"
   // is the one way to make a link (the old link dialog, ShareInvite, and the grant screen after it are gone).
   // #1842: an open of the `sharing` window that failed is said (the words `failureFor` has), not dropped; "Try again"
   // opens the same step again. The Rust side writes the reason to app.log.

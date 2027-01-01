@@ -140,7 +140,7 @@ describe("opening a card", () => {
     await openCard();
     expect(q("offer-screen")).toBeNull();
     expect(text("offer-card-back")).toBe(CARD_BACK);
-    expect(CARD_BACK).toBe("What your agent offers");
+    expect(CARD_BACK).toBe("What can friends ask for?");
     expect(text("offer-card-title")).toBe("Trip planner");
     expect(document.activeElement).toBe(q("offer-card-title"));
     const words = all("offer-card-words") as HTMLInputElement[];

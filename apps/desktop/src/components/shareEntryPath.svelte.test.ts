@@ -76,7 +76,7 @@ beforeEach(() => {
   sent = [];
   for (const name of LISTENERS) api[name].mockResolvedValue(() => {});
   for (const name of ["agents", "peers", "reverifications", "tasks"] as Name[]) api[name].mockResolvedValue([]);
-  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "shareOwnDevices", "vitalsNote"];
+  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "vitalsNote"];
   for (const name of nothing) api[name].mockResolvedValue(null);
   api.warnings.mockResolvedValue({ lines: [], clock_off: false });
   api.backgroundSettings.mockResolvedValue({});
@@ -161,12 +161,12 @@ describe("the sharing path, entry on", () => {
     await enter();
     // C44 part 3b: the button opens the `sharing` window on its first screen; nothing is asked or set up from here.
     expect(api.sharingOpen).toHaveBeenCalledWith("turn_on");
-    expect(text("share-start-text")).toBe("Turn sharing on first. Then you choose what your agent offers and copy an invite link.");
+    expect(text("share-start-text")).toBe("Turn sharing on, then pick what friends can ask for.");
     expect(q("share-name")).toBeNull();
     api.sharingTurnOn.mockResolvedValue({ on: true });
     api.offerView.mockReturnValue(new Promise(() => {}));
     await press("share-start-turn-on");
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
     expect(q("share-start-starting")).not.toBeNull();
     // The main window set up and installed nothing.
     expect(sent).not.toContain("connector_keep_sharing");
@@ -208,7 +208,7 @@ describe("the sharing path, entry on", () => {
     expect(sent).not.toContain("connector_keep_sharing");
     // "Share your agent" pressed its own button once by itself: Rust's question is the next thing the owner sees.
     expect(api.sharingTurnOn).toHaveBeenCalledTimes(1);
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
   });
 
   // G14A4-2, G28c-N6 (C44 part 3a): the read behind "My agent" opens no share screen by itself, however late it
@@ -283,7 +283,7 @@ describe("a setup that needs fixing, from the button (#1490; C108)", () => {
     expect(sent).not.toContain("connector_keep_sharing");
     // "Share your agent" pressed its own button once by itself: Rust's question is the next thing the owner sees.
     expect(api.sharingTurnOn).toHaveBeenCalledTimes(1);
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
   });
   it("a door that cannot tell opens the sharing window's first screen, never a setup in the main window", async () => {
     // A state the door does not offer "Turn sharing on" for: what was the setup is now the `sharing` window (C44 3b).

@@ -29,6 +29,10 @@
     revealRemove?: boolean;
   } = $props();
 
+  // Item 2456: a subscription sign-in is never a warning on this screen: Sam removed the subscription warning,
+  // so the check keeps the line for the result and drops it from the visible list.
+  const visibleLines = $derived(lines?.filter((l) => l.code !== "subscription_login_warning") ?? null);
+
   let removeButton = $state<HTMLButtonElement>();
   // Once for this screen: a later re-check that shows the button again does not move the view again.
   let revealed = false;
@@ -123,14 +127,16 @@
 {:else if lines.length === 0}
   <p class="muted" data-testid="share-check-empty">The check gave no answer. Check again.</p>
 {:else}
-  <ul>
-    {#each lines as l, i (i)}
-      <li class={l.status} data-testid="share-check-line">
-        <strong>{lineStatusWords(l)}</strong>
-        <span>{checkWords(l.code, l.params)}</span>
-      </li>
-    {/each}
-  </ul>
+  {#if visibleLines && visibleLines.length > 0}
+    <ul>
+      {#each visibleLines as l, i (i)}
+        <li class={l.status} data-testid="share-check-line">
+          <strong>{lineStatusWords(l)}</strong>
+          <span>{checkWords(l.code, l.params)}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   {#if onKey && lines.some((l) => KEY_CHECK_CODES.includes(l.code))}
     <p><button disabled={busy} onclick={onKey} data-testid="share-add-key">{KEY_ADD}</button></p>
   {/if}

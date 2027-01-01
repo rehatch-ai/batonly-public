@@ -113,7 +113,7 @@ describe("finding the agent", () => {
     answer(true);
     await settle();
     expect(q("my-agent-looking")).toBeNull();
-    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
+    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
   });
 });
 
@@ -124,7 +124,7 @@ describe("a working agent", () => {
     expect(openFirst).toHaveBeenCalledTimes(1);
     expect(openFirst).toHaveBeenCalledWith(true);
     // C44 part 2: the button opens the sharing window on the offer screen, where "Copy invite link" is.
-    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(text("my-agent-offers")).toBe("Share my agent");
     await press("my-agent-offers");
     expect(openOffers).toHaveBeenCalledTimes(1);
     expect(onHandOver).not.toHaveBeenCalled();
@@ -144,7 +144,7 @@ describe("a working agent", () => {
   it("a program ready and not shared yet: the same line and button, which open 'Share your agent' in the sharing window", async () => {
     const { onHandOver, openFirst, openTurnOn } = show({ reads: { detect: async () => found({ found: [{ runtime: "openclaw", version: "1", verdict: "reviewed" }] }) } });
     await settle();
-    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
+    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
     await press("my-agent-offers");
     // C44 part 3b: the `sharing` window's first screen, not a setup in the main window.
     expect(openTurnOn).toHaveBeenCalledTimes(1);
@@ -176,8 +176,8 @@ describe("a working agent", () => {
     const { openFirst, openTurnOn } = show({ reads: { boxReady: async () => true, detect } });
     await settle();
     expect(q("my-agent-title")).toBeNull();
-    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
-    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
+    expect(text("my-agent-offers")).toBe("Share my agent");
     expect(detect).not.toHaveBeenCalled();
     await press("my-agent-offers");
     expect(openTurnOn).toHaveBeenCalledTimes(1);

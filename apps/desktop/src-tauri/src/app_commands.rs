@@ -140,7 +140,6 @@ pub const APP_COMMANDS: &[&str] = &[
     "share_openclaw_remove_defaults",
     "share_openclaw_restore_settings",
     "share_openclaw_saved",
-    "share_own_devices",
     "sharer_pair_clear_left_over",
     "sharing_close",
     "sharing_key_done",

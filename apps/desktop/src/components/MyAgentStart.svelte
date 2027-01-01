@@ -61,7 +61,7 @@
     backend: string | undefined;
     /**
      * The folder choice for "Show Batonly where it is" (`where`) and today's "Turn sharing on" (`again`). With sharing
-     * running, "What your agent offers" opens the `sharing` window on the offer screen (C44 part 2, Dee's rule).
+     * running, "What can friends ask for?" opens the `sharing` window on the offer screen (C44 part 2, Dee's rule).
      */
     onHandOver: (to: "where" | "again") => void;
     /** Opens the main window's box setup screen to finish a legacy setup record. */
@@ -73,7 +73,7 @@
     anybody?: () => Promise<boolean>;
     openFirst?: (nobody: boolean) => Promise<boolean>;
     openOffers?: () => Promise<void>;
-    /** C44 part 3b: the `sharing` window on "Share your agent" ("What your agent offers": its button is pressed there). */
+    /** C44 part 3b: the `sharing` window on "Share your agent" ("What can friends ask for?": its button is pressed there). */
     openTurnOn?: () => Promise<void>;
     /** C108: the same, for "Turn sharing on": Rust's question is already up there. */
     openTurnOnAsk?: () => Promise<void>;
