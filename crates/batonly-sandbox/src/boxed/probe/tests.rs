@@ -448,6 +448,20 @@ mod trial_shell_tests {
     use super::super::trial::{ProbeOutput, ProbeShell, ProbeTaskOutcome, TrialProbeRunner};
     use super::*;
 
+    fn collect_probe_copy(dir: &std::path::Path, out: &mut Vec<Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_probe_copy(&path, out);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                out.push(bytes);
+            }
+        }
+    }
+
     #[derive(Default)]
     #[allow(clippy::struct_excessive_bools)]
     struct TestShell {
@@ -522,20 +536,7 @@ mod trial_shell_tests {
         ) -> Result<bool, String> {
             if !self.forbidden_refresh_tokens.is_empty() {
                 let mut copied = Vec::new();
-                fn collect(dir: &std::path::Path, out: &mut Vec<Vec<u8>>) {
-                    let Ok(entries) = std::fs::read_dir(dir) else {
-                        return;
-                    };
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            collect(&path, out);
-                        } else if let Ok(bytes) = std::fs::read(&path) {
-                            out.push(bytes);
-                        }
-                    }
-                }
-                collect(&layout.sign_in, &mut copied);
+                collect_probe_copy(&layout.sign_in, &mut copied);
                 for token in &self.forbidden_refresh_tokens {
                     for bytes in &copied {
                         assert!(

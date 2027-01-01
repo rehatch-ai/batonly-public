@@ -1886,7 +1886,9 @@ fn sanitize_sign_in_file(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    let credential_json = file_name.ends_with(".json")
+    let credential_json = std::path::Path::new(file_name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         || file_name.contains("credential")
         || file_name.contains("auth");
     match serde_json::from_slice::<serde_json::Value>(bytes) {
@@ -1915,13 +1917,12 @@ fn collect_refresh_tokens(value: &serde_json::Value, out: &mut Vec<String>) {
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map {
-                if key == "refreshToken" || key == "refresh_token" {
-                    if let Some(token) = child.as_str()
-                        && !token.is_empty()
-                        && token != DISABLED_REFRESH_TOKEN
-                    {
-                        out.push(token.to_owned());
-                    }
+                if (key == "refreshToken" || key == "refresh_token")
+                    && let Some(token) = child.as_str()
+                    && !token.is_empty()
+                    && token != DISABLED_REFRESH_TOKEN
+                {
+                    out.push(token.to_owned());
                 }
                 collect_refresh_tokens(child, out);
             }
