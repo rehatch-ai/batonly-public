@@ -316,9 +316,10 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
     use std::os::unix::fs::symlink;
     match fs::symlink_metadata(target) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            let linked = fs::read_link(target);
-            match linked {
-                Ok(dest) if dest == source => Ok(ShareOutcome::AlreadyLinked),
+            if symlink_points_to(target, source) {
+                return Ok(ShareOutcome::AlreadyLinked);
+            }
+            match fs::read_link(target) {
                 Ok(dest) => Err(CredentialsError::Conflict(format!(
                     "{} links to {} rather than {}",
                     target.display(),
@@ -337,6 +338,22 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<ShareOutcome, Credential
             Ok(ShareOutcome::Linked)
         }
         Err(e) => Err(io_error(target, &e)),
+    }
+}
+
+#[cfg(unix)]
+fn symlink_points_to(link: &Path, source: &Path) -> bool {
+    // A raw string comparison is not enough on macOS: `/var` and other
+    // system paths are symlinks to their `/private/var` canonical forms, and
+    // the runner resolves its context folders while an earlier link may keep
+    // the unresolved path as its target. Resolve both sides before deciding;
+    // a broken link or a genuinely different target still fails closed.
+    if fs::read_link(link).is_ok_and(|points| points == source) {
+        return true;
+    }
+    match (fs::canonicalize(link), fs::canonicalize(source)) {
+        (Ok(linked), Ok(source)) => linked == source,
+        _ => false,
     }
 }
 
