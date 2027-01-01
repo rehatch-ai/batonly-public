@@ -615,17 +615,32 @@ impl LiveDaemonRunner {
         agent: ProbeAgent,
         request: &RunRequest,
     ) -> Result<(PathBuf, PathBuf), TaskError> {
-        let root = self
-            .app_dir
-            .join(SESSION_DIR)
-            .join(agent.id())
-            .join(&request.friend_id)
-            .join(&request.task_id);
-        let settings = root.join("settings");
-        fs::create_dir_all(&settings)?;
-        project_private_dir(&settings)?;
-        Ok((root, settings))
+        task_dirs_at(&self.app_dir, agent, &request.friend_id, &request.task_id)
     }
+}
+
+/// The per-friend, per-task root under the canonical box sessions tree:
+/// `<box_root>/box-sessions/<agent>/<friend>/<task>`. Its `settings` folder
+/// is the task's settings home and its sibling `sessions` folder is the
+/// launcher's private session root, so the two never overlap and erase_friend
+/// removes both with the friend folder.
+fn task_dirs_at(
+    app_dir: &Path,
+    agent: ProbeAgent,
+    friend_id: &str,
+    task_id: &str,
+) -> Result<(PathBuf, PathBuf), TaskError> {
+    let root = app_dir
+        .join(SESSION_DIR)
+        .join(agent.id())
+        .join(friend_id)
+        .join(task_id);
+    fs::create_dir_all(&root)?;
+    project_private_dir(&root)?;
+    let settings = root.join("settings");
+    fs::create_dir_all(&settings)?;
+    project_private_dir(&settings)?;
+    Ok((root, settings))
 }
 
 #[cfg(unix)]
@@ -1570,6 +1585,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn task_layout_is_isolated_per_friend_and_erase_removes_settings_and_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = std::fs::canonicalize(temp.path()).unwrap();
+        let (root, settings) =
+            task_dirs_at(&app, ProbeAgent::ClaudeCode, "friend-a", "task-1").expect("task dirs");
+        assert_eq!(
+            settings,
+            app.join("box-sessions/claude-code/friend-a/task-1/settings")
+        );
+        let sessions = root.join("sessions");
+        assert!(settings.is_dir());
+        assert!(!paths_overlap_test(&settings, &sessions));
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("profile.sb"), b"profile").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            for (friend, marker) in [("friend-a", "a"), ("friend-b", "b")] {
+                let task = app
+                    .join(SESSION_DIR)
+                    .join(agent)
+                    .join(friend)
+                    .join("task-1");
+                fs::create_dir_all(task.join("settings")).unwrap();
+                fs::create_dir_all(task.join("sessions")).unwrap();
+                fs::write(task.join("settings/note.txt"), marker.as_bytes()).unwrap();
+                fs::write(task.join("sessions/profile.sb"), b"profile").unwrap();
+            }
+        }
+        crate::box_live::erase_friend_box_sessions(&app, "friend-a").unwrap();
+        for agent in SESSION_AGENT_DIRS {
+            assert!(!app.join(SESSION_DIR).join(agent).join("friend-a").exists());
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/settings/note.txt")
+                    .is_file()
+            );
+            assert!(
+                app.join(SESSION_DIR)
+                    .join(agent)
+                    .join("friend-b/task-1/sessions/profile.sb")
+                    .is_file()
+            );
+        }
+    }
+
+    fn paths_overlap_test(a: &Path, b: &Path) -> bool {
+        a == b || a.starts_with(b) || b.starts_with(a)
     }
 
     #[test]

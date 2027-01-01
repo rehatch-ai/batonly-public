@@ -1918,6 +1918,65 @@ mod tests {
         assert!(!log.exists());
     }
 
+    #[test]
+    fn task_layout_with_sibling_sessions_passes_and_overlap_is_refused() {
+        let fixture = make_fixture(ProfileAgent::ClaudeCode);
+        let task_root = fixture
+            .root
+            .join("data/box-sessions/claude-code/friend-a/task-1");
+        let settings = task_root.join("settings");
+        fs::create_dir_all(&settings).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
+        let log = fixture.root.join("task-sandbox.args");
+        let env_log = fixture.root.join("task-sandbox.env");
+        let sandbox = fixture.root.join("task-fake-sandbox-exec");
+        write_script(&sandbox, &log, &env_log, "exit 0");
+        let fallback = fixture.root.join("data/box-sessions/claude-code");
+        let launcher =
+            MacBoxLauncher::for_test(template(&fixture, ProfileAgent::ClaudeCode), &sandbox)
+                .with_session_root(&fallback)
+                .with_session_root_beside_settings()
+                .with_preflight_timeout(Duration::from_secs(2));
+        let prepared = launcher
+            .prepare("claude", &fixture.friend, &settings, BoxLimits::default())
+            .unwrap();
+        assert!(log.is_file());
+        assert!(
+            prepared
+                .profile_path
+                .starts_with(task_root.join("sessions"))
+        );
+        assert!(!prepared.profile_path.starts_with(&settings));
+        assert!(settings.join("tmp").is_dir());
+        assert!(prepared.profile_path.parent().unwrap().is_dir());
+
+        // A session root that overlaps the settings home is still refused
+        // strictly by validate_session_root, without creating anything.
+        let overlap_log = fixture.root.join("overlap-sandbox.args");
+        let overlap_env = fixture.root.join("overlap-sandbox.env");
+        let overlap_sandbox = fixture.root.join("overlap-fake-sandbox-exec");
+        write_script(&overlap_sandbox, &overlap_log, &overlap_env, "exit 0");
+        let overlap = MacBoxLauncher::for_test(
+            template(&fixture, ProfileAgent::ClaudeCode),
+            &overlap_sandbox,
+        )
+        .with_session_root(&task_root)
+        .with_preflight_timeout(Duration::from_secs(2));
+        let err = overlap
+            .prepare("claude", &fixture.friend, &settings, BoxLimits::default())
+            .unwrap_err();
+        match err {
+            BoxError::Invalid(message) => {
+                assert!(
+                    message.contains("must not overlap the settings home"),
+                    "{message}"
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(!overlap_log.exists());
+    }
+
     fn write_sign_in_script(
         fixture: &Fixture,
         agent: ProfileAgent,
