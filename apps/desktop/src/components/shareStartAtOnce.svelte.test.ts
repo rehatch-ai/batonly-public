@@ -59,7 +59,7 @@ describe("Share your agent, opened by Turn sharing on", () => {
     expect(q("share-start-starting")).not.toBeNull();
   });
 
-  it("opened by What your agent offers, presses nothing: the owner presses its button once", async () => {
+  it("opened by What can friends ask for?, presses nothing: the owner presses its button once", async () => {
     const { calls } = await start(async () => ({ on: true }), false);
     expect(calls).not.toHaveBeenCalled();
     await press("share-start-turn-on");

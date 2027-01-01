@@ -225,7 +225,10 @@ mod tests {
             "model:\n  provider: openrouter\n  default: x\n",
         )
         .unwrap();
-        assert!(detect(d.path(), &cfg).logins.is_empty());
+        assert_eq!(
+            detect(d.path(), &cfg).providers(),
+            Vec::<SubscriptionProvider>::new()
+        );
     }
 
     /// The OpenClaw branch: `config_path` and `state_dir` from

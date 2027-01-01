@@ -22,7 +22,7 @@ export const OPEN = "Open";
 export const STOP = "Stop";
 export const DONE = "Done";
 export const STOPPED = "Stopped";
-export const WHAT_YOUR_AGENT_OFFERS = "What your agent offers";
+export const WHAT_YOUR_AGENT_OFFERS = "What can friends ask for?";
 export const YOU = "You";
 export const YOUR_AGENT = "Your agent";
 

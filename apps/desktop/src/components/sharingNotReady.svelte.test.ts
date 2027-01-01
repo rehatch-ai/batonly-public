@@ -22,7 +22,6 @@ vi.mock("../lib/shareFlowApi", () => ({
 
 import { api } from "../lib/api";
 import { failureFor } from "../lib/failure";
-import { ownDevicesApi } from "../lib/ownDevicesApi";
 import { TURN_ON_IN_SHARING_WINDOW } from "../lib/shareFlow";
 import { shareFlowApi } from "../lib/shareFlowApi";
 import { shareSetupApi } from "../lib/shareSetupApi";
@@ -69,7 +68,6 @@ beforeEach(() => {
   flow.clearLeftOver.mockResolvedValue(false);
   flow.startError.mockResolvedValue(null);
   vi.spyOn(shareSetupApi, "check").mockResolvedValue([] as never);
-  vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
 });
 afterEach(() => {
   for (const m of mounted) unmount(m);

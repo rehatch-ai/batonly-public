@@ -50,7 +50,6 @@ mod update_not_installed_tests;
 #[cfg(test)]
 mod old_pairing_gone_tests;
 mod open_arg;
-mod own_devices;
 mod own_rotation;
 mod own_sharer;
 mod owner_hand;
@@ -2208,7 +2207,6 @@ pub fn run() {
             share_setup::share_openclaw_remove_defaults,
             share_setup::share_openclaw_restore_settings,
             share_openclaw::share_openclaw_saved,
-            own_devices::share_own_devices,
             sharer_pair::sharer_pair_clear_left_over,
             sharing_window::sharing_close,
             sharing_window::sharing_key_done,

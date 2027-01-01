@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// C44 part 2: App.svelte's "What your agent offers" (was "Pair someone") on "Sharing is on" opens the sharing
+// C44 part 2: App.svelte's "What can friends ask for?" (was "Pair someone") on "Sharing is on" opens the sharing
 // window on the offer screen, where "Copy invite link" is the one way to make a
 // link; the old link dialog and its grant screen are gone. The window and its
 // adapters are real; only the Rust side (lib/api and Tauri's invoke) is
@@ -72,7 +72,7 @@ beforeEach(() => {
   sent = [];
   for (const name of LISTENERS) api[name].mockResolvedValue(() => {});
   for (const name of ["agents", "peers", "reverifications", "tasks"] as Name[]) api[name].mockResolvedValue([]);
-  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "shareOwnDevices", "vitalsNote"];
+  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "vitalsNote"];
   for (const name of nothing) api[name].mockResolvedValue(null);
   api.warnings.mockResolvedValue({ lines: [], clock_off: false });
   api.billingStatus.mockResolvedValue({ needed: false, state: "not_set", last4: null, problem: null, exposed_dir: null });
@@ -137,7 +137,7 @@ async function open(userAgent: string) {
   await settle();
 }
 
-describe("What your agent offers (was Pair someone), from 'Sharing is on'", () => {
+describe("What can friends ask for? (was Pair someone), from 'Sharing is on'", () => {
   it("opens the sharing window on the offer screen and closes Sharing is on, making no link here", async () => {
     await open(MAC);
     await enter();

@@ -120,7 +120,7 @@ export const nameBlank = (text: string): boolean => text.trim() === "";
 /** The skill's name opens its card, with a chevron after it; this is what a screen reader says (Dee). */
 export const openCardLabel = (skill: string): string => `Open the card for ${skill}`;
 /** The back link, the same words as the AI key box's (Dee). */
-export const CARD_BACK = "What your agent offers";
+export const CARD_BACK = "What can friends ask for?";
 /** Under the sentence while it is still Batonly's draft (#1421, #1446). */
 export const CARD_DRAFTED = "Batonly wrote this from your skill. Change any word.";
 /** What a screen reader calls each box of the sentence (Dee). */

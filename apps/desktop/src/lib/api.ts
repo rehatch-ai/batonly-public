@@ -129,13 +129,6 @@ export type GrantPreview = {
  * `grant.issue`'s result as the connector gives it (ui-contract.md § 5.5): the signed grant (`Grant::to_value`), the
  * issue's coded findings, and what starter tasks can cost B.
  */
-/** What `share_own_devices` keeps (G21): who confirmed what, when, with which versions. */
-export type OwnDevicesRecord = {
-  providers: string[];
-  confirmed_at: number;
-  agent_version: string | null;
-  app_version: string;
-};
 /** What `vitals_status` gives (G22b): whether the person was asked, whether it is on, and what was sent, exactly. */
 export type VitalsBody = {
   /** The event as the collector writes it: `app_opened`, `setup_step_reached:3`, `crash:panic`. */
@@ -872,12 +865,6 @@ export const api = {
   shareOpenclawRestoreSettings: (backup: string) =>
     invoke<{ restored: true }>("share_openclaw_restore_settings", { args: { backup } }),
   shareOpenclawSaved: () => invoke<SavedOpenclawState>("share_openclaw_saved"),
-  /**
-   * The own-devices confirmation (G21): with `providers` (codes from the check's `subscription_login_warning`) it
-   * records that the person ticked the box and gives the record back; without, it reads it (`null` when none).
-   */
-  shareOwnDevices: (providers?: string[], agentVersion?: string | null) =>
-    invoke<OwnDevicesRecord | null>("share_own_devices", { providers: providers ?? null, agentVersion: agentVersion ?? null }),
   /** Ends an invitation an earlier run left open; `held` while it stays open (G14A1-2). */
   sharerPairClearLeftOver: () => invoke<{ held: boolean }>("sharer_pair_clear_left_over"),
   /** C47 part C: close the `sharing` window, if open (the main window's key step ended without it). Only closes. */

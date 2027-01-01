@@ -2238,8 +2238,6 @@ where
     })
     .await??;
     put_back_after_stop(&dir).await;
-    // Stop sharing also takes back the own-devices confirmation (G21).
-    crate::own_devices::clear(&dir);
     let mut m = acted("removed");
     // A folder deleted by hand is not said to be kept.
     let kept = dir.is_dir().then(|| dir.to_string_lossy());

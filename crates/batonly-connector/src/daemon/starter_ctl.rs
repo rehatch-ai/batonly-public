@@ -834,7 +834,7 @@ impl Shared {
     /// # Errors
     ///
     /// The cap above the budget.
-    pub(super) async fn starter_grant_notes(
+    pub(super) fn starter_grant_notes(
         &self,
         previous: Option<&batonly_core::grant::Grant>,
         grant: &batonly_core::grant::Grant,

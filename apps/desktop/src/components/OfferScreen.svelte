@@ -3,7 +3,7 @@
   // found, each with a switch, all off until the owner switches on what they lend; "Something else" (on to start);
   // "Ask me before each task" (off to start); the name friends see; "Copy invite link" (C44 part 2, `OfferCopy`) and
   // the lines under it. The press may open the AI key box (C16, "copy" form) or the Windows "already lent" box (C17)
-  // in place of the screen; both go back with "What your agent offers". Each switch is one press with no question: only this window may widen what friends
+  // in place of the screen; both go back with "What can friends ask for?". Each switch is one press with no question: only this window may widen what friends
   // get (N10 § 2.3). Everything shown is the app's own words or the owner's own skill names and lines, as text only.
   // C45: the name of a skill switched on, with a chevron after it, opens its card (`OfferCard`) in place of the screen.
   // C85: Dee's grey line on the owner's own API key, under "Copy invite link" (`ownApiKeyLine`), from the same facts

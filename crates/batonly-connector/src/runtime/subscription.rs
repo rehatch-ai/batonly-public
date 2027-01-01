@@ -83,9 +83,6 @@ use zeroize::Zeroize;
 /// The warning code ([`docs/protocol/errors.md`], "Connector warnings").
 pub const SUBSCRIPTION_LOGIN_WARNING: &str = "subscription_login_warning";
 
-/// What `connector doctor` says to do about it.
-pub const SUBSCRIPTION_LOGIN_FIX: &str = "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription";
-
 /// A personal-subscription login the shared agent's turns can use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -144,21 +141,6 @@ impl SubscriptionProvider {
         Self::XaiGrok,
         Self::OtherOauth,
     ];
-
-    /// What B reads for it.
-    fn label(self) -> &'static str {
-        match self {
-            Self::OpenaiCodex => "a ChatGPT/Codex login",
-            Self::AnthropicClaude => "a Claude subscription login",
-            Self::NousPortal => "a Nous Portal login",
-            Self::GithubCopilot => "a GitHub Copilot login",
-            Self::GoogleGemini => "a Google Gemini login",
-            Self::QwenPortal => "a Qwen OAuth login",
-            Self::MinimaxPortal => "a MiniMax OAuth login",
-            Self::XaiGrok => "an xAI Grok login",
-            Self::OtherOauth => "an OAuth login",
-        }
-    }
 }
 
 impl fmt::Display for SubscriptionProvider {
@@ -176,29 +158,6 @@ pub struct SubscriptionLogin {
     pub runtime_provider: String,
     /// Where: the model, the file and field, never a value or a profile ID.
     pub evidence: String,
-}
-
-impl SubscriptionLogin {
-    /// What B reads: one line for B's log and `connector doctor`.
-    #[must_use]
-    pub fn message(&self) -> String {
-        format!(
-            "the shared agent's model ({}) can use {} ({}), so \"sharer pays\" and starter tasks may run on your personal subscription, whose terms may not allow serving other people; they are still allowed",
-            self.runtime_provider,
-            self.provider.label(),
-            self.evidence
-        )
-    }
-
-    /// The line `batonly-connector` logs.
-    #[must_use]
-    pub fn log_line(&self) -> String {
-        format!(
-            "batonly-connector: warning: {SUBSCRIPTION_LOGIN_WARNING} {{provider={}}}: {}",
-            self.provider,
-            self.message()
-        )
-    }
 }
 
 /// What a detector found.
@@ -3588,7 +3547,8 @@ mod tests {
                     .contains("has a live auth_type oauth row (source claude_code)"),
                 "{d:?}"
             );
-            assert!(d.logins[0].message().contains("can use"), "{d:?}");
+            assert_eq!(d.logins[0].provider, P::AnthropicClaude, "{d:?}");
+            assert_eq!(d.logins[0].runtime_provider, "anthropic", "{d:?}");
         }
         // Keys only: none.
         assert_none(&hermes(&cfg, None, Some(&pool(&key))));
@@ -4191,7 +4151,8 @@ mod tests {
         let d = oc.detect();
         assert_eq!(d.providers(), [P::OpenaiCodex], "{d:?}");
         assert!(d.logins[0].evidence.contains("is type oauth"), "{d:?}");
-        assert!(d.logins[0].message().contains("can use"), "{d:?}");
+        assert_eq!(d.logins[0].provider, P::OpenaiCodex, "{d:?}");
+        assert_eq!(d.logins[0].runtime_provider, "openai", "{d:?}");
         // [key, oauth] in the stored order: the OAuth one is still reached.
         let oc = Oc::new(&defaults_model("openai/gpt-5.5"));
         oc.agent_db(

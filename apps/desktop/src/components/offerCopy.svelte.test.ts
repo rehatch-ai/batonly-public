@@ -363,14 +363,14 @@ describe("on the offer screen", () => {
     expect(document.body.textContent).not.toMatch(/six words|Issue grant|What to call it/);
   });
 
-  it("the key box opens in place of the screen, goes back with 'What your agent offers', and copies once saved", async () => {
+  it("the key box opens in place of the screen, goes back with 'What can friends ask for?', and copies once saved", async () => {
     const d = deps({ facts: vi.fn(async () => facts({ runtime: "hermes" })) });
     mounted.push(mount(OfferScreen, { target: document.body, props: { read: async () => view({ runtime: "hermes" }), copyProps: copyOnly(d) } }));
     await settle();
     await press("offer-copy-invite");
     expect(q("offer-screen")).toBeNull();
     expect(document.body.textContent).toContain(KEY_TITLE.hermes);
-    expect(text("offer-box-back")).toBe("What your agent offers");
+    expect(text("offer-box-back")).toBe("What can friends ask for?");
     await press("offer-box-back");
     expect(q("offer-screen")).not.toBeNull();
     expect(d.make).not.toHaveBeenCalled();

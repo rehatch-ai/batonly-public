@@ -5527,7 +5527,7 @@ impl Shared {
         if let Some(w) = mode3_own_device_warning(peer, &grant, self.holds_own_device(peer)) {
             warnings.push(w);
         }
-        warnings.extend(self.starter_grant_notes(previous.as_ref(), &grant).await?);
+        warnings.extend(self.starter_grant_notes(previous.as_ref(), &grant)?);
         let grant = grant
             .sign(self.keys.device().signing_key())
             .map_err(|e| DaemonError::Grant(e.to_string()))?;
