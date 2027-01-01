@@ -1350,7 +1350,11 @@ fn build_launcher(
             sign_in_flow: false,
         };
         let session_root = sessions.join(agent.id());
-        return Arc::new(MacBoxLauncher::new(template).with_session_root(session_root));
+        return Arc::new(
+            MacBoxLauncher::new(template)
+                .with_session_root(session_root)
+                .with_session_root_beside_settings(),
+        );
     }
     let _ = (config, program, managed_skills, sessions, agent);
     Arc::new(NoRealBoxLauncher)

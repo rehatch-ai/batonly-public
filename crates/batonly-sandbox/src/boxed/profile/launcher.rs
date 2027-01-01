@@ -112,6 +112,7 @@ impl PreparedMacBox {
 pub struct MacBoxLauncher {
     template: ProfileRequest,
     session_root: PathBuf,
+    session_root_beside_settings: bool,
     sandbox_exec: PathBuf,
     preflight_timeout: Duration,
     #[cfg(target_os = "macos")]
@@ -133,6 +134,7 @@ impl MacBoxLauncher {
         Self {
             template,
             session_root,
+            session_root_beside_settings: false,
             sandbox_exec: PathBuf::from(SYSTEM_SANDBOX_EXEC),
             preflight_timeout: DEFAULT_PREFLIGHT_TIMEOUT,
             #[cfg(target_os = "macos")]
@@ -147,7 +149,28 @@ impl MacBoxLauncher {
     #[must_use]
     pub fn with_session_root(mut self, session_root: impl Into<PathBuf>) -> Self {
         self.session_root = session_root.into();
+        self.session_root_beside_settings = false;
         self
+    }
+
+    /// Uses a sibling `sessions` folder beside any settings home whose final
+    /// folder name is `settings` (a per-task settings home), and the
+    /// configured session root otherwise (probes and sign-in). This keeps a
+    /// task's private session folder beside, never inside, its settings home.
+    #[must_use]
+    pub fn with_session_root_beside_settings(mut self) -> Self {
+        self.session_root_beside_settings = true;
+        self
+    }
+
+    fn session_root_for(&self, settings_home: &Path) -> PathBuf {
+        if self.session_root_beside_settings
+            && settings_home.file_name() == Some(OsStr::new("settings"))
+            && let Some(parent) = settings_home.parent()
+        {
+            return parent.join("sessions");
+        }
+        self.session_root.clone()
     }
 
     /// Opens a local Terminal window for interactive sign-in when the app has
@@ -237,7 +260,7 @@ impl MacBoxLauncher {
     ) -> Result<(PreparedMacBox, ProfileRequest), BoxError> {
         self.check_backend()?;
         let mut request = request.clone();
-        validate_request_paths(&request, Some(&self.session_root))?;
+        validate_request_paths(&request, None)?;
         request.real_home = resolve_box_path(&request.real_home).map_err(BoxError::Io)?;
         request.friend_folder = resolve_existing_friend(&request.friend_folder)?;
         request.settings_home = resolve_launcher_dir(&request.settings_home, "settings home")?;
@@ -254,7 +277,9 @@ impl MacBoxLauncher {
             &request.agent_program,
             request.codex_program_dir.as_deref(),
         )?;
-        let session_root = resolve_launcher_dir(&self.session_root, "session folder")?;
+        let requested_session_root = self.session_root_for(&request.settings_home);
+        validate_box_path("session folder", &requested_session_root)?;
+        let session_root = resolve_launcher_dir(&requested_session_root, "session folder")?;
 
         // Validate the complete request before creating any folder.
         render_profile(&request)?;
