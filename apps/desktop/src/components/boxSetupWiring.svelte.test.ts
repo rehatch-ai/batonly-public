@@ -236,8 +236,8 @@ describe("setup once in the app's navigation", () => {
     flushSync();
     await settle();
     expect(q("my-agent-box-setup")).toBeNull();
-    expect(text("my-agent-no-cards")).toBe("No cards right now. When a friend passes one, it shows here.");
-    expect(text("my-agent-offers")).toBe("What your agent offers");
+    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
+    expect(text("my-agent-offers")).toBe("Share my agent");
     expect(api.shareDetect).not.toHaveBeenCalled();
     ua.mockRestore();
   });

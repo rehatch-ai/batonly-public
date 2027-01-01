@@ -36,7 +36,6 @@ const API_FILES: Record<string, string> = {
   api: `${SRC}/lib/api.ts`,
   shareFlowApi: `${SRC}/lib/shareFlowApi.ts`,
   shareSetupApi: `${SRC}/lib/shareSetupApi.ts`,
-  ownDevicesApi: `${SRC}/lib/ownDevicesApi.ts`,
 };
 const PROPS = Object.fromEntries(Object.entries(API_FILES).map(([k, f]) => [k, properties(f)]));
 
@@ -49,7 +48,7 @@ function commandsOf(obj: string, method: string, seen = new Set<string>()): Set<
   const body = PROPS[obj]?.get(method);
   if (!body) return out;
   for (const m of body.matchAll(/invoke(?:<[^>]*(?:<[^>]*>[^>]*)*>)?\(\s*"([a-z_0-9]+)"/g)) out.add(m[1]!);
-  for (const m of body.matchAll(/\b(api|shareFlowApi|shareSetupApi|ownDevicesApi)\.(\w+)/g)) {
+  for (const m of body.matchAll(/\b(api|shareFlowApi|shareSetupApi)\.(\w+)/g)) {
     for (const c of commandsOf(m[1]!, m[2]!, seen)) out.add(c);
   }
   return out;
@@ -58,7 +57,7 @@ function commandsOf(obj: string, method: string, seen = new Set<string>()): Set<
 function called(files: string[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const f of files) {
-    for (const m of read(f).matchAll(/\b(api|shareFlowApi|shareSetupApi|ownDevicesApi)\.(\w+)/g)) {
+    for (const m of read(f).matchAll(/\b(api|shareFlowApi|shareSetupApi)\.(\w+)/g)) {
       for (const c of commandsOf(m[1]!, m[2]!)) out.set(c, [...(out.get(c) ?? []), `${f.slice(SRC.length + 1)}: ${m[1]}.${m[2]}`]);
     }
   }

@@ -53,6 +53,25 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("the check list", () => {
+  it("never shows the subscription warning (item 2456)", () => {
+    show([
+      { code: "runtime_release", status: "pass", params: { runtime: "openclaw", status: "reviewed" } },
+      { code: "subscription_login_warning", status: "warn", params: { provider: "openai_codex" } },
+    ]);
+    expect(document.body.textContent).not.toMatch(/subscription/i);
+    expect(q("share-check-line")).not.toBeNull();
+    expect(document.body.querySelectorAll('[data-testid="share-check-line"]')).toHaveLength(1);
+    expect(text("share-check-result")).toBe("Everything is ready.");
+  });
+  it("a check whose only coded line is the subscription warning still reads ready", () => {
+    show([{ code: "subscription_login_warning", status: "warn", params: { provider: "openai_codex" } }]);
+    expect(document.body.textContent).not.toMatch(/subscription/i);
+    expect(q("share-check-line")).toBeNull();
+    expect(text("share-check-result")).toBe("Everything is ready.");
+  });
+});
+
 describe("the Remove button (#1516)", () => {
   it("one setting: 'Remove it…'; two: 'Remove them…'", () => {
     show([refused({ removable: "tools.profile", others: "1" })]);

@@ -12,7 +12,6 @@ import {
   COPIED,
   COPY_FAILED,
   COPY_INVITE,
-  LINK_COPIED,
   MAKING,
   NOT_WORKING,
   ON_AND_COPIED,
@@ -110,6 +109,9 @@ describe("a press that copies at once", () => {
     expect(d.write).toHaveBeenCalledWith(LINK);
     expect(text("offer-copy-invite")).toBe(COPIED);
     expect(text("offer-one-person")).toBe(ONE_PERSON);
+    expect(ONE_PERSON).toBe("Link copied. It works for one person, for 24 hours.");
+    expect(document.body.textContent?.match(/Link copied\./g)).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Your link is copied.");
     expect(q("offer-copy-line")).toBeNull();
     // The link itself is never on the screen.
     expect(document.body.textContent).not.toContain("secret-part");
@@ -150,7 +152,9 @@ describe("a press that copies at once", () => {
     expect(text("offer-copy-line")).toBe(MAKING);
     finish({ link: LINK });
     await settleFake();
-    expect(text("offer-copy-line")).toBe(LINK_COPIED);
+    expect(q("offer-copy-line")).toBeNull();
+    expect(text("offer-one-person")).toBe(ONE_PERSON);
+    expect(document.body.textContent?.match(/Link copied\./g)).toHaveLength(1);
   });
 
   it("a failed copy ends the live link again, keeps the button's words, and clears at the next press", async () => {
@@ -233,11 +237,83 @@ describe("what comes before a link (C16, C17)", () => {
     expect(d.make).not.toHaveBeenCalled();
   });
 
-  it("with the key just saved in that box, copies at once with no new decision", async () => {
+  it("with the key just saved in that box, reads facts and copies once sharing is on", async () => {
     const d = deps();
     start(d, { copyAtOnce: true });
     await settle();
-    expect(d.facts).not.toHaveBeenCalled();
+    expect(d.facts).toHaveBeenCalledTimes(1);
+    expect(d.make).toHaveBeenCalledTimes(1);
+    expect(d.write).toHaveBeenCalledWith(LINK);
+  });
+
+  it("with the key just saved, waits for the restarted connector before making the link", async () => {
+    let reads = 0;
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: ++reads === 1 ? "starting" : "on" })),
+      times: { everyMs: 100, forMs: 500 },
+    });
+    start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    expect(d.make).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(d.make).toHaveBeenCalledTimes(1);
+    expect(d.write).toHaveBeenCalledWith(LINK);
+    expect(text("offer-copy-line")).toBe(ON_AND_COPIED);
+  });
+
+  it("with the key just saved, a wait that runs out copies nothing and says so", async () => {
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: "starting" })),
+      times: { everyMs: 30, forMs: 60 },
+    });
+    start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(text("offer-copy-line")).toBe(TOOK_TOO_LONG);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved, sharing not working says so and copies nothing", async () => {
+    const d = deps({ facts: vi.fn(async () => facts({ sharing: "not_working" })) });
+    start(d, { copyAtOnce: true });
+    await settle();
+    expect(text("offer-copy-not-working")).toBe(`${NOT_WORKING} ${SEE_WHY}`);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved, a window closed during the wait copies nothing", async () => {
+    let reads = 0;
+    const d = deps({
+      facts: vi.fn(async () => facts({ sharing: ++reads === 1 ? "starting" : "on" })),
+      times: { everyMs: 100, forMs: 500 },
+    });
+    const c = start(d, { copyAtOnce: true });
+    await settle(3);
+    expect(text("offer-copy-line")).toBe(STILL_STARTING);
+    void unmount(c);
+    mounted = [];
+    await new Promise((r) => setTimeout(r, 150));
+    await settle();
+    expect(d.facts).toHaveBeenCalledTimes(1);
+    expect(d.make).not.toHaveBeenCalled();
+    expect(d.write).not.toHaveBeenCalled();
+  });
+
+  it("with the key just saved on Windows while someone has access, still copies instead of the lent box", async () => {
+    const holder = { typedName: "Maya", kind: null };
+    const d = deps({
+      facts: vi.fn(async () => facts({ windows: true, keySaved: true, someoneHasAccess: true, holder })),
+    });
+    start(d, { copyAtOnce: true });
+    await settle();
+    expect(d.onLent).not.toHaveBeenCalled();
+    expect(d.make).toHaveBeenCalledTimes(1);
     expect(d.write).toHaveBeenCalledWith(LINK);
   });
 });
@@ -266,8 +342,8 @@ describe("sharing that isn't running (Dee, 16 Dec)", () => {
     expect(d.make).not.toHaveBeenCalled();
   });
 
-  it("off: a turn-on that needs more (a check, the subscription warning) hands over to 'Turn sharing on'", async () => {
-    const d = deps({ facts: vi.fn(async () => facts({ sharing: "off" })), turnOn: vi.fn(async () => ({ on: false, own: { providers: ["anthropic_claude"] } })) });
+  it("off: a turn-on that needs more (a check) hands over to 'Turn sharing on'", async () => {
+    const d = deps({ facts: vi.fn(async () => facts({ sharing: "off" })), turnOn: vi.fn(async () => ({ on: false, check: { ok: false, checks: [] } })) });
     start(d);
     await press("offer-copy-invite");
     expect(d.onNeedsTurnOn).toHaveBeenCalledTimes(1);
@@ -359,14 +435,14 @@ describe("on the offer screen", () => {
     expect(document.body.textContent).not.toMatch(/six words|Issue grant|What to call it/);
   });
 
-  it("the key box opens in place of the screen, goes back with 'What your agent offers', and copies once saved", async () => {
+  it("the key box opens in place of the screen, goes back with 'What can friends ask for?', and copies once saved", async () => {
     const d = deps({ facts: vi.fn(async () => facts({ runtime: "hermes" })) });
     mounted.push(mount(OfferScreen, { target: document.body, props: { read: async () => view({ runtime: "hermes" }), copyProps: copyOnly(d) } }));
     await settle();
     await press("offer-copy-invite");
     expect(q("offer-screen")).toBeNull();
     expect(document.body.textContent).toContain(KEY_TITLE.hermes);
-    expect(text("offer-box-back")).toBe("What your agent offers");
+    expect(text("offer-box-back")).toBe("What can friends ask for?");
     await press("offer-box-back");
     expect(q("offer-screen")).not.toBeNull();
     expect(d.make).not.toHaveBeenCalled();

@@ -2,8 +2,9 @@
 //
 // C108 (Tess, Mac, 17 Dec; Randy's Should-fix): "Turn sharing on" in the main window while the sharing window is already
 // open only brings it to the front (no ask). A failure "Share your agent" still shows may be old by then, so when Rust
-// says the window was brought to the front (`sharing_view`'s `fronted`), the screen drops it and shows its button. A
-// plain focus (Cmd-Tab, the return from the system question) keeps it; nothing is pressed, checked or asked by itself.
+// says the window was brought to the front (`sharing_view`'s `fronted`), the screen drops it and presses its own
+// button again, so the main window's one press still turns sharing on. A plain focus (Cmd-Tab, the return from the
+// system question) keeps it; nothing is pressed, checked or asked by itself.
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -80,7 +81,7 @@ describe("Share your agent and an old failure", () => {
     expect(turnOn).toHaveBeenCalledTimes(1);
   });
 
-  it("brought to the front by the main window's Turn sharing on, it drops the failure and shows its button", async () => {
+  it("brought to the front by the main window's Turn sharing on, it drops the failure and presses again once", async () => {
     const fronted = { next: false };
     const { turnOn } = await start([REFUSED], fronted);
     await pressAndFail(turnOn);
@@ -88,12 +89,9 @@ describe("Share your agent and an old failure", () => {
     await focus();
     expect(q("share-start-failed")).toBeNull();
     expect(q("share-start-show-settings")).toBeNull();
-    expect(q("share-start-turn-on")).not.toBeNull();
-    // Nothing pressed, checked or asked by itself; the owner's one press checks again.
-    expect(turnOn).toHaveBeenCalledTimes(1);
-    q("share-start-turn-on")!.click();
-    await settle();
+    // The main window's one press does what the button would: presses it once, with no second press needed.
     expect(turnOn).toHaveBeenCalledTimes(2);
+    expect(q("share-start-starting")).not.toBeNull();
   });
 
   it("a mark set while nothing was shown is used up by that focus: a later failure survives a plain focus", async () => {
@@ -111,25 +109,16 @@ describe("Share your agent and an old failure", () => {
     expect(q("share-start-failed")).not.toBeNull();
   });
 
-  it("a subscription warning showing: it stays, the mark is used up, and a later failure survives a plain focus", async () => {
+  it("a failure under a press survives the focus coming back, with no second question", async () => {
     const fronted = { next: false };
-    const { turnOn, wasFronted } = await start([{ on: false, own: { providers: ["anthropic_claude"] } }, REFUSED], fronted);
-    q("share-start-turn-on")!.click();
-    await settle();
-    const cont = () => [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
-    expect(cont()).toBeDefined();
-    fronted.next = true;
+    const { turnOn, wasFronted } = await start([REFUSED], fronted);
+    await pressAndFail(turnOn);
     await focus();
     expect(wasFronted).toHaveBeenCalledTimes(1);
     expect(fronted.next).toBe(false);
-    expect(cont()).toBeDefined();
-    // Continue: the second press fails; a plain focus keeps that failure.
-    cont()!.click();
-    await settle();
-    expect(turnOn).toHaveBeenCalledTimes(2);
     expect(q("share-start-failed")).not.toBeNull();
-    await focus();
-    expect(q("share-start-failed")).not.toBeNull();
+    expect(q("sub-warning")).toBeNull();
+    expect(turnOn).toHaveBeenCalledTimes(1);
   });
 
   it("busy (a press under way): the mark is used up, and the failure that press brings survives a plain focus", async () => {

@@ -26,7 +26,6 @@
 <!-- W5: shown in Settings > About (the first-run screen is TermsScreen, D4).
      The terms open in the browser through a fixed-address command (open_beta_terms). -->
 <span class="age-terms" data-testid="age-terms">
-  Batonly is for people who are 18 or older, and old enough to accept the beta terms where they live.
   <button type="button" class="link" onclick={open}>Beta terms</button>
 </span>
 

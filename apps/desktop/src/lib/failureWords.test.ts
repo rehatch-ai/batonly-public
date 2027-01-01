@@ -25,7 +25,6 @@ const SECTIONS: { heading: string; only?: string }[] = [
   { heading: "## Share detection codes (B only, Phase 2B)", only: "share_hermes_" },
   { heading: "## OpenClaw reserved agent IDs (B only, C51)" },
   { heading: "## Sharer pairing codes (app, Phase 2B)" },
-  { heading: "## Own-devices codes (app, Phase 2B)" },
   { heading: "## Friends' cards on the owner's key (B only, C16)" },
   { heading: "## The owner's notices about friends' cards (B only, C16 part 4)" },
 ];

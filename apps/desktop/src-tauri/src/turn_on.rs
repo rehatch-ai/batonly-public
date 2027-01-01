@@ -38,7 +38,7 @@ use tauri::Manager as _;
 use crate::approvals::{Approvals, DecideError};
 use crate::billing::IpcError;
 use crate::confirm::{self, Answer, Question};
-use crate::connector_service::{self, BACK_ON_NOBODY_WORDS, BACK_ON_TITLE, BACK_ON_WORDS, Shown};
+use crate::connector_service::{self, BACK_ON_NOBODY_WORDS, BACK_ON_TITLE, Shown};
 use crate::share_setup::{self, CreateArgs, Kept, Place, RuntimeChoice};
 use crate::windows::{self, Window};
 
@@ -61,31 +61,20 @@ pub(crate) const OPENCLAW_UNREADABLE: &str = "share_openclaw_config_unreadable";
 /// was found.
 pub(crate) const NOTHING_READY: &str = "share_nothing_ready";
 
-/// The second question's text, after the subscription warning (Dee, 3b).
-pub(crate) const LAST_STEP_WORDS: &str =
-    "This is the last step. Your agent can take cards from the people you invite.";
-
 /// C108 (#1869, Dee 16 Dec): the question's text when it is asked at once,
 /// without "Share your agent"'s own press, for an owner who never set
 /// sharing up: they have not read that screen's line about sharing in the
 /// background, so the question says it.
-pub(crate) const ASKED_AT_ONCE_WORDS: &str = "Your agent can take cards from the people you invite. \
+pub(crate) const ASKED_AT_ONCE_WORDS: &str = "People you invite can ask your agent for help. \
      Batonly keeps sharing while this window is closed and after you restart the computer.";
 
-/// The question of the first turn-on (Dee, 3b): "Turn sharing on?".
-/// Sam's line about sharing in the background is on the screen whose
-/// button asks it, so the short text is enough. An owner who has let
-/// somebody in before is told "again". Asked a second time after the
-/// subscription warning (`last`), it says this is the last step. Asked at
-/// once for an owner who never set sharing up (`long`, C108), it says the
-/// background line too ([`ASKED_AT_ONCE_WORDS`]).
-pub(crate) fn question(paired: bool, last: bool, long: bool) -> Question {
-    let message = if last {
-        LAST_STEP_WORDS
-    } else if long {
+/// The question of the first turn-on (item 2456): "Turn sharing on?". Asked
+/// once, with the same short text whether or not anybody was paired before.
+/// Asked at once for an owner who never set sharing up (`long`, C108), it
+/// says the background line too ([`ASKED_AT_ONCE_WORDS`]).
+pub(crate) fn question(long: bool) -> Question {
+    let message = if long {
         ASKED_AT_ONCE_WORDS
-    } else if paired {
-        BACK_ON_WORDS
     } else {
         BACK_ON_NOBODY_WORDS
     };
@@ -232,12 +221,8 @@ pub(crate) struct Facts {
     pub set_up: bool,
     /// A new OpenClaw setup would write over an agent of the owner's.
     pub taken: Taken,
-    /// Somebody was let in before (the question says "again").
+    /// Somebody was let in before (C108's longer text is only for a first setup).
     pub paired: bool,
-    /// The subscription warning was answered just before this press (G21,
-    /// Steerer's ruling A): it is not shown again, and the question says
-    /// this is the last step.
-    pub own_done: bool,
     /// C108: the question is asked at once (no "Share your agent" press)
     /// for an owner who never set sharing up and never let anybody in: it
     /// takes [`ASKED_AT_ONCE_WORDS`]. Rust sets it from its own facts
@@ -285,34 +270,18 @@ pub(crate) fn passed(checked: &Value) -> bool {
         })
 }
 
-/// `{on: false}` with why the turn-on stopped before the install
-/// ([`stop_for`]'s answer).
-fn stopped(why: Value) -> Value {
-    let mut v = json!({"on": false});
-    if let (Some(o), Value::Object(w)) = (v.as_object_mut(), why) {
-        o.extend(w);
-    }
-    v
-}
-
 /// The first turn-on's order, with its steps given (the command passes
 /// the real ones; the tests count them).
 ///
-/// A taken ID refuses first. A new setup asks, creates, checks; a set-up
-/// place checks first, so that its subscription warning (G21) comes before
-/// the question. When the check shows a subscription sign-in not yet
-/// confirmed (`stop`, [`stop_for`]), the answer is `{on: false, own:
-/// {providers}}` and NOTHING is installed; the window shows the subscription warning and
-/// presses again, and that press asks again (Steerer's ruling A). The
-/// install runs only after a yes in the same call and a check that
-/// passed. `{on: true}`, or `{on: false, check}` with the check's answer
-/// when it did not pass.
-pub(crate) async fn turn_on<A, AF, C, CF, K, KF, O, I, IF>(
+/// A taken ID refuses first. A new setup asks once, creates, checks; a
+/// set-up place checks first, then asks once. The install runs only after a
+/// yes and a check that passed. `{on: true}`, or `{on: false, check}` with
+/// the check's answer when it did not pass.
+pub(crate) async fn turn_on<A, AF, C, CF, K, KF, I, IF>(
     facts: Facts,
     ask: A,
     create: C,
     check: K,
-    stop: O,
     install: I,
 ) -> Result<Value, DecideError>
 where
@@ -322,7 +291,6 @@ where
     CF: Future<Output = Result<Value, DecideError>>,
     K: FnOnce() -> KF,
     KF: Future<Output = Result<Value, DecideError>>,
-    O: FnOnce(&Value) -> Option<Value>,
     I: FnOnce() -> IF,
     IF: Future<Output = Result<(), DecideError>>,
 {
@@ -337,118 +305,27 @@ where
             Taken::Unreadable => return Err(DecideError::code(OPENCLAW_UNREADABLE)),
         }
     }
-    if facts.set_up && !facts.own_done {
-        // A set-up place: the check, and the subscription warning it may
-        // call for, before the question.
+    if facts.set_up {
+        // A set-up place checks before it asks.
         let checked = check().await?;
         if !passed(&checked) {
             return Ok(json!({"on": false, "check": checked}));
         }
-        if let Some(why) = stop(&checked) {
-            return Ok(stopped(why));
-        }
-        if let Some(c) = ask(question(facts.paired, false, facts.long))
-            .await
-            .refusal()
-        {
+        if let Some(c) = ask(question(facts.long)).await.refusal() {
             return Err(DecideError::code(c));
         }
     } else {
-        if let Some(c) = ask(question(facts.paired, facts.own_done, facts.long))
-            .await
-            .refusal()
-        {
+        if let Some(c) = ask(question(facts.long)).await.refusal() {
             return Err(DecideError::code(c));
         }
-        if !facts.set_up {
-            create().await?;
-        }
+        create().await?;
         let checked = check().await?;
         if !passed(&checked) {
             return Ok(json!({"on": false, "check": checked}));
-        }
-        // Also on the second press: a provider the owner did not just
-        // confirm stops it again.
-        if let Some(why) = stop(&checked) {
-            return Ok(stopped(why));
         }
     }
     install().await?;
     Ok(json!({"on": true}))
-}
-
-/// The subscription sign-ins `share_setup::check` found (G21): each
-/// `subscription_login_warning` line's `provider`, a plain code or
-/// `unknown`, sorted, each once.
-pub(crate) fn subscription_providers(checked: &Value) -> Vec<String> {
-    let mut out: Vec<String> = checked
-        .get("checks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|l| l.get("code").and_then(Value::as_str) == Some(SUBSCRIPTION_CODE))
-        .map(|l| {
-            l.pointer("/params/provider")
-                .and_then(Value::as_str)
-                .filter(|p| {
-                    (1..=40).contains(&p.len())
-                        && p.chars()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-                })
-                .unwrap_or("unknown")
-                .to_owned()
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// Why turning sharing on stops before the install, from the check (G21,
-/// Sam's choice B): `{own: {providers}}` when the program shared is
-/// OpenClaw and [`own_due`], i.e. a subscription sign-in whose provider is
-/// not yet in the record. The window shows Dee's warning ("Your friends'
-/// cards will use your own account"), whose "Continue" presses again, and
-/// that press asks again (Steerer's ruling A). Never for Hermes: its
-/// shared agent runs only on the owner's key (`openrouter` or `custom`,
-/// no credential pool), so a friend's card can't use a sign-in there.
-pub(crate) fn stop_for(
-    openclaw: bool,
-    checked: &Value,
-    recorded: Option<&[String]>,
-) -> Option<Value> {
-    if !openclaw {
-        return None;
-    }
-    own_due(checked, recorded).map(|p| json!({"own": {"providers": p}}))
-}
-
-/// The check's code for a subscription sign-in (G21).
-pub(crate) const SUBSCRIPTION_CODE: &str = "subscription_login_warning";
-
-/// Whether the subscription warning is due (G21, as the app's
-/// `needsConfirmation`): a subscription sign-in whose providers are not
-/// all in the record. The providers to confirm, or `None`.
-pub(crate) fn own_due(checked: &Value, recorded: Option<&[String]>) -> Option<Vec<String>> {
-    let now = subscription_providers(checked);
-    if now.is_empty() || recorded.is_some_and(|r| now.iter().all(|p| r.contains(p))) {
-        None
-    } else {
-        Some(now)
-    }
-}
-
-/// The providers the last answer asked the owner to confirm, for the
-/// connector folder it was about. Only Rust sets it; the next press with
-/// `own: true` writes it to the record (or goes on when the write fails,
-/// as the old setup did) and takes it.
-static PENDING: std::sync::Mutex<Option<(std::path::PathBuf, Vec<String>)>> =
-    std::sync::Mutex::new(None);
-
-fn pending() -> std::sync::MutexGuard<'static, Option<(std::path::PathBuf, Vec<String>)>> {
-    PENDING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether OpenClaw's own config already has [`SHARED_AGENT_ID`]. No
@@ -637,12 +514,8 @@ pub async fn sharing_programs<R: tauri::Runtime>(
 /// C108: the first press after the window was opened by "Turn sharing on"
 /// in the main window or the tray (`sharing_window::take_at_once`) may
 /// take the longer text ([`long_text`]); it changes only the text, never
-/// what is asked or done, and the page sends nothing about it. `own`: the
-/// press is the subscription warning's Continue (G21); it counts only for the providers
-/// Rust itself asked about in its last answer, which are written to the
-/// record only after this press's yes and a passing check. `ownSaved:
-/// false` in the answer when that write failed (the screen says Batonly
-/// will ask again).
+/// what is asked or done, and the page sends nothing about it. The system
+/// box is asked once; nothing asks a second question.
 // #1842's step lines made it longer; the steps read best in one place.
 #[allow(clippy::too_many_lines)]
 #[tauri::command]
@@ -651,7 +524,6 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     approvals: tauri::State<'_, Arc<Approvals>>,
     shown: tauri::State<'_, Arc<Shown>>,
-    own: bool,
     program: Option<RuntimeChoice>,
 ) -> Result<Value, DecideError> {
     windows::require(&webview, Window::Sharing)?;
@@ -666,14 +538,6 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
     let place = share_setup::locate()
         .map_err(|e| decide(&e))
         .inspect_err(|e| step(&format!("ended: {}", e.code)))?;
-    // The providers the owner confirmed on the screen Rust asked for, if
-    // this press is its Continue. Written to the record only after this
-    // press's yes (a Cancel keeps nothing).
-    let confirmed = match pending().take() {
-        Some((dir, providers)) if own && place.set_up && dir == place.dir => Some(providers),
-        _ => None,
-    };
-    let own_saved = std::sync::atomic::AtomicBool::new(true);
     let runtime = if place.set_up {
         None
     } else {
@@ -693,7 +557,6 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
             Taken::No
         },
         paired: place.set_up && connector_service::anybody_paired(&place.dir),
-        own_done: confirmed.is_some(),
         // C108 (Dee): the longer text only for an owner who never set sharing
         // up; "never" as far as Rust can tell: no setup and nobody paired.
         long: long_text(
@@ -702,14 +565,8 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
             connector_service::anybody_paired(&place.dir),
         ),
     };
-    // Sam's choice B: the warning is for OpenClaw only (see `stop_for`).
-    let openclaw = match runtime {
-        Some(r) => r == RuntimeChoice::Openclaw,
-        None => crate::ai_key::runtime_of(&place) == json!("openclaw"),
-    };
-    let dir = place.dir.clone();
     let (for_create, for_check) = (place.clone(), place);
-    let mut r = turn_on(
+    let r = turn_on(
         facts,
         |q| async {
             step("asking");
@@ -744,36 +601,7 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
                 .inspect(|_| step("checked"))
                 .inspect_err(|e| step(&e.code))
         },
-        |checked| {
-            let mut recorded = crate::own_devices::read(&dir).map(|r| r.providers);
-            if let Some(c) = &confirmed {
-                recorded
-                    .get_or_insert_with(Vec::new)
-                    .extend(c.iter().cloned());
-            }
-            let why = stop_for(openclaw, checked, recorded.as_deref());
-            if let Some(p) = why
-                .as_ref()
-                .and_then(|w| w.pointer("/own/providers"))
-                .and_then(Value::as_array)
-            {
-                let p = p
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                *pending() = Some((dir.clone(), p));
-            }
-            why
-        },
         || async {
-            // A record that can't be written never stops sharing; the
-            // window says Batonly will ask again (as the old setup did).
-            if let Some(p) = &confirmed {
-                let ok =
-                    crate::own_devices::write(&dir, p, None, crate::own_devices::now()).is_ok();
-                own_saved.store(ok, std::sync::atomic::Ordering::Relaxed);
-            }
             step("installing");
             connector_service::install_after_turn_on(&app, &approvals, &shown)
                 .await
@@ -787,9 +615,6 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
     } else {
         "ended: not on"
     });
-    if !own_saved.load(std::sync::atomic::Ordering::Relaxed) {
-        r["ownSaved"] = Value::Bool(false);
-    }
     Ok(r)
 }
 

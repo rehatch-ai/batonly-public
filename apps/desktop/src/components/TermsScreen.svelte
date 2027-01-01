@@ -49,21 +49,19 @@
 
 <main class="terms" data-testid="terms-screen">
   <h1>Before you start</h1>
-  <p>Batonly is in beta. To use it, you need to accept the Beta Terms.</p>
   <div class="tick">
     <input id="terms-box" type="checkbox" bind:checked={ticked} disabled={saving} aria-labelledby="terms-a terms-link terms-b" />
     <span>
-      <label id="terms-a" for="terms-box">I'm 18 or older and old enough to accept the beta terms where I live. I've read the</label>
-      <button id="terms-link" type="button" class="link" onclick={() => open(api.openBetaTerms)}>beta terms</button><label
+      <label id="terms-a" for="terms-box">I accept the </label>
+      <button id="terms-link" type="button" class="link" onclick={() => open(api.openBetaTerms)}>Beta Terms</button><label
         id="terms-b"
-        for="terms-box">. Using Batonly is legal where I live, I'm legally allowed to use it, and I'm not on a sanctions list.</label>
+        for="terms-box">.</label>
     </span>
   </div>
   <p>
     <button type="button" class="link" onclick={() => open(api.openPrivacyNotice)}>Privacy notice</button>
   </p>
   {#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
-  <p class="muted" data-testid="terms-needed">Batonly can't be used until you accept the Beta Terms. Your choice is saved on this computer only.</p>
   <button class="primary" onclick={cont} disabled={!ticked || saving}>{saving ? "Starting…" : "Continue"}</button>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <TermsSharing />

@@ -5527,7 +5527,7 @@ impl Shared {
         if let Some(w) = mode3_own_device_warning(peer, &grant, self.holds_own_device(peer)) {
             warnings.push(w);
         }
-        warnings.extend(self.starter_grant_notes(previous.as_ref(), &grant).await?);
+        warnings.extend(self.starter_grant_notes(previous.as_ref(), &grant)?);
         let grant = grant
             .sign(self.keys.device().signing_key())
             .map_err(|e| DaemonError::Grant(e.to_string()))?;
@@ -10686,10 +10686,6 @@ async fn wait_runtime(
                         });
                     for l in crate::runtime::subscription::log_lines(&d) {
                         batonly_core::elog!("{l}");
-                    }
-                    // C44 (Sam's choice B): said once, as the share starts.
-                    if let Some(note) = crate::runtime::subscription::share_note(&d) {
-                        batonly_core::elog!("{note}");
                     }
                 }
                 return Ok(());

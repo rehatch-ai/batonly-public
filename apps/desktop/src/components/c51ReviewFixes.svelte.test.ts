@@ -41,7 +41,6 @@ import { shareFlowApi } from "../lib/shareFlowApi";
 import ShareRemove from "./ShareRemove.svelte";
 import ShareAgain from "./ShareAgain.svelte";
 import { shareSetupApi } from "../lib/shareSetupApi";
-import { ownDevicesApi } from "../lib/ownDevicesApi";
 
 const api = vi.mocked(shareFlowApi);
 
@@ -81,7 +80,6 @@ beforeEach(() => {
   api.paired.mockReset().mockResolvedValue({ count: 0, names: [], others: false });
   api.clearLeftOver.mockResolvedValue(false);
   vi.spyOn(shareSetupApi, "check").mockResolvedValue([]);
-  vi.spyOn(ownDevicesApi, "read").mockResolvedValue(null);
 });
 afterEach(() => {
   vi.restoreAllMocks();

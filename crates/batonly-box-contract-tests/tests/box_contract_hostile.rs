@@ -266,7 +266,7 @@ mod sealed_files {
 mod gate {
     use std::io::{Read as _, Write as _};
     use std::net::{Shutdown, TcpStream};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use batonly_network_gate::{
         Agent, AllowedHost, GateError, LocalGate, NetworkGate, allowed_hosts_for_agent,
@@ -285,6 +285,37 @@ mod gate {
         let mut out = Vec::new();
         let _ = stream.read_to_end(&mut out);
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn assert_gate_port_closed(port: u16) {
+        let addr = format!("127.0.0.1:{port}").parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                Err(_) => return,
+                Ok(mut stream) => {
+                    // A sibling test that forked a child while the gate was open
+                    // can leave the close-on-exec listener fd inherited until
+                    // that child execs. The kernel then completes a handshake
+                    // into the inherited backlog, but nothing accepts or serves
+                    // bytes from the stopped gate. Require no response, then
+                    // wait briefly for the inherited fd to close.
+                    stream
+                        .set_read_timeout(Some(Duration::from_millis(100)))
+                        .expect("read timeout");
+                    let _ = stream.write_all(b"CONNECT evil.example:443 HTTP/1.1\r\n\r\n");
+                    let mut byte = [0_u8; 1];
+                    if let Ok(n) = stream.read(&mut byte) {
+                        assert_eq!(n, 0, "gate served bytes after stop");
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the gate port still accepted connections after stop"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     #[test]
@@ -413,13 +444,7 @@ mod gate {
 
         gate.stop().expect("stop gate");
         assert_eq!(gate.port(), None);
-        assert!(
-            TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                Duration::from_millis(200)
-            )
-            .is_err()
-        );
+        assert_gate_port_closed(port);
 
         let serialized = serde_json::to_string(&gate.events()).unwrap();
         assert!(!serialized.contains("CANARY_PATH"));

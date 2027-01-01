@@ -137,7 +137,7 @@ export function watchUntil(tick: () => Promise<boolean>, onEnd: (why: WatchEnd) 
 }
 
 /** Said while the screen waits for sharing it just turned on: "off" then is the warm-up, not a failure (#1321). */
-export const STARTING_WATCH_LINE = "Sharing is starting… This can take a minute or two. This screen updates by itself.";
+export const STARTING_WATCH_LINE = "Starting… This takes a minute or two.";
 
 /** Said when B opens, on B's own computer, the link B made for someone else. */
 export const OWN_LINK_LINE =
