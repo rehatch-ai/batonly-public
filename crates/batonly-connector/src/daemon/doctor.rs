@@ -301,6 +301,7 @@ pub const CODES: &[&str] = &[
     super::config::SHARED_OPENCLAW_MODEL_DOCTOR_CODE,
     OPENCLAW_NO_ACCOUNT,
     RUNTIME_RELEASE,
+    BOX_SETUP_COMPLETE,
     PEER_KEY_UNUSABLE,
     OLD_ID_NOT_PURGED,
     MODEL_KEY_FILE_OUTSIDE_DATA_FOLDER,
@@ -325,6 +326,10 @@ pub const CODES: &[&str] = &[
 /// ([`release_param`]) and `status` (one of [`RELEASE_REVIEWED`],
 /// [`RELEASE_UNREVIEWED_ALLOWED`], [`RELEASE_UNREVIEWED_REFUSED`]).
 pub const RUNTIME_RELEASE: &str = "runtime_release";
+/// A completed box setup (`Box setup`, `PASS`, no params). The boxed
+/// agents' versions are not reviewed by Batonly, so this line only says
+/// the setup is complete.
+pub const BOX_SETUP_COMPLETE: &str = "box_setup_complete";
 /// [`RUNTIME_RELEASE`] `status`: a release Batonly reviewed (a pass).
 pub const RELEASE_REVIEWED: &str = "reviewed";
 /// [`RUNTIME_RELEASE`] `status`: not reviewed, served because B opted in
@@ -882,19 +887,7 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
         RuntimeConfig::Boxed {} => {
             let checked = crate::box_paths::resolve_box_root(&o.data_dir)
                 .and_then(|root| crate::box_paths::BoxPaths::new(root).load_setup());
-            match checked {
-                Ok(setup) => {
-                    out.push(Check::pass(
-                        "Box setup",
-                        format!("{} setup is complete", setup.agent.id()),
-                    ));
-                }
-                Err(e) => out.push(Check::fail(
-                    "Box setup",
-                    e.code(),
-                    "finish the box setup once in the app, then turn sharing on again",
-                )),
-            }
+            out.push(boxed_setup_check(checked));
         }
         RuntimeConfig::Openclaw {
             gateway_url,
@@ -998,6 +991,27 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
                 );
             }
         }
+    }
+}
+
+/// The boxed runtime's check: a completed setup is a passing
+/// `box_setup_complete` line, so the app's `share_check` always has a
+/// coded line to answer with without claiming Batonly reviewed the boxed
+/// agent's version.
+fn boxed_setup_check(
+    checked: Result<crate::box_paths::BoxSetup, crate::box_paths::BoxSetupError>,
+) -> Check {
+    match checked {
+        Ok(setup) => Check::pass(
+            "Box setup",
+            format!("{} setup is complete", setup.agent.id()),
+        )
+        .with_code(BOX_SETUP_COMPLETE, Vec::new()),
+        Err(e) => Check::fail(
+            "Box setup",
+            e.code(),
+            "finish the box setup once in the app, then turn sharing on again",
+        ),
     }
 }
 
@@ -2789,6 +2803,33 @@ mod tests {
         assert_eq!(c.status, Status::Fail);
         assert!(c.detail.contains(".env exists"), "{}", c.detail);
         assert_eq!(status(Some(&install), true), Status::Warn);
+    }
+
+    /// A completed box setup for either agent has a neutral coded pass
+    /// line, so `share_check` answers with a line the app keeps and the
+    /// check can pass; a missing setup still fails.
+    #[test]
+    fn a_boxed_setup_check_has_its_code_for_both_agents() {
+        use crate::box_paths::{BoxSetup, BoxSetupError};
+        use crate::box_skills::AgentKind;
+        for (agent, version) in [
+            (AgentKind::Codex, "0.180.0"),
+            (AgentKind::ClaudeCode, "2.1.358"),
+        ] {
+            let c = boxed_setup_check(Ok(BoxSetup {
+                agent,
+                program: PathBuf::from("/tmp/agent"),
+                version: Some(version.to_owned()),
+            }));
+            assert_eq!(c.status, Status::Pass);
+            assert_eq!(c.name, "Box setup");
+            assert_eq!(c.code.as_ref().map(|k| k.code), Some(BOX_SETUP_COMPLETE));
+            assert!(c.code.as_ref().is_some_and(|k| k.params.is_empty()));
+            let _ = version;
+        }
+        let c = boxed_setup_check(Err(BoxSetupError::Missing));
+        assert_eq!(c.status, Status::Fail);
+        assert_eq!(c.code, None);
     }
 
     /// The "Hermes release" check has the `runtime_release` code for each
