@@ -1,9 +1,9 @@
 //! Durable probe verdict storage and the pre-first-task / post-update gate.
 //!
 //! Sharing is allowed only when a stored report for the current agent version
-//! and probe version says allowed. Missing, stale, corrupt or unvalidatable
-//! reports are discarded and never block forever: the gate runs the probe
-//! fresh, stores the fail-closed result and turns any non-pass into
+//! and probe version says allowed. Missing, stale, corrupt, unvalidatable or
+//! blocked reports are discarded and never block forever: the gate runs the
+//! probe fresh, stores the fail-closed result and turns any non-pass into
 //! [`ProbeBlocked`].
 
 use std::fs::{self, OpenOptions};
@@ -140,9 +140,12 @@ impl ProbeGate {
 
     /// Preflight before the first task for `agent` at `version`.
     ///
-    /// A valid stored report for the same agent, version and probe version is
-    /// reused. Otherwise the probe runs and its result is stored, including a
-    /// blocking failure. Any non-pass blocks sharing.
+    /// Only a valid allowed stored report for the same agent, version and
+    /// probe version is reused. A stored blocked or not-checked report is
+    /// discarded and the probe runs again, so a transient failure does not
+    /// lock sharing out once conditions are fixed. Otherwise the probe runs
+    /// and its result is stored, including a blocking failure. Any non-pass
+    /// blocks sharing.
     ///
     /// # Errors
     ///
@@ -155,26 +158,28 @@ impl ProbeGate {
     ) -> Result<ProbeReport, ProbeBlocked> {
         let _guard = self.inner.lock.lock().await;
         match self.load_report(agent) {
-            Ok(Some(existing)) if existing.version == version => {
-                if existing.allows_sharing() {
-                    Ok(existing)
-                } else {
-                    Err(ProbeBlocked::from_report(existing))
-                }
+            Ok(Some(existing)) if existing.version == version && existing.allows_sharing() => {
+                Ok(existing)
             }
-            Ok(Some(_)) => {
-                // The agent version changed without an explicit update call:
-                // drop the old-version verdict first, then re-check fresh.
+            Ok(Some(existing)) => {
+                // Either the agent version changed without an explicit update
+                // call, or the stored report did not allow sharing (failed,
+                // not checked or runner error). Drop the old verdict first,
+                // then re-check fresh so a block is never reused for good.
+                let phase = if existing.version == version {
+                    ProbePhase::BeforeFirstTask
+                } else {
+                    ProbePhase::AfterUpdate
+                };
                 if let Err(error) = self.clear_report(agent) {
                     return Err(ProbeBlocked::store_failed(
                         agent,
                         version,
-                        ProbePhase::AfterUpdate,
-                        &format!("stale probe report could not be cleared: {error}"),
+                        phase,
+                        &format!("previous probe report could not be cleared: {error}"),
                     ));
                 }
-                self.run_and_store(agent, version, ProbePhase::AfterUpdate)
-                    .await
+                self.run_and_store(agent, version, phase).await
             }
             Ok(None) => {
                 self.run_and_store(agent, version, ProbePhase::BeforeFirstTask)

@@ -129,13 +129,6 @@ export type GrantPreview = {
  * `grant.issue`'s result as the connector gives it (ui-contract.md § 5.5): the signed grant (`Grant::to_value`), the
  * issue's coded findings, and what starter tasks can cost B.
  */
-/** What `share_own_devices` keeps (G21): who confirmed what, when, with which versions. */
-export type OwnDevicesRecord = {
-  providers: string[];
-  confirmed_at: number;
-  agent_version: string | null;
-  app_version: string;
-};
 /** What `vitals_status` gives (G22b): whether the person was asked, whether it is on, and what was sent, exactly. */
 export type VitalsBody = {
   /** The event as the collector writes it: `app_opened`, `setup_step_reached:3`, `crash:panic`. */
@@ -874,12 +867,6 @@ export const api = {
   shareOpenclawRestoreSettings: (backup: string) =>
     invoke<{ restored: true }>("share_openclaw_restore_settings", { args: { backup } }),
   shareOpenclawSaved: () => invoke<SavedOpenclawState>("share_openclaw_saved"),
-  /**
-   * The own-devices confirmation (G21): with `providers` (codes from the check's `subscription_login_warning`) it
-   * records that the person ticked the box and gives the record back; without, it reads it (`null` when none).
-   */
-  shareOwnDevices: (providers?: string[], agentVersion?: string | null) =>
-    invoke<OwnDevicesRecord | null>("share_own_devices", { providers: providers ?? null, agentVersion: agentVersion ?? null }),
   /** Ends an invitation an earlier run left open; `held` while it stays open (G14A1-2). */
   sharerPairClearLeftOver: () => invoke<{ held: boolean }>("sharer_pair_clear_left_over"),
   /** C47 part C: close the `sharing` window, if open (the main window's key step ended without it). Only closes. */
@@ -918,13 +905,12 @@ export const api = {
   /**
    * C44 part 3b: "Turn sharing on" on "Share your agent", the `sharing` window only (`wrong_window` elsewhere). Rust
    * asks its one system question, then sets up (only when not set up), checks and installs. `{on: true}`, or
-   * `{on: false, check}` when the check did not pass, `{on: false, own}` or `{on: false, subscription}` when it stopped
-   * for a subscription sign-in (G21); the question's codes (`not_confirmed`…) and the steps' codes. `own`: this press
-   * is the own-devices screen's Continue. `program` (C44 part 2b): the program "Share your agent"'s line names; Rust
-   * uses it only while nothing is set up, and only when it is still ready (else `share_nothing_ready` naming it).
+   * `{on: false, check}` when the check did not pass; the question's codes (`not_confirmed`…) and the steps' codes.
+   * `program` (C44 part 2b): the program "Share your agent"'s line names; Rust uses it only while nothing is set up,
+   * and only when it is still ready (else `share_nothing_ready` naming it).
    */
-  sharingTurnOn: (own: boolean, program?: Program) =>
-    invoke<TurnedOn>("sharing_turn_on", program === undefined ? { own } : { own, program }),
+  sharingTurnOn: (program?: Program) =>
+    invoke<TurnedOn>("sharing_turn_on", program === undefined ? {} : { program }),
   /** `sharing` window only: what `main` asked it to show (C15), the key box's form, the runtime it speaks of, and the most a card may cost (C16 part 2). */
   sharingView: () => invoke<SharingView>("sharing_view"),
   /** C15: turn it on, from `main` (it narrows: one press, no question). Off is `sharing` only. */

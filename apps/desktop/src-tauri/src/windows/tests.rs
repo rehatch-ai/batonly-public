@@ -655,7 +655,6 @@ fn nothing_a_friend_wrote_reaches_the_sharing_window() {
         include_str!("../../../src/components/OfferCopy.svelte"),
         // C44 part 3b: "Share your agent" and what it shows.
         include_str!("../../../src/components/ShareStart.svelte"),
-        include_str!("../../../src/components/SubscriptionWarning.svelte"),
         include_str!("../../../src/components/FailureBox.svelte"),
         include_str!("../../../src/components/WebSearchAdd.svelte"),
         include_str!("../../../src/components/WebSearchChange.svelte"),

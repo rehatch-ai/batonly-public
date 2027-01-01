@@ -12,9 +12,8 @@ describe("the turn-on page and Rust agree", () => {
     expect(rust("turn_on.rs")).toContain(`pub(crate) const SHARED_AGENT_ID: &str = "${SHARED_AGENT_ID}";`);
   });
 
-  it("has no own-devices switch left, here or in Rust (Sam's choice B: the warning is always on the path)", () => {
+  it("has no own-devices switch left in Rust (Sam's choice B: the warning is gone with item 2456)", () => {
     expect(rust("turn_on.rs")).not.toContain("OWN_DEVICES_ON_TURN_ON");
-    expect(readFileSync(new URL("./ownDevices.ts", import.meta.url), "utf8")).not.toContain("OWN_DEVICES_ON_TURN_ON");
   });
 
   it("leaves the screen as it was for exactly the question's own refusals", () => {

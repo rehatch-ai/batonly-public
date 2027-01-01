@@ -7,6 +7,7 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::connector_service::BACK_ON_WORDS;
 
 /// Runs the order with `facts`, answering `answer`, and gives back the
 /// questions' texts and what ran.
@@ -35,10 +36,6 @@ fn run(
             let c = checked.clone();
             async move { Ok(c) }
         },
-        |c| {
-            (!subscription_providers(c).is_empty() && c.get("own_done").is_none())
-                .then(|| json!({"own": {"providers": subscription_providers(c)}}))
-        },
         || {
             ran.lock().unwrap().push("install");
             async { Ok(()) }
@@ -47,13 +44,11 @@ fn run(
     (r, asked.into_inner().unwrap(), ran.into_inner().unwrap())
 }
 
-#[allow(clippy::fn_params_excessive_bools)] // the four facts the order reads
-fn facts(set_up: bool, paired: bool, own_done: bool, long: bool) -> Facts {
+fn facts(set_up: bool, paired: bool, long: bool) -> Facts {
     Facts {
         set_up,
         taken: Taken::No,
         paired,
-        own_done,
         long,
     }
 }
@@ -64,14 +59,12 @@ const PASS: fn() -> Value = || json!({"ok": true});
 fn dees_longer_text_is_the_short_line_and_the_background_line() {
     assert_eq!(
         ASKED_AT_ONCE_WORDS,
-        "Your agent can take cards from the people you invite. Batonly keeps sharing while this window is closed and after you restart the computer."
+        "People you invite can ask your agent for help. Batonly keeps sharing while this window is closed and after you restart the computer."
     );
-    assert_eq!(question(false, false, true).message, ASKED_AT_ONCE_WORDS);
-    // The second question after the subscription warning keeps its own text.
-    assert_eq!(question(false, true, true).message, LAST_STEP_WORDS);
-    // Not at once: today's short texts.
-    assert_eq!(question(false, false, false).message, BACK_ON_NOBODY_WORDS);
-    assert_eq!(question(true, false, false).message, BACK_ON_WORDS);
+    assert_eq!(question(true).message, ASKED_AT_ONCE_WORDS);
+    // Not at once: the same short text with or without anybody paired, asked once.
+    assert_eq!(question(false).message, BACK_ON_NOBODY_WORDS);
+    assert_eq!(question(false).message, BACK_ON_WORDS);
 }
 
 /// Dee: the longer text only for an owner who never set sharing up; one
@@ -93,12 +86,12 @@ fn the_longer_text_is_only_for_a_first_setup_asked_at_once() {
 #[test]
 fn every_new_setup_asks_first_at_once_or_not() {
     for long in [false, true] {
-        let (r, asked, ran) = run(facts(false, false, false, long), Answer::Yes, &PASS());
+        let (r, asked, ran) = run(facts(false, false, long), Answer::Yes, &PASS());
         assert_eq!(r.unwrap(), json!({"on": true}));
         assert_eq!(ran, ["ask", "create", "check", "install"], "long {long}");
         assert_eq!(asked.len(), 1);
         for answer in [Answer::No, Answer::TooFast, Answer::Busy] {
-            let (r, _, ran) = run(facts(false, false, false, long), answer, &PASS());
+            let (r, _, ran) = run(facts(false, false, long), answer, &PASS());
             assert!(r.is_err(), "long {long}");
             assert_eq!(ran, ["ask"], "nothing made after a no (long {long})");
         }
@@ -110,7 +103,7 @@ fn every_new_setup_asks_first_at_once_or_not() {
 #[test]
 fn a_set_up_place_checks_then_asks() {
     let (r, asked, ran) = run(
-        facts(true, false, false, true),
+        facts(true, false, true),
         Answer::Yes,
         &json!({"ok": false, "checks": [{"code": "x", "status": "fail"}]}),
     );
@@ -121,34 +114,18 @@ fn a_set_up_place_checks_then_asks() {
         "a failed check asks nothing and installs nothing"
     );
     assert_eq!(asked, Vec::<String>::new());
-    let (r, asked, ran) = run(facts(true, false, false, true), Answer::Yes, &PASS());
+    let (r, asked, ran) = run(facts(true, false, true), Answer::Yes, &PASS());
     assert_eq!(r.unwrap(), json!({"on": true}));
     assert_eq!(ran, ["check", "ask", "install"]);
     assert_eq!(asked.len(), 1);
 }
 
-/// The subscription order stays: the warning (a stop, nothing installed),
-/// then on its Continue a second, separate question, "This is the last
-/// step.", before the install.
+/// Item 2456: a check naming a subscription sign-in asks once and installs; no second question.
 #[test]
-fn the_subscription_warning_comes_first_then_a_second_question() {
-    let sub = json!({"ok": true, "checks": [{"code": SUBSCRIPTION_CODE, "status": "warn", "params": {"provider": "openai_codex"}}]});
-    let (r, asked, ran) = run(facts(true, false, false, true), Answer::Yes, &sub);
-    assert_eq!(
-        r.unwrap(),
-        json!({"on": false, "own": {"providers": ["openai_codex"]}})
-    );
-    assert_eq!(ran, ["check"]);
-    assert_eq!(
-        asked,
-        Vec::<String>::new(),
-        "no question before the warning"
-    );
-    // Continue: Rust knows the providers were confirmed (own_done).
-    let mut confirmed = sub;
-    confirmed["own_done"] = json!(true);
-    let (r, asked, ran) = run(facts(true, false, true, true), Answer::Yes, &confirmed);
+fn a_subscription_sign_in_asks_once_and_installs() {
+    let sub = json!({"ok": true, "checks": [{"code": "subscription_login_warning", "status": "warn", "params": {"provider": "openai_codex"}}]});
+    let (r, asked, ran) = run(facts(true, false, false), Answer::Yes, &sub);
     assert_eq!(r.unwrap(), json!({"on": true}));
-    assert_eq!(ran, ["ask", "check", "install"]);
-    assert_eq!(asked, [LAST_STEP_WORDS]);
+    assert_eq!(ran, ["check", "ask", "install"]);
+    assert_eq!(asked, [BACK_ON_NOBODY_WORDS]);
 }

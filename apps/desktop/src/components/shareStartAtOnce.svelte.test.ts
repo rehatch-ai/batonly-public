@@ -9,8 +9,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OfferView, SharingView } from "../lib/api";
-import { SUBSCRIPTION_WARNING_TITLE } from "../lib/subscriptionWarning";
-import type { TurnedOn } from "../lib/shareStart";
+import type { Program, TurnedOn } from "../lib/shareStart";
 import ShareStart from "./ShareStart.svelte";
 import SharingWindow from "./SharingWindow.svelte";
 
@@ -39,7 +38,7 @@ async function press(id: string) {
 const TIMES = { everyMs: 10, forMs: 100 };
 const never = (): Promise<OfferView> => new Promise(() => {});
 
-async function start(turnOn: (own: boolean) => Promise<TurnedOn>, askAtOnce: boolean) {
+async function start(turnOn: (program?: Program) => Promise<TurnedOn>, askAtOnce: boolean) {
   const calls = vi.fn(turnOn);
   const onOn = vi.fn();
   mounted.push(
@@ -56,11 +55,11 @@ describe("Share your agent, opened by Turn sharing on", () => {
   it("presses its own button once by itself, sending nothing about the question's text", async () => {
     const { calls } = await start(async () => ({ on: true }), true);
     expect(calls).toHaveBeenCalledTimes(1);
-    expect(calls.mock.calls[0]).toEqual([false]);
+    expect(calls.mock.calls[0]).toEqual([]);
     expect(q("share-start-starting")).not.toBeNull();
   });
 
-  it("opened by What your agent offers, presses nothing: the owner presses its button once", async () => {
+  it("opened by What can friends ask for?, presses nothing: the owner presses its button once", async () => {
     const { calls } = await start(async () => ({ on: true }), false);
     expect(calls).not.toHaveBeenCalled();
     await press("share-start-turn-on");
@@ -95,18 +94,12 @@ describe("Share your agent, opened by Turn sharing on", () => {
     expect(q("share-start-starting")).not.toBeNull();
   });
 
-  it("with a subscription sign-in the order stays: the warning, then Continue asks the second question", async () => {
-    let n = 0;
-    const { calls } = await start(async () => {
-      n += 1;
-      return n === 1 ? { on: false, own: { providers: ["anthropic_claude"] } } : { on: true };
-    }, true);
-    expect(document.body.textContent).toContain(SUBSCRIPTION_WARNING_TITLE);
-    expect(calls.mock.calls).toEqual([[false]]);
-    const cont = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
-    cont!.click();
-    await settle();
-    expect(calls.mock.calls).toEqual([[false], [true]]);
+  it("asks once with no subscription box and no second question", async () => {
+    const { calls } = await start(async () => ({ on: true }), true);
+    expect(calls.mock.calls).toEqual([[]]);
+    expect(document.body.textContent).not.toContain("Use an API key instead");
+    expect(q("sub-warning")).toBeNull();
+    expect(q("share-start-starting")).not.toBeNull();
   });
 });
 

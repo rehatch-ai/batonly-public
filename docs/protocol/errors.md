@@ -199,10 +199,10 @@ Warnings B's connector reports to B and nobody else. They never block serving, a
 
 | Code | Params | Where | Meaning |
 | --- | --- | --- | --- |
-| `subscription_login_warning` | `provider` | B's connector log once the runtime is ready (`batonly-connector: warning: subscription_login_warning {provider=openai_codex}: ...`), `batonly connector doctor` (`WARN  Model login`, with the fix "use an API key for the shared agent's model, or accept that shared tasks use your personal subscription"; `--json` has `"code"` and `"params"`), and when B turns on starter tasks | A model login the shared agent's turns can use (its primary model or a fallback, any credential the runtime can rotate to) is B's personal subscription, whose terms may not allow serving other people (#525). "Sharer pays" (Mode 1) and starter tasks are still allowed. Never set in Mode 2, where the model is the loopback proxy. The Claude Code refusal (#52) is separate |
+| `subscription_login_warning` | `provider` | No longer emitted to owners (item 2456): internal detection remains in `connector doctor` (`SKIP`/`PASS` only, never a `WARN`), connector logs (`not checked` diagnostics only), and tooling, but the app, doctor, logs, starter-task notes and `grant.preview` show no subscription warning. The protocol code and its `provider` values stay for compatibility | A model login the shared agent's turns can use (its primary model or a fallback, any credential the runtime can rotate to) is B's personal subscription (#525). "Sharer pays" (Mode 1) and starter tasks are still allowed. Never set in Mode 2, where the model is the loopback proxy. The Claude Code refusal (#52) is separate |
 | `starter_key_failed` | `status` (401, 402 or 403) | B's connector log, `batonly starter status`, the control API's status and warnings, B's app | B's starter key failed: a 401, a 402, or a 403 naming the key limit or a budget, on a starter task's call ([starter-tasks.md § 4.4](starter-tasks.md#44-the-session)). New starter tasks are refused `starter_unavailable` until B fixes the key; shown until cleared. Any other 403 does not set it. The connector's log (`starter_key_failed <status>`) and the grant's audit log carry it too. `starter.resume` clears it |
 | `starter_over_budget` | `per_person_usd`, `daily_budget_usd` | `grant.preview`'s `warnings` (the issue says it in words, for the CLI) | One person's starter tasks on the grant could cost more than B's daily starter budget; the daily budget is the limit |
-| `subscription_login_not_checked` | — | `grant.preview`'s `warnings` | An agent newly gets starter tasks, and whether they would run on a personal subscription login could not be checked (the reasons are in `connector doctor` and B's log) |
+| `subscription_login_not_checked` | — | No longer emitted (item 2456); the check still reports `SKIP Model login` in `connector doctor` and `not checked` diagnostics in B's log | An agent newly gets starter tasks, and whether they would run on a personal subscription login could not be checked |
 | `loaded_skill_never` | `agent_id`, `skills` | `grant.preview`'s `warnings` (B's log, in words, when the grant is issued) | The grant marks `never` a skill the runtime loads for Modes 1 and 2 on that agent, so every Mode 1 and 2 task of this requester for it is refused `skill_denied` (#427) |
 | `loaded_skill_ask` | `agent_id`, `skills` | Same as `loaded_skill_never` | The grant marks `ask` a skill the runtime loads for Modes 1 and 2 on that agent, so each Mode 1 and 2 task of this requester for it waits for B (#427) |
 | `starter_budget_reached` | `day`, `spent_usd` | Same as `starter_key_failed` | Today's starter spend and reservations have reached the daily starter budget ([starter-tasks.md § 7](starter-tasks.md#7-abuse-and-bs-exposure)); new starter tasks are refused `starter_unavailable` until B's next local day or a higher budget; shown until cleared |
@@ -558,14 +558,6 @@ Codes of the app's pairing as the sharer (`sharer_pair.rs`; G4b, G9). C60 (#1461
 | `pair_ended` | none | `pair.decide`: that pairing has ended |
 | `pair_not_asking` | none | `pair.decide`: no words wait for an answer, or they are other words |
 | `pair_cancelled` | none | `pair.state`: the pairing was cancelled (the connector's code) |
-
-## Own-devices codes (app, Phase 2B)
-
-Codes of the app's own-devices confirmation for a subscription sign-in (G21 #1223). The app's own codes; the window words them.
-
-| Code | Params | Meaning |
-| --- | --- | --- |
-| `own_devices_unwritable` | none | `share_own_devices`: the record could not be written in the connector's data folder (the app's own code) |
 
 ## Windows service codes (B only, Phase 2B)
 

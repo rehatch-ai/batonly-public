@@ -16,6 +16,7 @@
     VITALS_SENT_HEADING,
     VITALS_SENT_LIST,
     VITALS_TITLE,
+    VITALS_WHAT_IS_SENT,
     VITALS_YES,
   } from "../lib/vitals";
 
@@ -45,13 +46,16 @@
   <div class="body">
     <h2 id="vitals-title">{VITALS_TITLE}</h2>
     <p>{VITALS_INTRO}</p>
-    <p><strong>{VITALS_SENT_HEADING}</strong></p>
-    <ul data-testid="vitals-list">
-      {#each VITALS_SENT_LIST as line (line)}<li>{line}</li>{/each}
-    </ul>
-    <p data-testid="vitals-never"><strong>{VITALS_NEVER_HEADING}</strong> {VITALS_NEVER}</p>
-    <p data-testid="vitals-ip">{VITALS_IP}</p>
-    <p><button type="button" class="link" onclick={() => void api.openPrivacyNotice().catch(() => {})} data-testid="vitals-notice">{VITALS_NOTICE}</button></p>
+    <details data-testid="vitals-what-is-sent">
+      <summary>{VITALS_WHAT_IS_SENT}</summary>
+      <p><strong>{VITALS_SENT_HEADING}</strong></p>
+      <ul data-testid="vitals-list">
+        {#each VITALS_SENT_LIST as line (line)}<li>{line}</li>{/each}
+      </ul>
+      <p data-testid="vitals-never"><strong>{VITALS_NEVER_HEADING}</strong> {VITALS_NEVER}</p>
+      <p data-testid="vitals-ip">{VITALS_IP}</p>
+      <p><button type="button" class="link" onclick={() => void api.openPrivacyNotice().catch(() => {})} data-testid="vitals-notice">{VITALS_NOTICE}</button></p>
+    </details>
     {#if error}<p class="error" role="alert" data-testid="vitals-error">{error}</p>{/if}
     <div class="row-end">
       <button disabled={busy} onclick={() => void answer(false)} data-testid="vitals-no">{VITALS_NO}</button>
@@ -86,6 +90,15 @@
   }
   h2 {
     font-size: 18px;
+  }
+  summary {
+    cursor: pointer;
+    width: fit-content;
+    text-decoration: underline;
+  }
+  /* The paragraphs and list inside "What is sent" keep the body's spacing when open. */
+  details > * + * {
+    margin-top: 10px;
   }
   ul {
     margin: 0;

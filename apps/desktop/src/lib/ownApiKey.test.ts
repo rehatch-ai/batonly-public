@@ -18,13 +18,10 @@ const view = (over: { runtime?: "openclaw" | "hermes"; subscriptions?: string[] 
 });
 
 describe("the line on the owner's own API key", () => {
-  it("is Dee's words, one line each", () => {
-    expect(OWN_API_KEY_LINE).toBe(
-      "Your first friend's cards are paid with your agent's own API key, and Batonly sets no limit on that. To cap it, set a spending limit where you got the key.",
-    );
-    expect(OWN_API_KEY_LINE_WINDOWS).toBe(
-      "Your friend's cards are paid with your agent's own API key, and Batonly sets no limit on that. To cap it, set a spending limit where you got the key.",
-    );
+  it("is Dee's words for every variant", () => {
+    const words = "Your API key pays for your friend's tasks, with no limit from Batonly. Set one where you got the key.";
+    expect(OWN_API_KEY_LINE).toBe(words);
+    expect(OWN_API_KEY_LINE_WINDOWS).toBe(words);
   });
 
   it("shows on a Mac and on Linux while nobody has access and no AI key for friends is saved", () => {
@@ -51,7 +48,7 @@ describe("the line on the owner's own API key", () => {
     expect(ownApiKeyLine(facts({ runtime: null }), view())).toBeNull();
   });
 
-  it("is one warning at most: not with the subscription warning", () => {
+  it("is one warning at most: not when the check named a subscription", () => {
     expect(ownApiKeyLine(facts(), view({ subscriptions: ["openai_codex"] }))).toBeNull();
     expect(ownApiKeyLine(facts({ windows: true }), view({ subscriptions: ["other_oauth"] }))).toBeNull();
   });

@@ -15,7 +15,7 @@ use crate::settings::Settings;
 /// The version of the beta terms the first-run screen asks about. Bump it
 /// when the terms change: everyone is asked again. The window gets it from
 /// [`terms_status`], not from a copy of its own.
-pub const VERSION: &str = "2026-12-15";
+pub const VERSION: &str = "2027-01-01";
 
 /// The first day (UTC, `YYYY-MM-DD`) [`VERSION`] applies (C78, #1667): the
 /// day the Beta Terms change takes effect. Before it, an owner who
@@ -23,10 +23,10 @@ pub const VERSION: &str = "2026-12-15";
 /// it, the app asks. Set it with [`VERSION`]; the terminal's copy
 /// (`batonly_connector::terms::EFFECTIVE_FROM`) must be the same, and a
 /// test holds them equal.
-pub const EFFECTIVE_FROM: &str = "2026-12-15";
+pub const EFFECTIVE_FROM: &str = "2027-01-01";
 
 /// The version that stands before [`EFFECTIVE_FROM`].
-pub const PREVIOUS_VERSION: &str = "2026-12-08";
+pub const PREVIOUS_VERSION: &str = "2026-12-15";
 
 /// What was accepted, and when (seconds since 1970).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,7 +207,7 @@ mod tests {
         let again = Store::open(dir.path()).get();
         assert!(accepted(&again));
         let a = again.terms.unwrap();
-        assert_eq!(a.version, "2026-12-15");
+        assert_eq!(a.version, "2027-01-01");
         assert!(a.accepted_at > 1_700_000_000);
     }
 
@@ -216,8 +216,8 @@ mod tests {
     /// same file the same way.
     #[test]
     fn the_new_version_applies_from_its_day() {
-        // 2026-12-15 00:00:00 UTC, and the second before.
-        let (apply, before) = (1_797_292_800_u64, 1_797_292_799_u64);
+        // 2027-01-01 00:00:00 UTC, and the second before.
+        let (apply, before) = (1_798_761_600_u64, 1_798_761_599_u64);
         assert_eq!(
             batonly_connector::terms::day_of(apply),
             EFFECTIVE_FROM,
@@ -235,7 +235,7 @@ mod tests {
         assert!(!accepted_at(&previous, apply), "the day itself it asks");
         let early = with(VERSION);
         assert!(accepted_at(&early, before) && accepted_at(&early, apply));
-        for old in ["2026-11-24", "2026-01-01", ""] {
+        for old in ["2026-12-08", "2026-11-24", "2026-01-01", ""] {
             assert!(!accepted_at(&with(old), before), "{old}");
         }
         assert!(!accepted_at(&Settings::default(), before));
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn another_version_asks_again() {
         // The second is what was accepted before the tick box was reworded.
-        for old in ["2026-01-01", "2026-11-24"] {
+        for old in ["2026-12-08", "2026-01-01", "2026-11-24"] {
             let (_d, s) = with_file(&format!(
                 r#"{{"terms":{{"version":"{old}","accepted_at":1}}}}"#
             ));
@@ -274,7 +274,14 @@ mod tests {
 
     #[test]
     fn only_the_current_version_can_be_recorded() {
-        for v in ["", "2026-11-24", "2026-12-08", "2026-12-15 ", "2099-01-01"] {
+        for v in [
+            "",
+            "2026-11-24",
+            "2026-12-08",
+            "2026-12-15",
+            "2027-01-01 ",
+            "2099-01-01",
+        ] {
             let mut s = Settings::default();
             let e = record(&mut s, v).unwrap_err();
             assert_eq!(
@@ -373,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_version_is_the_decided_one() {
-        assert_eq!(VERSION, "2026-12-15");
+        assert_eq!(VERSION, "2027-01-01");
     }
 
     /// C79: the terminal asks about the same version.

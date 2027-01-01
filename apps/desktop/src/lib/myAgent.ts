@@ -28,8 +28,8 @@ export function notSetUpText(runtime: ShareRuntime): string {
 export const LOOKING = "Looking for your agent…";
 export const LOOKING_AFTER_MS = 1000;
 
-export const NO_CARDS = "No cards right now. When a friend passes one, it shows here.";
-export const OFFERS = "What your agent offers";
+export const NO_CARDS = "No tasks yet. Your friend's tasks will show here.";
+export const OFFERS = "Share my agent";
 
 export const OFF_LINE = "Sharing is off. Nobody can pass you a card until you turn it on.";
 export const TURN_ON = "Turn sharing on";
