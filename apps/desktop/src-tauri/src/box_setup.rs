@@ -29,6 +29,7 @@ use batonly_connector::box_skills::{
     AgentHome, AgentKind as SkillsAgentKind, AgentSkills, BoxSkills, SkillRow as SkillsSkillRow,
 };
 use batonly_connector::runtime::acp::find;
+use batonly_sandbox::boxed::probe::ProbeAgent;
 use batonly_sandbox::boxed::{
     BoxError, BoxLauncher, BoxLimits, NoRealBoxLauncher, resolve_box_path,
 };
@@ -487,16 +488,31 @@ impl BoxLauncher for GatedMacLauncher {
 }
 
 fn provider_for(kind: AgentKind, real_home: &Path) -> Result<FileSignInProvider, BoxSignInError> {
-    let (marker, real_settings, sign_in_url) = match kind {
-        AgentKind::ClaudeCode => (".credentials.json", ".claude", "https://claude.ai/login"),
-        AgentKind::Codex => ("codex/auth.json", ".codex", "https://chatgpt.com/"),
+    let (marker, real_settings, sign_in_url, probe_agent) = match kind {
+        AgentKind::ClaudeCode => (
+            ".credentials.json",
+            ".claude",
+            "https://claude.ai/login",
+            ProbeAgent::ClaudeCode,
+        ),
+        AgentKind::Codex => (
+            "codex/auth.json",
+            ".codex",
+            "https://chatgpt.com/",
+            ProbeAgent::Codex,
+        ),
     };
-    FileSignInProvider::new(
+    let provider = FileSignInProvider::new(
         kind.id(),
         kind.id(),
         vec![real_home.join(real_settings)],
         marker,
         sign_in_url,
+    )?;
+    Ok(
+        provider.with_validator(batonly_connector::box_live::boxed_credential_validator(
+            probe_agent,
+        )),
     )
 }
 
@@ -741,7 +757,7 @@ pub async fn box_setup_continue(state: State<'_, BoxSetupState>) -> Result<Setup
 mod tests {
     use std::sync::Arc;
 
-    use batonly_box_setup::fake::{FakeFinder, found_claude};
+    use batonly_box_setup::fake::{FakeFinder, FakeSkills, found_claude};
     use batonly_box_setup::{Blocker, SETUP_RECORD_FILE, SHARING_STEP_WORDS_VERSION, SetupOnce};
     use batonly_sandbox::boxed::fake::FakeBoxLauncher;
     use tempfile::tempdir;
@@ -940,7 +956,9 @@ mod tests {
         let token = "FAKE-TOKEN-setup-adapter-4f9c";
         let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
             folder.join("signin").join(".credentials.json"),
-            format!(r#"{{"token":"{token}"}}"#),
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"refresh-canary"}}}}"#
+            ),
         ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
@@ -959,7 +977,7 @@ mod tests {
         assert_eq!(calls[0].friend_folder, folder.join("work"));
         assert_eq!(calls[0].settings_home, folder.join("home"));
 
-        // The provider sees the marker's existence without reading it.
+        // The provider validates the marker's shape and reports signed in.
         assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
 
         // The real settings are untouched and the token is not in Batonly's
@@ -989,7 +1007,7 @@ mod tests {
             .join(OWNER_FRIEND_ID);
         let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
             folder.join("signin").join("codex").join("auth.json"),
-            r#"{"tokens":{"access_token":"canary"}}"#,
+            r#"{"tokens":{"access_token":"canary","refresh_token":"refresh-canary"}}"#,
         ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
@@ -1006,6 +1024,161 @@ mod tests {
             calls[0].friend_folder.parent().unwrap().join("home")
         );
         assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sign_in_status_requires_usable_tokens_for_both_agents() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let cases = [
+            (
+                AgentKind::ClaudeCode,
+                ".credentials.json",
+                r#"{"claudeAiOauth":{"accessToken":"access","refreshToken":"refresh"}}"#,
+                r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#,
+                r#"{"claudeAiOauth":{"accessToken":"access","refreshToken":""}}"#,
+                "not-json",
+            ),
+            (
+                AgentKind::Codex,
+                "codex/auth.json",
+                r#"{"tokens":{"access_token":"access","refresh_token":"refresh"}}"#,
+                r#"{"tokens":{"access_token":"","refresh_token":""}}"#,
+                r#"{"tokens":{"access_token":"access","refresh_token":""}}"#,
+                "{\"tokens\":{}}",
+            ),
+        ];
+        for (kind, marker_rel, valid, empty, partial, invalid) in cases {
+            let dir = tempdir().unwrap();
+            let root = fs::canonicalize(dir.path()).unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let programs = Arc::new(AgentPrograms::default());
+            programs.record(kind, root.join("bin").join(kind.id()));
+            let launcher = Arc::new(FakeBoxLauncher::new());
+            let sign_in = DesktopSignIn::with_launcher(
+                &data,
+                Some(home.clone()),
+                programs,
+                Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+            );
+            let marker = data
+                .join(SHARING_ROOT_DIR)
+                .join(kind.id())
+                .join(OWNER_FRIEND_ID)
+                .join("signin")
+                .join(marker_rel);
+
+            // Missing, empty, partial and invalid credentials all fail closed
+            // to signed out, so the setup page keeps its Sign in action.
+            assert_eq!(sign_in.state().unwrap(), SignInState::SignedOut, "{kind:?}");
+            for content in [empty, partial, invalid] {
+                write_file(&marker, content);
+                fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(
+                    sign_in.state().unwrap(),
+                    SignInState::SignedOut,
+                    "{kind:?}: {content}"
+                );
+            }
+
+            write_file(&marker, valid);
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(sign_in.state().unwrap(), SignInState::SignedIn, "{kind:?}");
+
+            let real = home
+                .join(if kind == AgentKind::ClaudeCode {
+                    ".claude"
+                } else {
+                    ".codex"
+                })
+                .join(marker.file_name().unwrap());
+            write_file(&real, valid);
+            fs::remove_file(&marker).unwrap();
+            std::os::unix::fs::symlink(&real, &marker).unwrap();
+            assert_eq!(sign_in.state().unwrap(), SignInState::SignedOut, "{kind:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_sign_in_keeps_setup_on_sign_in_until_usable_for_both_agents() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for (kind, marker_rel, empty, valid) in [
+            (
+                AgentKind::ClaudeCode,
+                ".credentials.json",
+                r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#,
+                r#"{"claudeAiOauth":{"accessToken":"access","refreshToken":"refresh"}}"#,
+            ),
+            (
+                AgentKind::Codex,
+                "codex/auth.json",
+                r#"{"tokens":{"access_token":"","refresh_token":""}}"#,
+                r#"{"tokens":{"access_token":"access","refresh_token":"refresh"}}"#,
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let root = fs::canonicalize(dir.path()).unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let programs = Arc::new(AgentPrograms::default());
+            programs.record(kind, root.join("bin").join(kind.id()));
+            let launcher = Arc::new(FakeBoxLauncher::new());
+            let sign_in = Arc::new(DesktopSignIn::with_launcher(
+                &data,
+                Some(home),
+                programs,
+                Arc::clone(&launcher) as Arc<dyn BoxLauncher>,
+            ));
+            let finder = Arc::new(FakeFinder::new(Some(FoundAgent {
+                kind,
+                version: Some(
+                    if kind == AgentKind::ClaudeCode {
+                        "2.1.358"
+                    } else {
+                        "0.180.0"
+                    }
+                    .to_owned(),
+                ),
+                supported: true,
+            })));
+            let skills = Arc::new(FakeSkills::off(&[], root.join("skills-on")));
+            let setup = SetupOnce::new(
+                &data,
+                finder,
+                skills,
+                Arc::clone(&sign_in) as Arc<dyn SignIn>,
+            );
+            setup
+                .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+                .unwrap();
+
+            let marker = data
+                .join(SHARING_ROOT_DIR)
+                .join(kind.id())
+                .join(OWNER_FRIEND_ID)
+                .join("signin")
+                .join(marker_rel);
+            write_file(&marker, empty);
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+            let view = setup.view();
+            assert_eq!(view.sign_in.state, Some(SignInState::SignedOut), "{kind:?}");
+            assert!(view.blockers.contains(&Blocker::SignInRequired), "{kind:?}");
+            assert!(!view.can_continue, "{kind:?}");
+
+            write_file(&marker, valid);
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+            let view = setup.view();
+            assert_eq!(view.sign_in.state, Some(SignInState::SignedIn), "{kind:?}");
+            assert!(
+                !view.blockers.contains(&Blocker::SignInRequired),
+                "{kind:?}"
+            );
+            assert!(view.can_continue, "{kind:?}");
+        }
     }
 
     #[test]
@@ -1039,7 +1212,7 @@ mod tests {
             .join(OWNER_FRIEND_ID);
         let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
             folder.join("signin").join(".credentials.json"),
-            r#"{"token":"setup-flow-canary"}"#,
+            r#"{"claudeAiOauth":{"accessToken":"setup-flow-canary","refreshToken":"refresh-canary"}}"#,
         ));
         let skills = Arc::new(DesktopSkills::with_env(
             &data,
@@ -1108,7 +1281,10 @@ mod tests {
             .join("claude-code")
             .join(OWNER_FRIEND_ID);
         let marker = folder.join("signin").join(".credentials.json");
-        write_file(&marker, r#"{"token":"existing-owner-signin"}"#);
+        write_file(
+            &marker,
+            r#"{"claudeAiOauth":{"accessToken":"existing-owner-signin","refreshToken":"refresh-canary"}}"#,
+        );
         let legacy = serde_json::json!({
             "version": batonly_box_setup::SETUP_RECORD_VERSION,
             "completed": true,
@@ -1170,7 +1346,7 @@ mod tests {
         assert_eq!(launcher.calls().len(), 0, "no fresh sign-in launched");
         assert_eq!(
             fs::read_to_string(&marker).unwrap(),
-            r#"{"token":"existing-owner-signin"}"#
+            r#"{"claudeAiOauth":{"accessToken":"existing-owner-signin","refreshToken":"refresh-canary"}}"#
         );
         let after = record_at(&data);
         assert!(after.complete, "{after:?}");
@@ -1298,7 +1474,7 @@ mod tests {
             .join(OWNER_FRIEND_ID);
         let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
             folder.join("signin").join(".credentials.json"),
-            r#"{"token":"both-agents-claude-canary"}"#,
+            r#"{"claudeAiOauth":{"accessToken":"both-agents-claude-canary","refreshToken":"refresh-canary"}}"#,
         ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
@@ -1344,7 +1520,7 @@ mod tests {
             .join(OWNER_FRIEND_ID);
         let launcher = Arc::new(FakeBoxLauncher::new().with_sign_in_marker(
             folder.join("signin").join("codex").join("auth.json"),
-            r#"{"tokens":{"access_token":"codex-only-canary"}}"#,
+            r#"{"tokens":{"access_token":"codex-only-canary","refresh_token":"refresh-canary"}}"#,
         ));
         let sign_in = DesktopSignIn::with_launcher(
             &data,
