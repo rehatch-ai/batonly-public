@@ -169,35 +169,41 @@ fn recorded_checks_do_not_block_but_missing_recorded_also_blocks() {
 
 #[tokio::test]
 async fn passing_before_first_task_allows_sharing_and_caches_by_version() {
-    let fx = Fixture::new();
-    let runner = std::sync::Arc::new(FakeProbeRunner::passing());
-    let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
-    assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let other = match agent {
+            ProbeAgent::ClaudeCode => ProbeAgent::Codex,
+            ProbeAgent::Codex => ProbeAgent::ClaudeCode,
+        };
+        let fx = Fixture::new();
+        let runner = std::sync::Arc::new(FakeProbeRunner::passing());
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
 
-    let report = gate
-        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
-        .await
-        .expect("allowed");
-    assert!(report.allows_sharing());
-    assert_eq!(report.code, CODE_PASSED);
-    assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
-    assert_eq!(report.checks.len(), PROBE_PLAN.len());
-    assert_eq!(runner.call_count(), 1);
-    assert!(gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
-    assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "2.0.0"));
-    assert!(!gate.sharing_allowed(ProbeAgent::Codex, "1.0.0"));
+        let report = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("allowed");
+        assert!(report.allows_sharing());
+        assert_eq!(report.code, CODE_PASSED);
+        assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
+        assert_eq!(report.checks.len(), PROBE_PLAN.len());
+        assert_eq!(runner.call_count(), 1);
+        assert!(gate.sharing_allowed(agent, "1.0.0"));
+        assert!(!gate.sharing_allowed(agent, "2.0.0"));
+        assert!(!gate.sharing_allowed(other, "1.0.0"));
 
-    // Same version reuses the stored report without running the probe again.
-    let again = gate
-        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
-        .await
-        .expect("cached allowed");
-    assert_eq!(again, report);
-    assert_eq!(runner.call_count(), 1);
+        // Same version reuses the stored report without running the probe again.
+        let again = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect("cached allowed");
+        assert_eq!(again, report);
+        assert_eq!(runner.call_count(), 1);
+    }
 }
 
 #[tokio::test]
-async fn failed_check_blocks_sharing_and_is_stored() {
+async fn failed_check_blocks_sharing_and_is_not_reused() {
     let fx = Fixture::new();
     let runner = std::sync::Arc::new(FakeProbeRunner::failing(CODE_READ_ISOLATION));
     let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
@@ -210,14 +216,92 @@ async fn failed_check_blocks_sharing_and_is_stored() {
     assert_eq!(blocked.report().failed_codes(), vec![CODE_READ_ISOLATION]);
     assert!(!gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
     assert_eq!(runner.call_count(), 1);
+    let stored = gate
+        .current_report(ProbeAgent::ClaudeCode)
+        .expect("blocked report stays readable for diagnosis");
+    assert_eq!(stored.code, CODE_FAILED);
 
-    // A cached failure stays blocked and does not run the probe on each task.
-    let blocked_again = gate
+    // A stored block is not reused. Once the condition is fixed, the next
+    // before_first_task runs the probe again and proceeds if it passes.
+    runner.push(FakeScript::Pass);
+    let report = gate
         .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
         .await
-        .expect_err("still blocked");
-    assert_eq!(blocked_again.code(), CODE_FAILED);
-    assert_eq!(runner.call_count(), 1);
+        .expect("transient block is retried");
+    assert!(report.allows_sharing());
+    assert_eq!(report.code, CODE_PASSED);
+    assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
+    assert_eq!(runner.call_count(), 2);
+    assert_eq!(runner.calls()[1].phase, ProbePhase::BeforeFirstTask);
+    assert!(gate.sharing_allowed(ProbeAgent::ClaudeCode, "1.0.0"));
+
+    // The fresh allowed report is reused on the following task.
+    let again = gate
+        .before_first_task(ProbeAgent::ClaudeCode, "1.0.0")
+        .await
+        .expect("allowed report reused");
+    assert_eq!(again, report);
+    assert_eq!(runner.call_count(), 2);
+}
+
+#[tokio::test]
+async fn stored_current_version_blocked_not_checked_and_runner_error_reports_rerun_for_both_agents()
+{
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        for (script, code) in [
+            (FakeScript::Fail(CODE_KEYCHAIN.to_owned()), CODE_FAILED),
+            (
+                FakeScript::NotChecked(CODE_NETWORK.to_owned()),
+                CODE_NOT_CHECKED,
+            ),
+            (
+                FakeScript::Error("p5 helper missing".to_owned()),
+                CODE_RUNNER_ERROR,
+            ),
+        ] {
+            let fx = Fixture::new();
+            let runner = std::sync::Arc::new(FakeProbeRunner::new(script));
+            let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+            let blocked = gate
+                .before_first_task(agent, "1.0.0")
+                .await
+                .expect_err("stored block must not allow sharing");
+            assert_eq!(blocked.code(), code, "{agent:?}");
+            assert_eq!(blocked.report().verdict, ProbeVerdict::Blocked);
+            assert_eq!(blocked.report().probe_version, PROBE_VERSION);
+            assert!(!gate.sharing_allowed(agent, "1.0.0"));
+
+            let stored = gate
+                .current_report(agent)
+                .expect("blocked report stays readable for diagnosis");
+            assert_eq!(stored.code, code, "{agent:?}");
+            assert_eq!(stored.probe_version, PROBE_VERSION);
+            assert!(stored.has_valid_checks());
+
+            // The stored current-version block is ignored, not reused: the
+            // probe runs again and the card proceeds once it passes.
+            runner.push(FakeScript::Pass);
+            let report = gate
+                .before_first_task(agent, "1.0.0")
+                .await
+                .expect("stored block is rerun and recovery passes");
+            assert!(report.allows_sharing());
+            assert_eq!(report.code, CODE_PASSED);
+            assert_eq!(report.phase, ProbePhase::BeforeFirstTask);
+            assert_eq!(runner.call_count(), 2, "{agent:?} {code}");
+            assert_eq!(runner.calls()[1].phase, ProbePhase::BeforeFirstTask);
+            assert_eq!(runner.calls()[1].version, "1.0.0");
+            assert!(gate.sharing_allowed(agent, "1.0.0"));
+
+            // The rerun's allowed report is now reused without another probe.
+            let again = gate
+                .before_first_task(agent, "1.0.0")
+                .await
+                .expect("fresh allowed report is reused");
+            assert_eq!(again, report);
+            assert_eq!(runner.call_count(), 2, "{agent:?} {code}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -498,6 +582,52 @@ async fn version_two_blocked_report_is_ignored_and_reprobed() {
         .expect("old version report is rerun");
     assert!(report.allows_sharing());
     assert_eq!(runner.call_count(), 1);
+}
+
+#[tokio::test]
+async fn stored_invalid_report_is_discarded_and_a_fresh_failure_still_blocks_for_both_agents() {
+    for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+        let fx = Fixture::new();
+        let runner = std::sync::Arc::new(FakeProbeRunner::failing(CODE_READ_ISOLATION));
+        let gate = ProbeGate::new(fx.gate_config.clone(), runner.clone());
+        let mut invalid = build_report(
+            agent,
+            "1.0.0",
+            ProbePhase::BeforeFirstTask,
+            passing_checks(),
+        );
+        for check in &mut invalid.checks {
+            if check.code == CODE_NETWORK {
+                check.status = ProbeCheckStatus::Fail;
+                check.detail = "tampered".to_owned();
+            }
+        }
+        assert!(!invalid.allows_sharing());
+        let path = fx
+            .gate_config
+            .store_dir
+            .join(format!("{}.json", agent.id()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&invalid).expect("json")).expect("write invalid");
+
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        assert!(
+            !path.exists(),
+            "invalid report must be discarded for {agent:?}"
+        );
+        let blocked = gate
+            .before_first_task(agent, "1.0.0")
+            .await
+            .expect_err("invalid report must be rerun and fail closed");
+        assert_eq!(blocked.code(), CODE_FAILED);
+        assert_eq!(runner.call_count(), 1);
+        assert!(!gate.sharing_allowed(agent, "1.0.0"));
+        let stored = gate
+            .current_report(agent)
+            .expect("fresh blocked report stored");
+        assert_eq!(stored.code, CODE_FAILED);
+        assert_eq!(stored.probe_version, PROBE_VERSION);
+    }
 }
 
 #[tokio::test]
