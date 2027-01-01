@@ -241,6 +241,91 @@ fn an_old_unit_with_baton_data_dir_is_ours_and_rewritten_without_it() {
     assert!(written.contains("--data-dir"));
 }
 
+/// The 0.9.8 format for `s` on `p`: the current text plus the one extra
+/// `BATONLY_DATA_DIR` environment entry 0.9.8 wrote (built here, not with
+/// the production upgrade path, so the test is independent of it).
+fn old_098_unit(s: &ServiceSpec, p: Platform) -> String {
+    let mut env = s.env.clone();
+    env.push((
+        "BATONLY_DATA_DIR".into(),
+        s.data_dir.to_string_lossy().into_owned(),
+    ));
+    env.sort();
+    ServiceSpec {
+        exe: s.exe.clone(),
+        data_dir: s.data_dir.clone(),
+        env,
+    }
+    .render(p)
+}
+
+#[test]
+fn start_and_restart_upgrade_a_098_unit_in_place() {
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let unit = unit_path(p, home.path(), None);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [
+                home.path().to_path_buf(),
+                unit.parent().unwrap().to_path_buf(),
+            ] {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        let old = old_098_unit(&s, p);
+        assert!(old.contains("BATONLY_DATA_DIR"), "{old}");
+        std::fs::write(&unit, &old).unwrap();
+
+        // `start` upgrades the file in place, then starts the service.
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(start(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(
+            written,
+            s.render(p),
+            "start did not upgrade the 0.9.8 unit in place"
+        );
+        assert!(!written.contains("BATONLY_DATA_DIR"));
+        assert!(
+            e.log.iter().any(|l| l.contains("0.9.8 format")),
+            "{:?}",
+            e.log
+        );
+
+        // `restart` upgrades a 0.9.8 unit too (write it again fresh).
+        std::fs::write(&unit, &old).unwrap();
+        let mut fake = match p {
+            Platform::Launchd => Fake {
+                failing: vec![GUI_T.into(), USER_T.into()],
+                ..Fake::default()
+            },
+            Platform::Systemd => Fake::default().then(SD_SHOW, &[sd("loaded", "inactive")]),
+            Platform::Windows => unreachable!(),
+        };
+        let mut e = env(p, home.path(), &mut fake);
+        assert_eq!(restart(&mut e, data.path()).unwrap(), Action::Started);
+        let written = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(
+            written,
+            s.render(p),
+            "restart did not upgrade the 0.9.8 unit in place"
+        );
+    }
+}
+
 #[test]
 fn systemd_unit_text() {
     let u = spec().systemd_unit();
