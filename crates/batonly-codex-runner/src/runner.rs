@@ -1115,6 +1115,8 @@ fn prepare_credential_link(target: &Path, settings_home: &Path) -> Result<(), Ru
                 if friend_newer {
                     let bytes = fs::read(&auth)
                         .map_err(|e| RunnerError::io("reading per-friend credential", e))?;
+                    validate_codex_auth_bytes(&bytes)
+                        .map_err(|e| RunnerError::io("validating recovered credential", e))?;
                     atomic_write_0600(target, &bytes)
                         .map_err(|e| RunnerError::io("updating sharing credential", e))?;
                 }
@@ -1165,6 +1167,8 @@ fn sync_credential_after(target: &Path, settings_home: &Path) -> Result<(), Runn
         Ok(meta) if meta.is_file() => {
             let bytes =
                 fs::read(&auth).map_err(|e| RunnerError::io("reading refreshed credential", e))?;
+            validate_codex_auth_bytes(&bytes)
+                .map_err(|e| RunnerError::io("validating refreshed credential", e))?;
             atomic_write_0600(target, &bytes)
                 .map_err(|e| RunnerError::io("writing refreshed sharing credential", e))?;
             fs::remove_file(&auth)
@@ -1181,6 +1185,45 @@ fn sync_credential_after(target: &Path, settings_home: &Path) -> Result<(), Runn
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(RunnerError::io("checking per-friend credential", e)),
     }
+}
+
+fn validate_codex_auth_bytes(bytes: &[u8]) -> io::Result<()> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refreshed auth is not valid JSON: {error}"),
+        )
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "refreshed auth top level is not an object",
+        ));
+    };
+    let tokens = object
+        .get("tokens")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "refreshed auth has no tokens object",
+            )
+        })?;
+    let access = tokens
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let refresh = tokens
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if access.is_empty() && refresh.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "refreshed auth has empty tokens",
+        ));
+    }
+    Ok(())
 }
 
 fn symlink_points_to(link: &Path, target: &Path) -> bool {

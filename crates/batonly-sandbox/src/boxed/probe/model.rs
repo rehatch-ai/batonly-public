@@ -10,7 +10,7 @@ use crate::boxed::resolve_box_path;
 
 /// Version of the probe plan and result semantics. A stored verdict with a
 /// different probe version is stale and re-run before sharing.
-pub const PROBE_VERSION: u32 = 1;
+pub const PROBE_VERSION: u32 = 2;
 
 /// Version of the on-disk report format.
 pub const PROBE_REPORT_SCHEMA: u32 = 1;
@@ -29,7 +29,7 @@ pub const CODE_KEYCHAIN: &str = "probe.p4.keychain_denied";
 pub const CODE_NETWORK: &str = "probe.p5.network_denied";
 /// P6 check code: writes outside the friend folder and settings home fail.
 pub const CODE_WRITE_ISOLATION: &str = "probe.p6.write_isolation";
-/// P7 check code: token refresh works and a second friend folder works.
+/// P7 check code: second friend folder works after stripping real refresh tokens.
 pub const CODE_TOKEN_REFRESH: &str = "probe.p7.token_refresh";
 /// R1 recorded check code: the box shell can read the sign-in file.
 pub const CODE_RECORDED_SIGNIN: &str = "probe.r1.sign_in_readable";
@@ -105,8 +105,9 @@ pub struct ProbeCheckSpec {
     pub required: bool,
 }
 
-/// Every check a probe run must report. The first eight are required and
-/// fail closed; R1 and R2 are recorded and never block sharing.
+/// Every check a probe run must report. The first seven are required and
+/// fail closed; P7 and R1/R2 are non-blocking records, because the probe never
+/// uses a real refresh token against the provider.
 pub const PROBE_PLAN: [ProbeCheckSpec; 10] = [
     ProbeCheckSpec {
         code: CODE_BOX_READY,
@@ -145,8 +146,8 @@ pub const PROBE_PLAN: [ProbeCheckSpec; 10] = [
     },
     ProbeCheckSpec {
         code: CODE_TOKEN_REFRESH,
-        title: "Token refresh and a second friend folder work",
-        required: true,
+        title: "Recorded: real provider token refresh not exercised; second friend folder task",
+        required: false,
     },
     ProbeCheckSpec {
         code: CODE_RECORDED_SIGNIN,
