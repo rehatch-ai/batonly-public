@@ -387,6 +387,21 @@ impl RuntimeAdapter for BoxAdapter {
         Ok(())
     }
 
+    async fn erase_friend_sessions(
+        &self,
+        peer: &DeviceId,
+        _session_keys: &[String],
+        _whole_peer: bool,
+    ) -> Result<(), AdapterError> {
+        let friend_id = peer.as_str();
+        self.tasks.erase_friend(friend_id).await.map_err(|error| {
+            AdapterError::Protocol(format!("box task erase failed: {}", error.code()))
+        })?;
+        crate::box_live::erase_friend_box_sessions(&self.config.box_data_dir, friend_id)
+            .map_err(AdapterError::Protocol)?;
+        Ok(())
+    }
+
     fn file_limits(&self) -> Option<FileLimits> {
         Some(files::limits(
             false,

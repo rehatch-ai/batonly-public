@@ -22,10 +22,17 @@
 //!   copy is purged at once (at an unpair by the copies' unpair, at the end of
 //!   access here), not kept `after_expiry_days`; the card of a friend let in
 //!   by a link says so ([`LINK_FRIEND_AFTER_EXPIRY_DAYS`]).
+//! - the boxed runtime: the friend's box task history and run folder (task
+//!   records, results and work folders) through [`crate::daemon::box_tasks::BoxTasks::erase_friend`],
+//!   and their per-task settings folders under `box-sessions/<agent>/<friend_id>`
+//!   for both supported agents; an active task is stopped and waited for
+//!   before anything is removed. Owner-level box data (sharing sign-in,
+//!   switched-on skills and probe reports) stays.
 //!
 //! The runtime's part is noted first ([`ERASE_SESSIONS`]) and done by the
 //! expiry pass, which retries it until it works: an unpair holds `grant_ops`
-//! and does not wait on the runtime.
+//! and does not wait on the runtime. The boxed task and session part is tried
+//! at once here too, and left in the same note for retry if it cannot finish.
 //!
 //! Not an exit: a revoke (`batonly grant revoke`) keeps the friend's cards for
 //! the 30 days (O17), a key rotation moves the friend to their new key, and
@@ -238,6 +245,20 @@ impl Shared {
             }
         );
         self.note_session_erase(peer, found.session_keys, whole_peer);
+        if self.runtime_kind == "boxed" || self.box_tasks.is_some() {
+            let r =
+                tokio::time::timeout(SESSIONS_WAIT, self.erase_box_friend(peer, &[], whole_peer))
+                    .await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => batonly_core::elog!(
+                    "batonly-connector: {peer}'s boxed task data and sessions are not erased yet ({e}); tried again with a growing wait"
+                ),
+                Err(_) => batonly_core::elog!(
+                    "batonly-connector: {peer}'s boxed task data and sessions are not erased yet (the runtime did not answer in time); tried again with a growing wait"
+                ),
+            }
+        }
         batonly_core::elog!(
             "batonly-connector: {peer}'s cards are erased ({}){}",
             match exit {
@@ -290,6 +311,63 @@ impl Shared {
         }
     }
 
+    /// Erase the boxed runtime's per-friend task data and session settings
+    /// for `peer`. For the boxed adapter, its own erase does the task folder,
+    /// history and session folders; when the daemon also has a box task
+    /// service, erase that too, and for non-boxed runtimes with box task data
+    /// remove the session folders under the canonical box root.
+    async fn erase_box_friend(
+        &self,
+        peer: &DeviceId,
+        session_keys: &[String],
+        whole_peer: bool,
+    ) -> Result<(), String> {
+        let mut first_error = None;
+        if self.runtime_kind == "boxed"
+            && let Err(e) = self
+                .adapter
+                .erase_friend_sessions(peer, session_keys, whole_peer)
+                .await
+            && first_error.is_none()
+        {
+            first_error = Some(format!("boxed runtime erase: {e}"));
+        }
+        if let Err(e) = self.erase_box_tasks_and_sessions(peer).await
+            && first_error.is_none()
+        {
+            first_error = Some(e);
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Erase the daemon box task service's per-friend data and, for a
+    /// non-boxed runtime, the per-friend session folders under the canonical
+    /// box root. The boxed adapter erases its own session folders with its
+    /// own task service; this removes the daemon's second task service data
+    /// as well and stays safe if it is the one holding the active task.
+    async fn erase_box_tasks_and_sessions(&self, peer: &DeviceId) -> Result<(), String> {
+        let friend_id = peer.as_str();
+        let mut first_error = None;
+        if let Some(tasks) = &self.box_tasks
+            && let Err(e) = tasks.erase_friend(friend_id).await
+        {
+            first_error = Some(format!("box task erase: {}", e.code()));
+        }
+        if first_error.is_none() && self.runtime_kind != "boxed" && self.box_tasks.is_some() {
+            match crate::box_paths::resolve_box_root(&self.data_dir) {
+                Ok(root) => {
+                    if let Err(e) = crate::box_live::erase_friend_box_sessions(&root, friend_id) {
+                        first_error = Some(e);
+                    }
+                }
+                Err(e) => {
+                    first_error = Some(format!("box data root: {}", e.code()));
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     /// The runtime part of the erases noted ([`ERASE_SESSIONS`]): each
     /// friend's sessions deleted, the note dropped once that worked. A
     /// failure (or no answer within [`SESSIONS_WAIT`]) is tried again with a
@@ -315,18 +393,29 @@ impl Shared {
             }
             // Paired again since: that pairing's sessions are its own.
             let whole_peer = p.whole_peer && self.sealer.peer(&peer).is_none();
-            let r = tokio::time::timeout(
-                SESSIONS_WAIT,
-                self.adapter
-                    .erase_friend_sessions(&peer, &p.session_keys, whole_peer),
-            )
+            let boxed = self.runtime_kind == "boxed" || self.box_tasks.is_some();
+            let r = tokio::time::timeout(SESSIONS_WAIT, async {
+                // The boxed adapter's erase also handles its box task data and
+                // session folders.
+                let adapter_result = self
+                    .adapter
+                    .erase_friend_sessions(&peer, &p.session_keys, whole_peer)
+                    .await
+                    .map_err(|e| e.to_string());
+                let box_result = if boxed {
+                    self.erase_box_tasks_and_sessions(&peer).await
+                } else {
+                    Ok(())
+                };
+                adapter_result.and(box_result)
+            })
             .await;
             let e = match r {
                 Ok(Ok(())) => {
                     let _ = wire.delete_meta_if(&key, &v);
                     continue;
                 }
-                Ok(Err(e)) => e.to_string(),
+                Ok(Err(e)) => e,
                 Err(_) => "the runtime did not answer in time".to_owned(),
             };
             p.tries = p.tries.saturating_add(1);
