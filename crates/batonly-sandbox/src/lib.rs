@@ -21,6 +21,8 @@
 pub mod boxed;
 pub mod egress;
 pub mod msb;
+#[cfg(unix)]
+pub mod process_tree;
 pub mod pull;
 pub mod spec;
 pub mod ssh;
