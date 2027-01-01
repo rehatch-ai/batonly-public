@@ -34,7 +34,6 @@ const view = (over: Partial<OfferView> = {}): OfferView => ({
   name: "Sam",
   nameFrom: "chosen",
   keySaved: false,
-  toolProfileRemoved: false,
   subscriptions: [],
   ...over,
 });

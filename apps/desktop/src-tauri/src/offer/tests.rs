@@ -17,7 +17,6 @@ fn setup(runtime: &'static str) -> Setup {
         runtime,
         agent: "shared-hermes-pc".into(),
         key_saved: false,
-        tool_profile_removed: false,
     }
 }
 
@@ -124,12 +123,10 @@ fn the_name_line_says_where_the_name_comes_from() {
 #[test]
 fn who_pays_is_told_from_the_setup_and_the_last_check() {
     let list = map(json!({"skills": []}));
-    let mut s = setup("openclaw");
-    s.tool_profile_removed = true;
+    let s = setup("openclaw");
     let v = view_of(&list, None, &s, &["openai_codex".to_owned()]);
     assert_eq!(v["runtime"], "openclaw");
     assert_eq!(v["keySaved"], false);
-    assert_eq!(v["toolProfileRemoved"], true);
     assert_eq!(v["subscriptions"], json!(["openai_codex"]));
     let mut s = setup("hermes");
     s.key_saved = true;

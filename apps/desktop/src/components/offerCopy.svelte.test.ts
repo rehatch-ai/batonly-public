@@ -407,7 +407,6 @@ describe("on the offer screen", () => {
       name: "Sam",
       nameFrom: "computer",
       keySaved: false,
-      toolProfileRemoved: false,
       subscriptions: [],
       ...over,
     };

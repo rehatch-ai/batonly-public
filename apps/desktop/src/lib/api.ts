@@ -362,7 +362,6 @@ export type OfferView = {
   name: string | null;
   nameFrom: "chosen" | "computer" | "none";
   keySaved: boolean;
-  toolProfileRemoved: boolean;
   subscriptions: string[];
 };
 

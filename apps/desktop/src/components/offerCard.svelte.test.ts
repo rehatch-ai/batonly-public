@@ -68,7 +68,6 @@ function base(c: Card | null = card()): OfferView {
     name: "Sam",
     nameFrom: "computer",
     keySaved: false,
-    toolProfileRemoved: false,
     subscriptions: [],
   };
 }

@@ -53,7 +53,6 @@ function base(over: Partial<OfferView> = {}): OfferView {
     name: "Sam",
     nameFrom: "computer",
     keySaved: false,
-    toolProfileRemoved: false,
     subscriptions: [],
     ...over,
   };
@@ -372,7 +371,7 @@ describe("the one line under Copy invite link", () => {
     for (const c of mounted) void unmount(c);
     mounted = [];
     document.body.innerHTML = "";
-    await open(fake(base({ runtime: "openclaw", toolProfileRemoved: true, subscriptions: ["openai_codex"] })));
+    await open(fake(base({ runtime: "openclaw", subscriptions: ["openai_codex"] })));
     expect(text("offer-last-line")).toBe(
       "Friends' tasks use your AI account. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );

@@ -45,7 +45,6 @@ fn run(facts: Facts, answer: Answer, check_ok: bool, log: &Log) -> Result<Value,
 const NEW: Facts = Facts {
     set_up: false,
     taken: Taken::No,
-    paired: false,
     long: false,
 };
 
@@ -113,7 +112,6 @@ fn a_set_up_place_is_not_made_again() {
     let facts = Facts {
         set_up: true,
         taken: Taken::By("shared-agent".to_owned()),
-        paired: true,
         long: false,
     };
     let r = run(facts, Answer::Yes, true, &log).unwrap();

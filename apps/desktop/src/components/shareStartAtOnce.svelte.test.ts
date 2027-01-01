@@ -137,7 +137,6 @@ describe("the press by itself is used once per window", () => {
       name: null,
       nameFrom: "none",
       keySaved: false,
-      toolProfileRemoved: false,
       subscriptions: [],
     });
     const facts = vi.spyOn(api.api, "offerInviteFacts").mockResolvedValue({

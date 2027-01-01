@@ -44,11 +44,10 @@ fn run(
     (r, asked.into_inner().unwrap(), ran.into_inner().unwrap())
 }
 
-fn facts(set_up: bool, paired: bool, long: bool) -> Facts {
+fn facts(set_up: bool, long: bool) -> Facts {
     Facts {
         set_up,
         taken: Taken::No,
-        paired,
         long,
     }
 }
@@ -86,12 +85,12 @@ fn the_longer_text_is_only_for_a_first_setup_asked_at_once() {
 #[test]
 fn every_new_setup_asks_first_at_once_or_not() {
     for long in [false, true] {
-        let (r, asked, ran) = run(facts(false, false, long), Answer::Yes, &PASS());
+        let (r, asked, ran) = run(facts(false, long), Answer::Yes, &PASS());
         assert_eq!(r.unwrap(), json!({"on": true}));
         assert_eq!(ran, ["ask", "create", "check", "install"], "long {long}");
         assert_eq!(asked.len(), 1);
         for answer in [Answer::No, Answer::TooFast, Answer::Busy] {
-            let (r, _, ran) = run(facts(false, false, long), answer, &PASS());
+            let (r, _, ran) = run(facts(false, long), answer, &PASS());
             assert!(r.is_err(), "long {long}");
             assert_eq!(ran, ["ask"], "nothing made after a no (long {long})");
         }
@@ -103,7 +102,7 @@ fn every_new_setup_asks_first_at_once_or_not() {
 #[test]
 fn a_set_up_place_checks_then_asks() {
     let (r, asked, ran) = run(
-        facts(true, false, true),
+        facts(true, true),
         Answer::Yes,
         &json!({"ok": false, "checks": [{"code": "x", "status": "fail"}]}),
     );
@@ -114,7 +113,7 @@ fn a_set_up_place_checks_then_asks() {
         "a failed check asks nothing and installs nothing"
     );
     assert_eq!(asked, Vec::<String>::new());
-    let (r, asked, ran) = run(facts(true, false, true), Answer::Yes, &PASS());
+    let (r, asked, ran) = run(facts(true, true), Answer::Yes, &PASS());
     assert_eq!(r.unwrap(), json!({"on": true}));
     assert_eq!(ran, ["check", "ask", "install"]);
     assert_eq!(asked.len(), 1);
@@ -124,7 +123,7 @@ fn a_set_up_place_checks_then_asks() {
 #[test]
 fn a_subscription_sign_in_asks_once_and_installs() {
     let sub = json!({"ok": true, "checks": [{"code": "subscription_login_warning", "status": "warn", "params": {"provider": "openai_codex"}}]});
-    let (r, asked, ran) = run(facts(true, false, false), Answer::Yes, &sub);
+    let (r, asked, ran) = run(facts(true, false), Answer::Yes, &sub);
     assert_eq!(r.unwrap(), json!({"on": true}));
     assert_eq!(ran, ["check", "ask", "install"]);
     assert_eq!(asked, [BACK_ON_NOBODY_WORDS]);
