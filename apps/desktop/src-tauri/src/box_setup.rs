@@ -757,7 +757,9 @@ pub async fn box_setup_continue(state: State<'_, BoxSetupState>) -> Result<Setup
 mod tests {
     use std::sync::Arc;
 
-    use batonly_box_setup::fake::{FakeFinder, FakeSkills, found_claude};
+    #[cfg(unix)]
+    use batonly_box_setup::fake::FakeSkills;
+    use batonly_box_setup::fake::{FakeFinder, found_claude};
     use batonly_box_setup::{Blocker, SETUP_RECORD_FILE, SHARING_STEP_WORDS_VERSION, SetupOnce};
     use batonly_sandbox::boxed::fake::FakeBoxLauncher;
     use tempfile::tempdir;
