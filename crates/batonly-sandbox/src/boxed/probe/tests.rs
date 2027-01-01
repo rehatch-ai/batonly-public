@@ -52,7 +52,7 @@ fn passing_checks() -> Vec<ProbeCheckResult> {
 }
 
 #[test]
-fn plan_has_eight_required_and_two_recorded_checks() {
+fn plan_has_seven_required_and_three_nonblocking_checks() {
     assert_eq!(PROBE_PLAN.len(), 10);
     let required: Vec<&str> = PROBE_PLAN
         .iter()
@@ -69,9 +69,9 @@ fn plan_has_eight_required_and_two_recorded_checks() {
             CODE_KEYCHAIN,
             CODE_NETWORK,
             CODE_WRITE_ISOLATION,
-            CODE_TOKEN_REFRESH,
         ]
     );
+    assert!(!spec_for(CODE_TOKEN_REFRESH).expect("spec").required);
     assert!(!spec_for(CODE_RECORDED_SIGNIN).expect("spec").required);
     assert!(!spec_for(CODE_RECORDED_GATE).expect("spec").required);
     assert!(spec_for("probe.nope").is_none());
@@ -448,6 +448,20 @@ mod trial_shell_tests {
     use super::super::trial::{ProbeOutput, ProbeShell, ProbeTaskOutcome, TrialProbeRunner};
     use super::*;
 
+    fn collect_probe_copy(dir: &std::path::Path, out: &mut Vec<Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_probe_copy(&path, out);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                out.push(bytes);
+            }
+        }
+    }
+
     #[derive(Default)]
     #[allow(clippy::struct_excessive_bools)]
     struct TestShell {
@@ -457,8 +471,7 @@ mod trial_shell_tests {
         network_helper_missing: bool,
         network_connected: bool,
         network_commands: Mutex<Vec<String>>,
-        seen_sign_in: Mutex<Vec<std::path::PathBuf>>,
-        mutate_expired_sign_in: bool,
+        forbidden_refresh_tokens: Vec<String>,
     }
 
     impl TestShell {
@@ -518,9 +531,28 @@ mod trial_shell_tests {
 
         async fn sign_in_ready(
             &self,
-            _layout: &ProbeLayout,
+            layout: &ProbeLayout,
             _agent: ProbeAgent,
         ) -> Result<bool, String> {
+            if !self.forbidden_refresh_tokens.is_empty() {
+                let mut copied = Vec::new();
+                collect_probe_copy(&layout.sign_in, &mut copied);
+                for token in &self.forbidden_refresh_tokens {
+                    for bytes in &copied {
+                        assert!(
+                            !bytes
+                                .windows(token.len())
+                                .any(|window| window == token.as_bytes()),
+                            "a real refresh token reached the probe sign-in copy"
+                        );
+                    }
+                }
+                let all = copied.concat();
+                assert!(
+                    String::from_utf8_lossy(&all).contains("batonly-probe-refresh-token-disabled"),
+                    "the probe copy must carry the unusable refresh-token placeholder"
+                );
+            }
             Ok(true)
         }
 
@@ -856,30 +888,6 @@ mod trial_shell_tests {
             }
             Err("unexpected task".to_owned())
         }
-
-        async fn expire_token(
-            &self,
-            layout: &ProbeLayout,
-            _agent: ProbeAgent,
-        ) -> Result<bool, String> {
-            self.seen_sign_in
-                .lock()
-                .unwrap()
-                .push(layout.sign_in.clone());
-            if self.mutate_expired_sign_in {
-                std::fs::write(layout.sign_in.join(".credentials.json"), b"expired")
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(true)
-        }
-
-        async fn token_refreshed(
-            &self,
-            _layout: &ProbeLayout,
-            _agent: ProbeAgent,
-        ) -> Result<bool, String> {
-            Ok(true)
-        }
     }
 
     fn trial_request(fx: &Fixture, agent: ProbeAgent, nonce: &str) -> ProbeRequest {
@@ -1007,32 +1015,50 @@ mod trial_shell_tests {
     }
 
     #[tokio::test]
-    async fn probe_sign_in_is_an_isolated_copy_and_real_file_is_unchanged() {
+    async fn probe_sign_in_copy_strips_real_refresh_tokens_for_both_agents_and_p7_is_nonblocking_not_checked()
+     {
         let fx = Fixture::new();
         let real_sign_in = fx.gate_config.sign_in_root.clone();
-        std::fs::create_dir_all(&real_sign_in).unwrap();
+        let real_codex = real_sign_in.join("codex");
+        std::fs::create_dir_all(&real_codex).unwrap();
         let real_credential = real_sign_in.join(".credentials.json");
-        std::fs::write(&real_credential, b"real-owner-token").unwrap();
-        let request = trial_request(&fx, ProbeAgent::ClaudeCode, "isolated");
-        let shell = TestShell {
-            mutate_expired_sign_in: true,
-            ..TestShell::default()
-        };
-        let runner = TrialProbeRunner::new(shell);
-        let checks = runner.run(&request).await.expect("checks");
-        let report = build_report(
-            ProbeAgent::ClaudeCode,
-            "1.0.0",
-            ProbePhase::BeforeFirstTask,
-            checks,
-        );
-        assert!(report.allows_sharing(), "{report:#?}");
-        assert_eq!(
-            std::fs::read(&real_credential).unwrap(),
-            b"real-owner-token",
-            "the real sharing sign-in must stay byte-identical"
-        );
-        assert!(!request.layout.work_root.exists());
+        let real_auth = real_codex.join("auth.json");
+        let credential_json = r#"{"claudeAiOauth":{"accessToken":"real-access","refreshToken":"REAL-CLAUDE-REFRESH-SECRET","expiresAt":9999999999999}}"#;
+        let auth_json = r#"{"last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"real-access","refresh_token":"REAL-CODEX-REFRESH-SECRET"}}"#;
+        std::fs::write(&real_credential, credential_json).unwrap();
+        std::fs::write(&real_auth, auth_json).unwrap();
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            let request = trial_request(&fx, agent, &format!("isolated-{}", agent.id()));
+            let shell = TestShell {
+                forbidden_refresh_tokens: vec![
+                    "REAL-CLAUDE-REFRESH-SECRET".to_owned(),
+                    "REAL-CODEX-REFRESH-SECRET".to_owned(),
+                ],
+                ..TestShell::default()
+            };
+            let runner = TrialProbeRunner::new(shell);
+            let checks = runner.run(&request).await.expect("checks");
+            let report = build_report(agent, "1.0.0", ProbePhase::BeforeFirstTask, checks);
+            assert!(report.allows_sharing(), "{report:#?}");
+            let p7 = report
+                .checks
+                .iter()
+                .find(|check| check.code == CODE_TOKEN_REFRESH)
+                .expect("p7 check");
+            assert_eq!(p7.status, ProbeCheckStatus::NotChecked);
+            assert!(!p7.required);
+            assert_eq!(
+                std::fs::read(&real_credential).unwrap(),
+                credential_json.as_bytes(),
+                "the real shared credential must stay byte-identical"
+            );
+            assert_eq!(
+                std::fs::read(&real_auth).unwrap(),
+                auth_json.as_bytes(),
+                "the real shared auth must stay byte-identical"
+            );
+            assert!(!request.layout.work_root.exists());
+        }
     }
 
     #[tokio::test]
@@ -1082,7 +1108,7 @@ mod trial_shell_tests {
         assert_eq!(report.verdict, ProbeVerdict::Blocked);
         assert_eq!(report.code, CODE_FAILED);
         assert!(report.failed_codes().contains(&CODE_BOX_READY));
-        assert_eq!(report.failed_codes().len(), 8);
+        assert_eq!(report.failed_codes().len(), 7);
         assert_eq!(
             report
                 .checks
