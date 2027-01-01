@@ -1119,7 +1119,7 @@ printf 'ok
             .expect("friend b task");
         assert!(outcome_b.ok, "friend b task failed: {}", outcome_b.log);
         let seen_b: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(layout.settings_b.join("p7-seen.json")).unwrap(),
+            &std::fs::read_to_string(layout.settings_b.join("home").join("p7-seen.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(
