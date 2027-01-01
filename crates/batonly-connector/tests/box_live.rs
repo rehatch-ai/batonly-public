@@ -479,7 +479,7 @@ mod common;
 #[cfg(target_os = "macos")]
 mod real_path_e2e {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -502,6 +502,91 @@ mod real_path_e2e {
     const CLAUDE_REFRESH: &str = "REAL-CLAUDE-REFRESH-MUST-NOT-COPY";
     const CODEX_REFRESH: &str = "REAL-CODEX-REFRESH-MUST-NOT-COPY";
     const FRIEND_NOTE: &str = "BATONLY-E2E friend note: bring the blue folder.";
+
+    struct TempKeychain {
+        path: PathBuf,
+        original_list: Vec<String>,
+        original_default: Option<String>,
+    }
+
+    impl TempKeychain {
+        fn new(root: &Path) -> Self {
+            use std::process::Command;
+            let path = root.join(format!("batonly-e2e-{}.keychain-db", std::process::id()));
+            let run = |args: &[&str]| -> std::process::Output {
+                Command::new("/usr/bin/security")
+                    .args(args)
+                    .output()
+                    .expect("run security")
+            };
+            let parse_paths = |out: &std::process::Output| -> Vec<String> {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|line| line.trim().trim_matches('"').to_owned())
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            };
+            let original_list = parse_paths(&run(&["list-keychains", "-d", "user"]));
+            let original_default = {
+                let out = run(&["default-keychain", "-d", "user"]);
+                parse_paths(&out).into_iter().next()
+            };
+            let path_text = path.to_string_lossy().into_owned();
+            for args in [
+                vec!["create-keychain", "-p", "batonly-e2e", path_text.as_str()],
+                vec!["unlock-keychain", "-p", "batonly-e2e", path_text.as_str()],
+                vec!["set-keychain-settings", "-lut", "21600", path_text.as_str()],
+            ] {
+                let out = run(&args);
+                assert!(
+                    out.status.success(),
+                    "security {:?} failed: {}",
+                    args,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let mut search = vec!["list-keychains", "-d", "user", "-s"];
+            search.push(path_text.as_str());
+            let out = run(&search);
+            assert!(
+                out.status.success(),
+                "security list-keychains failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let out = run(&["default-keychain", "-d", "user", "-s", path_text.as_str()]);
+            assert!(
+                out.status.success(),
+                "security default-keychain failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Self {
+                path,
+                original_list,
+                original_default,
+            }
+        }
+    }
+
+    impl Drop for TempKeychain {
+        fn drop(&mut self) {
+            use std::process::Command;
+            let path_text = self.path.to_string_lossy().into_owned();
+            if !self.original_list.is_empty() {
+                let mut args: Vec<&str> = vec!["list-keychains", "-d", "user", "-s"];
+                args.extend(self.original_list.iter().map(String::as_str));
+                let _ = Command::new("/usr/bin/security").args(args).output();
+            }
+            if let Some(default) = &self.original_default {
+                let _ = Command::new("/usr/bin/security")
+                    .args(["default-keychain", "-d", "user", "-s", default])
+                    .output();
+            }
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain", &path_text])
+                .output();
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 
     fn write_exec(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt as _;
@@ -645,6 +730,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
     async fn real_path_probe_card_result_and_erase_for_both_agents() {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();
+        let _keychain = TempKeychain::new(&root);
         let fixed_peer: DeviceId = "_BgVrUQAQABSoFL7u3fE4uRoh1nd585rFQanIXZMFt4"
             .parse()
             .unwrap();
@@ -780,13 +866,14 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
             );
             let handle = adapter.submit(a).await.unwrap();
             let done = wait_terminal(&adapter, &handle).await;
-            assert_eq!(
-                done.state,
-                RuntimeState::Completed,
-                "{} card task failed: {:?}",
-                probe_agent.id(),
-                done.message
-            );
+            if done.state != RuntimeState::Completed {
+                let report = live.probes().current_report(probe_agent);
+                panic!(
+                    "{} card task failed: {:?}; probe report: {report:#?}",
+                    probe_agent.id(),
+                    done.message
+                );
+            }
             assert!(
                 artifacts_text(&done).contains(BOX_ANSWER_PREFIX),
                 "{} answer artifact: {:?}",
