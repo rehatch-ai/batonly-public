@@ -78,7 +78,6 @@
     "allow-share-openclaw-saved",
     "allow-share-hermes-set",
     "allow-share-hermes-saved",
-    "allow-share-own-devices",
     "allow-vitals-status",
     "allow-vitals-set",
     "allow-vitals-reset-id",
