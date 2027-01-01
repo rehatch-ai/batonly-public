@@ -473,6 +473,37 @@ describe("set sharing up again (G27)", () => {
     await press("sub-warning-continue");
     expect(api.keepSharing).toHaveBeenCalledWith(true);
   });
+  it.each([
+    ["codex", "0.180.0"],
+    ["claude-code", "2.1.358"],
+  ])("after Turn sharing off then on, a boxed check for %s answers and enables Turn sharing on; only a real failure disables it", async (_agent, version) => {
+    const passAnswer: ShareCheck = {
+      ok: true,
+      checks: [
+        { check: "Connector", status: "pass" },
+        { check: "Box setup", status: "pass", code: "runtime_release", params: { runtime: "boxed", version, status: "reviewed" } },
+      ],
+    };
+    checked(passAnswer);
+    await openAgain(undefined, undefined, { atCheck: true });
+    expect(shareSetupApi.check).toHaveBeenCalledTimes(1);
+    expect(onCheck()).toBe(true);
+    expect(q("share-check-empty")).toBeNull();
+    expect(text("share-check-result")).toBe("Everything is ready.");
+    expect(btn("again-continue").disabled).toBe(false);
+    expect(api.keepSharing).not.toHaveBeenCalled();
+    // A real failure disables Turn sharing on; Check again after it answers enables it again.
+    checked({ ok: false, checks: [{ check: "Box setup", status: "fail" }] });
+    await press("again-check-again");
+    expect(shareSetupApi.check).toHaveBeenCalledTimes(2);
+    expect(btn("again-continue").disabled).toBe(true);
+    checked(passAnswer);
+    await press("again-check-again");
+    expect(shareSetupApi.check).toHaveBeenCalledTimes(3);
+    expect(q("share-check-empty")).toBeNull();
+    expect(text("share-check-result")).toBe("Everything is ready.");
+    expect(btn("again-continue").disabled).toBe(false);
+  });
   it("opened at the check, a check still running says to press Check again (#1490)", async () => {
     vi.spyOn(shareSetupApi, "check").mockRejectedValue({ code: "share_check_busy" });
     await openAgain(undefined, undefined, { atCheck: true });
