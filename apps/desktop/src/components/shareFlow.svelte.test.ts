@@ -476,12 +476,12 @@ describe("set sharing up again (G27)", () => {
   it.each([
     ["codex", "0.180.0"],
     ["claude-code", "2.1.358"],
-  ])("after Turn sharing off then on, a boxed check for %s answers and enables Turn sharing on; only a real failure disables it", async (_agent, version) => {
+  ])("after Turn sharing off then on, a boxed check for %s answers and enables Turn sharing on; only a real failure disables it", async (_agent, _version) => {
     const passAnswer: ShareCheck = {
       ok: true,
       checks: [
         { check: "Connector", status: "pass" },
-        { check: "Box setup", status: "pass", code: "runtime_release", params: { runtime: "boxed", version, status: "reviewed" } },
+        { check: "Box setup", status: "pass", code: "box_setup_complete", params: {} },
       ],
     };
     checked(passAnswer);

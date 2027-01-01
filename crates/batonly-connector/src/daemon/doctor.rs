@@ -301,6 +301,7 @@ pub const CODES: &[&str] = &[
     super::config::SHARED_OPENCLAW_MODEL_DOCTOR_CODE,
     OPENCLAW_NO_ACCOUNT,
     RUNTIME_RELEASE,
+    BOX_SETUP_COMPLETE,
     PEER_KEY_UNUSABLE,
     OLD_ID_NOT_PURGED,
     MODEL_KEY_FILE_OUTSIDE_DATA_FOLDER,
@@ -321,11 +322,14 @@ pub const CODES: &[&str] = &[
 ];
 
 /// The code of the runtime-release checks ("Hermes release", "OpenClaw
-/// release", "Box setup" pass) in `--json`, with `runtime` (`hermes`,
-/// `openclaw`, `boxed`), `version` ([`release_param`]) and `status` (one
-/// of [`RELEASE_REVIEWED`], [`RELEASE_UNREVIEWED_ALLOWED`],
-/// [`RELEASE_UNREVIEWED_REFUSED`]).
+/// release") in `--json`, with `runtime` (`hermes`, `openclaw`), `version`
+/// ([`release_param`]) and `status` (one of [`RELEASE_REVIEWED`],
+/// [`RELEASE_UNREVIEWED_ALLOWED`], [`RELEASE_UNREVIEWED_REFUSED`]).
 pub const RUNTIME_RELEASE: &str = "runtime_release";
+/// A completed box setup (`Box setup`, `PASS`, no params). The boxed
+/// agents' versions are not reviewed by Batonly, so this line only says
+/// the setup is complete.
+pub const BOX_SETUP_COMPLETE: &str = "box_setup_complete";
 /// [`RUNTIME_RELEASE`] `status`: a release Batonly reviewed (a pass).
 pub const RELEASE_REVIEWED: &str = "reviewed";
 /// [`RUNTIME_RELEASE`] `status`: not reviewed, served because B opted in
@@ -991,22 +995,18 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
 }
 
 /// The boxed runtime's check: a completed setup is a passing
-/// `runtime_release` line (as OpenClaw's and Hermes's are), so the app's
-/// `share_check` always has a coded line to answer with; its version is
-/// the agent version saved at setup completion.
+/// `box_setup_complete` line, so the app's `share_check` always has a
+/// coded line to answer with without claiming Batonly reviewed the boxed
+/// agent's version.
 fn boxed_setup_check(
     checked: Result<crate::box_paths::BoxSetup, crate::box_paths::BoxSetupError>,
 ) -> Check {
     match checked {
-        Ok(setup) => release_code(
-            Check::pass(
-                "Box setup",
-                format!("{} setup is complete", setup.agent.id()),
-            ),
-            "boxed",
-            setup.version.as_deref().unwrap_or("unknown"),
-            RELEASE_REVIEWED,
-        ),
+        Ok(setup) => Check::pass(
+            "Box setup",
+            format!("{} setup is complete", setup.agent.id()),
+        )
+        .with_code(BOX_SETUP_COMPLETE, Vec::new()),
         Err(e) => Check::fail(
             "Box setup",
             e.code(),
@@ -2805,9 +2805,9 @@ mod tests {
         assert_eq!(status(Some(&install), true), Status::Warn);
     }
 
-    /// A completed box setup for either agent has a coded pass line, so
-    /// `share_check` answers with a line the app keeps and the check can
-    /// pass; a missing setup still fails.
+    /// A completed box setup for either agent has a neutral coded pass
+    /// line, so `share_check` answers with a line the app keeps and the
+    /// check can pass; a missing setup still fails.
     #[test]
     fn a_boxed_setup_check_has_its_code_for_both_agents() {
         use crate::box_paths::{BoxSetup, BoxSetupError};
@@ -2823,14 +2823,9 @@ mod tests {
             }));
             assert_eq!(c.status, Status::Pass);
             assert_eq!(c.name, "Box setup");
-            assert_eq!(
-                release_params(&c),
-                vec![
-                    ("runtime", "boxed".to_owned()),
-                    ("version", version.to_owned()),
-                    ("status", "reviewed".to_owned()),
-                ]
-            );
+            assert_eq!(c.code.as_ref().map(|k| k.code), Some(BOX_SETUP_COMPLETE));
+            assert!(c.code.as_ref().is_some_and(|k| k.params.is_empty()));
+            let _ = version;
         }
         let c = boxed_setup_check(Err(BoxSetupError::Missing));
         assert_eq!(c.status, Status::Fail);
