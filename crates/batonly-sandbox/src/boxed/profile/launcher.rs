@@ -2671,6 +2671,10 @@ env | sort > '{}'\n\
                 helper_profile.contains(&helper.display().to_string()),
                 "probe helper profile must allow its exact program: {helper_profile}"
             );
+            assert!(
+                helper_profile.contains("(require-not (literal"),
+                "probe helper profile must narrow the app-launcher deny to the exact helper: {helper_profile}"
+            );
             assert_eq!(prepared_helper.command.args[2], helper.as_os_str());
             assert_eq!(
                 &prepared_helper.command.args[3..],

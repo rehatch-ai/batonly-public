@@ -372,15 +372,32 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         }
     };
 
-    let (probe_helper_exec_rule, probe_helper_read_rule) = match &request.probe_helper_program {
-        Some(helper) => {
-            let helper_q = quote_path(helper)?;
-            (
+    let probe_helper_quoted = request
+        .probe_helper_program
+        .as_deref()
+        .map(quote_path)
+        .transpose()?;
+    let (probe_helper_exec_rule, probe_helper_exec_after_deny, probe_helper_read_rule) =
+        match &probe_helper_quoted {
+            Some(helper_q) => (
                 format!("    (literal {helper_q})"),
+                format!("(allow process-exec\n    (literal {helper_q})\n)"),
                 format!("    (literal {helper_q})"),
-            )
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+    // The production app bundle lives under /Applications, which the profile
+    // denies for process execution as an app-launcher safeguard. A probe-only
+    // helper is the one exact binary exempted from that denial; every other
+    // program under /Applications stays denied, and ordinary task profiles
+    // keep the unmodified subpath denial.
+    let applications_deny_rules = match &probe_helper_quoted {
+        Some(helper_q) => format!(
+            "    (require-all\n        (subpath \"/Applications\")\n        (require-not (literal {helper_q}))\n    )\n    (require-all\n        (subpath \"/System/Applications\")\n        (require-not (literal {helper_q}))\n    )"
+        ),
+        None => {
+            "    (subpath \"/Applications\")\n    (subpath \"/System/Applications\")".to_owned()
         }
-        None => (String::new(), String::new()),
     };
 
     let profile = format!(
@@ -423,9 +440,9 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
     (literal "/usr/bin/sftp")
     (literal "/usr/bin/pbcopy")
     (literal "/usr/bin/pbpaste")
-    (subpath "/Applications")
-    (subpath "/System/Applications")
+{applications_deny_rules}
 )
+{probe_helper_exec_after_deny}
 (deny appleevent-send)
 (deny lsopen)
 
@@ -564,7 +581,9 @@ pub fn render_profile(request: &ProfileRequest) -> Result<String, BoxError> {
         agent_exec_rules = agent_exec_rules.join("\n"),
         agent_read_rules = agent_read_rules.join("\n"),
         probe_helper_exec_rule = probe_helper_exec_rule,
+        probe_helper_exec_after_deny = probe_helper_exec_after_deny,
         probe_helper_read_rule = probe_helper_read_rule,
+        applications_deny_rules = applications_deny_rules,
         friend_q = friend_q,
         settings_q = settings_q,
         signin_q = signin_q,
@@ -935,6 +954,53 @@ mod tests {
         assert!(!trial_meta.contains("(literal \"/etc\")"));
         assert!(!profile.contains("/dev/ttys"));
         assert!(!profile.contains(".codex/bin"));
+    }
+
+    #[test]
+    fn probe_helper_under_applications_is_the_only_app_exec_exception() {
+        let helper = "/Applications/Batonly.app/Contents/MacOS/batonly";
+        let mut with_helper = request(ProfileAgent::ClaudeCode);
+        with_helper.probe_helper_program = Some(helper.into());
+        let profile = render_profile(&with_helper).unwrap();
+        let exec_allow = block(&profile, "(allow process-exec", "(allow signal");
+        assert!(
+            exec_allow.contains(&format!("(literal \"{helper}\")")),
+            "helper exact executable must be allowed: {exec_allow}"
+        );
+        let read_allow = block(&profile, "(allow file-read*", "(allow file-read-metadata");
+        assert!(
+            read_allow.contains(&format!("(literal \"{helper}\")")),
+            "helper exact executable must be readable: {read_allow}"
+        );
+        let deny_exec = block(&profile, "(deny process-exec", "(deny appleevent-send)");
+        assert!(
+            deny_exec.contains(&format!("(require-not (literal \"{helper}\"))")),
+            "Applications deny must exempt only the exact helper: {deny_exec}"
+        );
+        assert!(
+            profile.contains(&format!(
+                "(allow process-exec\n    (literal \"{helper}\")\n)"
+            )),
+            "the probe-only helper must be allowed after the app-launcher deny"
+        );
+        assert!(
+            !deny_exec.contains("\n    (subpath \"/Applications\")\n"),
+            "Applications must not be re-allowed: {deny_exec}"
+        );
+        assert!(
+            deny_exec.contains("(require-all"),
+            "Applications deny must be filtered, not removed: {deny_exec}"
+        );
+        assert!(
+            deny_exec.contains("(subpath \"/Applications\")"),
+            "the Applications subpath remains denied except for the helper"
+        );
+
+        let ordinary = render_profile(&request(ProfileAgent::ClaudeCode)).unwrap();
+        let ordinary_deny = block(&ordinary, "(deny process-exec", "(deny appleevent-send)");
+        assert!(ordinary_deny.contains("(subpath \"/Applications\")"));
+        assert!(!ordinary_deny.contains("require-not"));
+        assert!(!ordinary.contains(helper));
     }
 
     #[test]
