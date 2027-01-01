@@ -641,7 +641,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::similar_names)]
     async fn real_path_probe_card_result_and_erase_for_both_agents() {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();

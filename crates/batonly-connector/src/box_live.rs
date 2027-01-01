@@ -622,7 +622,7 @@ impl LiveDaemonRunner {
 /// The per-friend, per-task root under the canonical box sessions tree:
 /// `<box_root>/box-sessions/<agent>/<friend>/<task>`. Its `settings` folder
 /// is the task's settings home and its sibling `sessions` folder is the
-/// launcher's private session root, so the two never overlap and erase_friend
+/// launcher's private session root, so the two never overlap and `erase_friend`
 /// removes both with the friend folder.
 fn task_dirs_at(
     app_dir: &Path,
