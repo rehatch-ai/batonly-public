@@ -60,7 +60,7 @@ function base(over: Partial<BoxSetupView> = {}): BoxSetupView {
     skills_error: null,
     sign_in: { state: "signed_out", error: null },
     accepted: false,
-    words_version: 1,
+    words_version: 2,
     blockers: ["not_accepted", "sign_in_required"],
     can_continue: false,
     completed: null,
@@ -172,7 +172,7 @@ function ready(): BoxSetupView {
 describe("setup once screen", () => {
   it("shows the exact approved sharing-step words and tick, with skills off by default", async () => {
     expect(SHARING_STEP_WORDS).toBe(
-      "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.",
+      "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.",
     );
     expect(SHARING_STEP_TICK).toBe("I understand, and I choose to share.");
     await open();
@@ -215,7 +215,7 @@ describe("setup once screen", () => {
     const f = await open();
     press(q("box-setup-tick"));
     await settle();
-    expect(f.accept).toHaveBeenCalledWith(true, 1);
+    expect(f.accept).toHaveBeenCalledWith(true, 2);
     expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
     expect(q("box-setup-tick-failed")).toBeNull();
 
@@ -357,13 +357,13 @@ describe("setup once screen", () => {
     expect(q("box-setup-skills-retry")).not.toBeNull();
   });
 
-  it("rechecks an untested update without signing in again or changing the owner’s choices", async () => {
+  it("rechecks an unreadable installation without signing in again or changing the owner’s choices", async () => {
     const f = await open(fake(base({
       agent: { kind: "codex", version: "0.181.0", supported: false },
       accepted: true,
     })));
-    expect(text("box-setup-agent-unsupported")).toContain("Codex 0.180.0");
-    expect(text("box-setup-agent-unsupported")).toContain("update Batonly");
+    expect(text("box-setup-agent-unsupported")).toContain("Codex 0.181.0");
+    expect(text("box-setup-agent-unsupported")).toContain("Check the installation");
     expect(q("box-setup-sign-in-button")).toBeNull();
     expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(true);
     f.read.mockResolvedValueOnce({

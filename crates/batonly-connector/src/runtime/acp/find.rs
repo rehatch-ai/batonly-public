@@ -46,7 +46,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use batonly_sandbox::boxed::{boxed_version_from_output, supports_boxed_version};
+use batonly_sandbox::boxed::boxed_version_from_output;
 use serde::Serialize;
 
 /// The lowest Claude Code version Batonly serves (2.1.358 was the version
@@ -584,8 +584,8 @@ pub(crate) fn read_version_for(
             crate::runtime::hermes::version::run_within(c, &format!("{name} --version"), wait)?;
         let version =
             parse_output(&out).ok_or_else(|| format!("{name} --version gave no version"))?;
-        let boxed_supported = boxed_version_from_output(agent.id(), &out)
-            .is_some_and(|v| v == version && supports_boxed_version(agent.id(), v));
+        let boxed_supported =
+            boxed_version_from_output(agent.id(), &out).is_some_and(|v| v == version);
         Ok((version, boxed_supported))
     };
     let out = run();
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(found.len(), 4, "{found:?}");
         assert_eq!(
             found.iter().map(|f| f.boxed_supported).collect::<Vec<_>>(),
-            [false, true, false, false]
+            [true, true, true, true]
         );
         assert_eq!(found[0].program, path_program);
         assert_eq!(found[0].version.as_deref(), Some("2.1.359"));

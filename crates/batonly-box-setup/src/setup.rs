@@ -16,14 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 /// The exact sharing-step words approved by the owner (used by X10).
-pub const SHARING_STEP_WORDS: &str = "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
+pub const SHARING_STEP_WORDS: &str = "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.";
 
 /// The exact tick text approved by the owner (used by X10).
 pub const SHARING_STEP_TICK: &str = "I understand, and I choose to share.";
 
 /// The version of the approved sharing-step words and tick text. An
 /// acceptance made for another version is refused.
-pub const SHARING_STEP_WORDS_VERSION: u32 = 1;
+pub const SHARING_STEP_WORDS_VERSION: u32 = 2;
 
 /// The saved completion record's format version.
 pub const SETUP_RECORD_VERSION: u32 = 1;
@@ -447,17 +447,17 @@ impl SetupOnce {
     #[must_use]
     pub fn saved_status(&self) -> Option<(AgentKind, Option<String>, bool)> {
         let record = self.completed_record().ok()??;
-        let ready = self.is_current(&record);
-        Some((record.agent, record.agent_version, ready))
+        let live = self.current_version(&record);
+        let ready = live.is_some();
+        Some((record.agent, live.or(record.agent_version), ready))
     }
 
-    fn is_current(&self, record: &SetupRecord) -> bool {
+    fn current_version(&self, record: &SetupRecord) -> Option<String> {
         record
             .program
             .as_deref()
             .and_then(validate_program)
             .and_then(|program| self.finder.saved_version(record.agent, Path::new(&program)))
-            .is_some_and(|version| Some(version) == record.agent_version)
     }
 
     /// Recheck the saved program before reporting setup complete.
@@ -465,8 +465,14 @@ impl SetupOnce {
     pub fn view(&self) -> SetupView {
         match load_record(&self.state_dir) {
             Err(error) => self.blocked_by_record(&error),
-            Ok(Some(record)) if self.is_current(&record) => Self::completed_view(&record),
-            Ok(Some(record)) => self.partial_view(Some(&record)),
+            Ok(Some(mut record)) => {
+                if let Some(version) = self.current_version(&record) {
+                    record.agent_version = Some(version);
+                    Self::completed_view(&record)
+                } else {
+                    self.partial_view(Some(&record))
+                }
+            }
             Ok(None) => self.partial_view(None),
         }
     }
@@ -603,7 +609,10 @@ impl SetupOnce {
 
     fn editable_record(&self) -> Result<Option<SetupRecord>, SetupError> {
         let saved = self.completed_record()?;
-        if saved.as_ref().is_some_and(|record| self.is_current(record)) {
+        if saved
+            .as_ref()
+            .is_some_and(|record| self.current_version(record).is_some())
+        {
             return Err(SetupError::AlreadyComplete);
         }
         Ok(saved)
@@ -719,8 +728,12 @@ impl SetupOnce {
     /// [`SetupError::SaveFailed`] when the record cannot be written.
     pub fn continue_setup(&self) -> Result<SetupView, SetupError> {
         let existing = self.completed_record()?;
-        if let Some(record) = existing.as_ref().filter(|r| self.is_current(r)) {
-            return Ok(Self::completed_view(record));
+        if let Some(record) = existing.as_ref()
+            && let Some(version) = self.current_version(record)
+        {
+            let mut current = record.clone();
+            current.agent_version = Some(version);
+            return Ok(Self::completed_view(&current));
         }
         let legacy = existing.is_some();
         let agent = self.required_agent(existing.as_ref())?;
@@ -816,6 +829,14 @@ fn load_record(state_dir: &Path) -> Result<Option<SetupRecord>, SetupError> {
         return Ok(None);
     }
     Ok(Some(record))
+}
+
+/// Require the existing sharing tick for the current warning, agent and program.
+/// Agent updates at the same path do not change the owner's choice.
+#[must_use]
+pub fn sharing_acknowledged(root: &Path, agent: &str, program: &Path) -> bool {
+    matches!(load_record(root), Ok(Some(record)) if record.agent.id() == agent
+        && record.program.as_deref().map(Path::new) == Some(program))
 }
 
 fn save_record(state_dir: &Path, record: &SetupRecord) -> Result<(), SetupError> {

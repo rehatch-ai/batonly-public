@@ -580,7 +580,7 @@ impl SignIn for DesktopSignIn {
 }
 
 /// Check only the saved program without opening skills or sign-in. A missing
-/// or untested program returns the saved agent with `needs_finish` set.
+/// or unreadable program returns the saved agent with `needs_finish` set.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoxSetupRecord {
     /// Whether setup is complete for boxed sharing (including `program`).
@@ -793,7 +793,8 @@ mod tests {
         );
         let original = fs::read(root.join(SETUP_RECORD_FILE)).unwrap();
         write_fake_agent_program(&program, "codex-cli 0.181.0");
-        assert!(record_at(&root).needs_finish);
+        assert_eq!(record_at(&root).version.as_deref(), Some("0.181.0"));
+        assert!(!record_at(&root).needs_finish);
         fs::remove_file(&program).unwrap();
         assert!(record_at(&root).needs_finish);
         assert_eq!(fs::read(root.join(SETUP_RECORD_FILE)).unwrap(), original);
@@ -1349,7 +1350,9 @@ mod tests {
             skills,
             Arc::clone(&sign_in) as Arc<dyn SignIn>,
         );
-        setup.set_accepted(true, 1).unwrap();
+        setup
+            .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+            .unwrap();
         let view = setup.view();
         assert!(!view.complete);
         assert!(!view.can_continue);
@@ -1388,25 +1391,25 @@ mod tests {
         assert_eq!(found.version.as_deref(), Some("2.1.358"));
         assert!(found.supported);
 
-        // Older versions are found and reported as unsupported.
+        // Boxed eligibility does not apply the generic version minimum.
         std::fs::write(&program, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n").unwrap();
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.version.as_deref(), Some("2.1.357"));
-        assert!(!found.supported);
+        assert!(found.supported);
     }
 
     #[cfg(unix)]
     #[test]
-    fn tested_install_wins_and_saved_codex_recovers_without_switching_to_claude() {
+    fn readable_install_wins_and_saved_codex_recovers_without_switching_to_claude() {
         use batonly_box_setup::fake::FakeSignIn;
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let first = root.join("first");
         let second = root.join("second");
         let codex = second.join("codex");
-        write_fake_agent_program(&first.join("codex"), "codex-cli 0.181.0");
+        write_fake_agent_program(&first.join("codex"), "unknown");
         write_fake_agent_program(&codex, "codex-cli 0.180.0");
-        write_fake_agent_program(&first.join("claude"), "2.1.359 (Claude Code)");
+        write_fake_agent_program(&first.join("claude"), "unknown");
         let programs = Arc::new(AgentPrograms::default());
         let finder = Arc::new(DesktopAgentFinder::with_dirs_and_programs(
             root.join("scratch"),
@@ -1431,7 +1434,7 @@ mod tests {
         let record = root.join(SETUP_RECORD_FILE);
         let before = fs::read(&record).unwrap();
         write_fake_agent_program(&first.join("claude"), "2.1.358 (Claude Code)");
-        write_fake_agent_program(&codex, "codex-cli 0.182.0");
+        write_fake_agent_program(&codex, "unknown");
         let blocked = setup.view();
         assert_eq!(blocked.blockers, [Blocker::AgentNotSupported]);
         assert_eq!(

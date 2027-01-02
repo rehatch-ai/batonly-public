@@ -47,7 +47,7 @@ approval_policy = \"never\"\n\
 sandbox_mode = \"danger-full-access\"\n\
 project_doc_max_bytes = 0\n";
 
-/// Parse only the boxed CLI's own version banner. Check support separately.
+/// Parse the CLI banner for probe invalidation without a version floor or pin.
 #[must_use]
 pub fn boxed_version_from_output<'a>(agent: &str, output: &'a str) -> Option<&'a str> {
     let version = match agent {
@@ -64,16 +64,6 @@ pub fn boxed_version_from_output<'a>(agent: &str, output: &'a str) -> Option<&'a
         == 3
         && parts.next().is_none())
     .then_some(version)
-}
-
-/// Builds covered by the boxed launch and tool inventory contract tests.
-/// Generic agent detection has a separate minimum-version rule.
-#[must_use]
-pub fn supports_boxed_version(agent: &str, version: &str) -> bool {
-    matches!(
-        (agent, version),
-        ("claude" | "claude-code", "2.1.358") | ("codex", "0.180.0")
-    )
 }
 
 /// Provider hosts Claude Code may reach through the gate.

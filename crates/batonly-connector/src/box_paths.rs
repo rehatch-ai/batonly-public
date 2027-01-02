@@ -31,11 +31,11 @@ use crate::runtime::acp::find;
 ///
 /// # Errors
 ///
-/// Refuses missing, disallowed, unreadable and untested installations.
+/// Refuses missing, disallowed, unreadable and unrecognized installations.
 pub fn boxed_version(agent: find::Agent, program: &Path, scratch: &Path) -> Result<String, String> {
     let unavailable = || {
         format!(
-            "Sharing paused. Restore a tested {} install and retry sharing setup, or update Batonly.",
+            "Sharing paused. Check the {} installation and retry sharing setup.",
             agent.id()
         )
     };
@@ -588,7 +588,11 @@ pub fn read_setup_record(box_root: &Path) -> SetupRecordInfo {
             AgentKind::Codex => find::Agent::Codex,
         };
         let scratch = box_root.join("agent-version-check");
-        if !boxed_version(agent, program, &scratch).is_ok_and(|v| Some(v) == info.version) {
+        if batonly_box_setup::sharing_acknowledged(box_root, agent.id(), program)
+            && let Ok(version) = boxed_version(agent, program, &scratch)
+        {
+            info.version = Some(version);
+        } else {
             info.program = None;
         }
     }
@@ -648,14 +652,16 @@ mod tests {
     }
 
     fn setup_json(program: &str) -> String {
-        format!(
-            "{{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\",\"program\":{}}}",
-            serde_json::Value::String(program.to_owned())
-        )
+        serde_json::json!({
+            "version":1, "completed":true, "agent":"claude-code", "agent_version":"2.1.358", "program":program,
+            "words_version":batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+            "words":batonly_box_setup::SHARING_STEP_WORDS,
+            "tick":batonly_box_setup::SHARING_STEP_TICK
+        }).to_string()
     }
 
     #[test]
-    fn live_version_check_refuses_an_update_or_wrong_banner_and_recovers_in_place() {
+    fn live_version_check_accepts_updates_refuses_wrong_banner_and_recovers_in_place() {
         use std::os::unix::fs::PermissionsExt as _;
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();
@@ -670,15 +676,12 @@ mod tests {
         let check = || boxed_version(find::Agent::Codex, &program, &scratch);
         install("codex-cli 0.180.0");
         assert_eq!(check().unwrap(), "0.180.0");
-        for banner in [
-            "codex-cli 0.181.0",
-            "codex-cli 0.180.0-beta",
-            "other 0.180.0",
-            "unknown",
-        ] {
+        install("codex-cli 0.181.0");
+        assert_eq!(check().unwrap(), "0.181.0");
+        for banner in ["codex-cli 0.180.0-beta", "other 0.180.0", "unknown"] {
             install(banner);
             let reason = check().unwrap_err();
-            assert!(reason.contains("update Batonly"));
+            assert!(reason.contains("retry sharing setup"));
             assert!(!reason.contains(root.to_str().unwrap()));
         }
         fs::remove_file(&program).unwrap();
@@ -703,9 +706,10 @@ mod tests {
         let updated = read_setup_record(&root);
         assert!(updated.complete);
         assert_eq!(updated.agent, Some(AgentKind::ClaudeCode));
-        assert!(updated.program.is_none());
+        assert_eq!(updated.program.as_ref(), Some(&program));
+        assert_eq!(updated.version.as_deref(), Some("2.1.359"));
         fs::remove_file(program).unwrap();
-        assert_eq!(read_setup_record(&root), updated);
+        assert!(read_setup_record(&root).program.is_none());
         assert_eq!(fs::read_to_string(record).unwrap(), original);
     }
 

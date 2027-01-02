@@ -35,5 +35,5 @@ pub use setup::{
     AgentFinder, AgentKind, Blocker, Coded, CompletedView, FindError, FoundAgent,
     SETUP_RECORD_FILE, SETUP_RECORD_VERSION, SHARING_STEP_TICK, SHARING_STEP_WORDS,
     SHARING_STEP_WORDS_VERSION, SetupError, SetupOnce, SetupSkills, SetupView, SignIn, SignInError,
-    SignInState, SignInView, SkillRow, SkillsError,
+    SignInState, SignInView, SkillRow, SkillsError, sharing_acknowledged,
 };

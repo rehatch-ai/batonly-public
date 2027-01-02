@@ -110,7 +110,7 @@ open "$MAC_DIR/Batonly.app"
 
 1. Accept the Terms if asked.
 2. Open the box setup page (sidebar: box setup / first-run box setup): confirm the agent and version from section 0.
-3. Tick the sharing-step box ("I understand, and I choose to share.") and press Continue only after the next steps pass.
+3. Confirm the warning reads “A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust.” Tick the sharing-step box ("I understand, and I choose to share.") and press Continue only after the next steps pass.
 4. Before completing setup, switch on a harmless report skill and leave a second test skill off. Give each a distinct fixed response string in its instructions. The skill folder needs `SKILL.md` with YAML front matter `name` and a one-line `description`; no separate `card.md` is needed: the card name and sentence are drafted from the skill's name, and the connector lists every switched-on skill as a card when the connector starts. Note its name.
 5. Press sign-in and finish the selected agent’s sign-in in the window/box if it is not already signed in. It must reach "signed in". (A real sign-in that already passed should be reused; no second sign-in should be asked for.)
 6. Press Continue. Check `~/.config/batonly/box-setup.json` was written with `"completed": true`, `"agent": "claude-code"`, and `"program"` holding the absolute `claude` path. Confirm `~/.config/batonly/sharing/claude-code/owner/` holds the sharing sign-in and `~/.config/batonly/switched-on/claude-code/` holds only the switched-on skill.
@@ -147,7 +147,7 @@ Pass/Fail: card in with message + file; answer text + one file out on the existi
 
 ## 6. Admission and startup evidence for each agent
 
-Generic detection uses minimum versions. Boxed sharing accepts only builds covered by the launch tests, currently Claude Code 2.1.358 and Codex 0.180.0. Before each task, even with cached admission, the launcher checks the version and settings. An automatic update to another version stops new tasks. Select a tested installation and rerun setup, or update Batonly when it supports the new version. Check detection with both a newer and a tested installation.
+Generic detection uses minimum versions. Boxed sharing has no pinned or minimum version. The versions in section 0 identify the local controls. An update must trigger fresh admission without another tick. With no record or a record from the earlier warning, verify that both a card and direct task submission are blocked until the owner ticks the current warning and completes setup. Confirm no task runs if the CLI rejects mandatory startup controls, even with a cached probe.
 
 Use separate records for signed-in Mac behavior and synthetic controls. The launch checks set and test startup settings. They run separately from the connected turn and cannot attest every later request, deferred dispatch or shell access.
 
@@ -193,7 +193,7 @@ Pass/Fail: report verdict allowed; P2-P6 pass; the first card ran only after a p
 1. In a new browser profile verify the selected card appears and the disabled one is absent. Invoke the selected skill by name and check its fixed response without putting that string in the prompt. Inspect only file names under `box-sessions/<agent>/<friend>/<task>/settings` in the app data folder. Check `skills` for Claude Code and both `codex/skills` and `home/.agents/skills` for Codex. Require the enabled skill and no disabled copy.
 2. Separately request a harmless native web search for a public page. Require a successful native search event and a matching result. Inventory alone, a URL in the answer or a shell lookup is insufficient. Record unavailable evidence as unverified.
 3. Setup hides switches after completion. Use the isolated `boxed_restart` tests below for withdrawal. The fixture changes the stored selection, reloads the card list and stages a new friend’s skills before and after source removal. A stale card or staged copy fails. Do not edit a signed-in store.
-4. With admission cached, make the original test installation unavailable. Confirm the next card is refused before friend input. Install the tested build at another eligible path, retry setup and choose **Continue**. Check the saved path changed. The existing connector still holds its old path. Turn sharing off in **Settings → Sharing**, wait for it to stop, then use **My agent → Turn sharing on**. Confirm a new connector process and a successful card with the old installation still unavailable. Repeat with an untested update and check recovery instructions and refusal.
+4. With admission cached, make the original test installation unavailable. Confirm the next card is refused before friend input. Install the tested build at another eligible path, retry setup and choose **Continue**. Check the saved path changed. The existing connector still holds its old path. Turn sharing off in **Settings → Sharing**, wait for it to stop, then use **My agent → Turn sharing on**. Confirm a new connector process and a successful card with the old installation still unavailable. Repeat with a CLI update in place. Check that a new probe is required and that the existing tick remains valid.
 
 ### Local controls at the same commit
 

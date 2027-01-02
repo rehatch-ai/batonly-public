@@ -44,7 +44,7 @@ use batonly_sandbox::boxed::{
     TaskRunRequest, TaskRunner, resolve_box_path,
 };
 
-use crate::box_paths::{BoxPaths, BoxSetupError, boxed_version};
+use crate::box_paths::{BoxPaths, boxed_version};
 use crate::box_probe::{ClaudeProbeShell, CodexProbeShell};
 use crate::box_skills::{AgentHome, AgentKind, AgentSkills, BoxSkills};
 use crate::daemon::box_task_run::{
@@ -52,6 +52,7 @@ use crate::daemon::box_task_run::{
 };
 use crate::daemon::box_tasks::BoxTaskProbeGate;
 use crate::runtime::acp::find;
+use batonly_box_setup::sharing_acknowledged;
 
 /// Folder under the connector data folder holding the sharing-only sign-in
 /// folders.
@@ -226,17 +227,12 @@ impl BoxLiveConfig {
 /// [`NoRealBoxLauncher`], so every task and probe fails closed.
 #[derive(Clone)]
 pub struct LiveBoxLauncher {
+    setup_root: PathBuf,
     claude: Arc<dyn BoxLauncher>,
     codex: Arc<dyn BoxLauncher>,
 }
 
 impl LiveBoxLauncher {
-    /// Builds the dispatcher from one launcher per agent.
-    #[must_use]
-    pub fn new(claude: Arc<dyn BoxLauncher>, codex: Arc<dyn BoxLauncher>) -> Self {
-        Self { claude, codex }
-    }
-
     fn pick(&self, agent: &str) -> Result<Arc<dyn BoxLauncher>, BoxError> {
         match agent {
             "claude" | "claude-code" => Ok(Arc::clone(&self.claude)),
@@ -266,6 +262,9 @@ impl BoxLauncher for LiveBoxLauncher {
     }
 
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
+        let agent = parse_agent_name(&request.agent.name).map_err(BoxError::Invalid)?;
+        require_sharing_tick(&self.setup_root, agent.id(), &request.agent.program)
+            .map_err(BoxError::Invalid)?;
         let launcher = self.pick(&request.agent.name)?;
         launcher.prepare(request, command)
     }
@@ -552,6 +551,14 @@ fn parse_agent_name(value: &str) -> Result<ProbeAgent, String> {
     }
 }
 
+fn require_sharing_tick(root: &Path, agent: &str, program: &Path) -> Result<(), String> {
+    if sharing_acknowledged(root, agent, program) {
+        Ok(())
+    } else {
+        Err("Sharing paused. Review the warning and complete sharing setup.".into())
+    }
+}
+
 fn setup_agent(app_dir: &Path) -> Option<ProbeAgent> {
     let raw = fs::read_to_string(app_dir.join("box-setup.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -675,6 +682,7 @@ impl DaemonTaskRunner for LiveDaemonRunner {
     async fn wait(&self, request: RunRequest) -> Result<RunnerExit, TaskError> {
         let agent = self.select_agent(request.agent.as_deref())?;
         let program = self.program_for(agent);
+        require_sharing_tick(&self.app_dir, agent.id(), &program).map_err(TaskError::Runner)?;
         let (_task_root, settings_home) = self.task_dirs(agent, &request)?;
         let files = read_input_files(&request.input_dir)?;
         let spec = match agent {
@@ -1108,9 +1116,16 @@ impl LiveBox {
             probe_helper_program.as_deref(),
         )?;
 
+        // Keep the probe launchers separate. Every friend runner, including
+        // direct dispatch, rechecks the recorded choice before preparing the CLI.
+        let launcher: Arc<dyn BoxLauncher> = Arc::new(LiveBoxLauncher {
+            setup_root: config.data_dir.clone(),
+            claude: Arc::clone(&claude.launcher),
+            codex: Arc::clone(&codex.launcher),
+        });
         let claude_runner: Arc<dyn TaskRunner> = Arc::new(
             ClaudeRunner::new(
-                Arc::clone(&claude.launcher),
+                Arc::clone(&launcher),
                 Arc::clone(&claude.gate),
                 Arc::clone(&claude.sign_in),
                 BoxLimits::default(),
@@ -1118,7 +1133,7 @@ impl LiveBox {
             .with_skills(Arc::clone(&claude.skills)),
         );
         let codex_runner: Arc<dyn TaskRunner> = Arc::new(CodexRunner::new(
-            Arc::clone(&codex.launcher),
+            launcher,
             Arc::clone(&codex.gate),
             Arc::clone(&codex.sign_in),
             Arc::clone(&codex.skills),
@@ -1200,11 +1215,15 @@ impl LiveBox {
     #[must_use]
     pub fn both_product_probe_gate(&self) -> Arc<dyn BoxTaskProbeGate> {
         let scratch = self.app_dir.join(PROBE_DIR).join("version");
-        let reader = |agent, program: &Option<PathBuf>| {
+        let reader = |agent: find::Agent, program: &Option<PathBuf>| {
             program.as_ref().map(|program| {
                 let program = program.clone();
                 let scratch = scratch.clone();
-                VersionSource::Read(Arc::new(move || boxed_version(agent, &program, &scratch)))
+                let root = self.app_dir.clone();
+                VersionSource::Read(Arc::new(move || {
+                    require_sharing_tick(&root, agent.id(), &program)?;
+                    boxed_version(agent, &program, &scratch)
+                }))
             })
         };
         Arc::new(BothProductProbeGate {
@@ -1503,8 +1522,7 @@ pub fn box_app_data_dir(
     crate::box_paths::resolve_box_root(connector_data_dir)
 }
 
-/// Use the recorded program when setup exists. Only an unconfigured daemon
-/// may discover eligible installations on PATH.
+/// Direct tasks require the same sharing setup as cards. Never infer consent from PATH.
 ///
 /// Missing programs or adapters fail closed by returning an error, so the
 /// daemon attaches no runner and refuses every box task.
@@ -1522,49 +1540,15 @@ pub fn daemon_box_live(data_dir: &Path) -> Result<DaemonBoxLive, BoxLiveError> {
     let app_dir = box_app_data_dir(data_dir)
         .map_err(|error| BoxLiveError::Invalid(format!("box data folder: {}", error.code())))?;
     let app_dir = resolve_box_path(&app_dir).map_err(BoxError::Io)?;
-    match BoxPaths::new(&app_dir).load_setup() {
-        Ok(setup) => {
-            let (claude, codex) = match setup.agent {
-                AgentKind::ClaudeCode => (Some(setup.program), None),
-                AgentKind::Codex => (None, Some(setup.program)),
-            };
-            // The gate checks the actual file again before every new task.
-            return daemon_box_live_with_programs(&real_home, &app_dir, claude, codex);
-        }
-        Err(BoxSetupError::Missing) => {}
-        Err(error) => {
-            return Err(BoxLiveError::Invalid(format!(
-                "{}. Recheck sharing setup with a tested install or update Batonly.",
-                error.code()
-            )));
-        }
-    }
-    let scratch = app_dir.join("agent-version-check");
-    batonly_relay_client::device_dir::private_dir(&scratch)
-        .map_err(|error| BoxLiveError::Invalid(error.to_string()))?;
-    let path_env = std::env::var_os("PATH");
-    let found = find::find_both(
-        path_env.as_deref(),
-        &find::usual_dirs(Some(&real_home)),
-        &find::usual_codex_dirs(Some(&real_home)),
-        &scratch,
-        find::SEARCH_BUDGET,
-        find::VERSION_WAIT,
-    );
-    let pick = |agent: find::Agent| {
-        found
-            .iter()
-            .find(|install| install.kind == agent && install.boxed_supported)
-            .map(|install| install.program.clone())
+    let setup = BoxPaths::new(&app_dir)
+        .load_setup()
+        .map_err(|error| BoxLiveError::Invalid(error.code().into()))?;
+    require_sharing_tick(&app_dir, setup.agent.id(), &setup.program)
+        .map_err(BoxLiveError::Invalid)?;
+    let (claude_program, codex_program) = match setup.agent {
+        AgentKind::ClaudeCode => (Some(setup.program), None),
+        AgentKind::Codex => (None, Some(setup.program)),
     };
-    let claude_program = pick(find::Agent::ClaudeCode);
-    let codex_program = pick(find::Agent::Codex);
-    if claude_program.is_none() && codex_program.is_none() {
-        return Err(BoxLiveError::Invalid(
-            "No tested agent found. Recheck sharing setup with a tested install or update Batonly."
-                .into(),
-        ));
-    }
     daemon_box_live_with_programs(&real_home, &app_dir, claude_program, codex_program)
 }
 

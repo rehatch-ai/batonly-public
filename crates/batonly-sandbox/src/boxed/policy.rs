@@ -9,10 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{
-    BoxError, BoxRequest, CommandSpec, PreparedBox, boxed_version_from_output,
-    supports_boxed_version,
-};
+use super::{BoxError, BoxRequest, CommandSpec, PreparedBox, boxed_version_from_output};
 
 fn refused() -> BoxError {
     BoxError::Unavailable("cannot verify the boxed agent tool policy".into())
@@ -119,8 +116,7 @@ fn verify_args(
             {
                 return Err(refused());
             }
-            if !boxed_version_from_output("codex", &check(&["--version"], false)?)
-                .is_some_and(|v| supports_boxed_version("codex", v))
+            if boxed_version_from_output("codex", &check(&["--version"], false)?).is_none()
                 || !FEATURES
                     .iter()
                     .all(|f| flags.windows(2).any(|pair| pair == ["--disable", *f]))
@@ -158,8 +154,7 @@ fn verify_args(
                         r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
                     ]
                 })
-                || !boxed_version_from_output("claude", &check(&["--version"], false)?)
-                    .is_some_and(|v| supports_boxed_version("claude", v))
+                || boxed_version_from_output("claude", &check(&["--version"], false)?).is_none()
             {
                 return Err(refused());
             }
@@ -203,7 +198,7 @@ fn check_claude_home(request: &BoxRequest, task: &CommandSpec) -> Result<(), Box
 }
 
 fn staged_skills(request: &BoxRequest) -> Result<BTreeSet<String>, BoxError> {
-    // The pinned CLI retains these two built-ins with bundled skills off.
+    // The tested CLI retains these two built-ins with bundled skills off.
     let mut skills = BTreeSet::from(["doctor".to_owned(), "plugin-authoring".to_owned()]);
     if let Some(path) = &request.skills_folder
         && path.try_exists()?
@@ -372,7 +367,10 @@ mod tests {
             incomplete.args.retain(|a| a != missing);
             assert!(run(&incomplete, version, "[]").is_err());
         }
-        assert!(run(&task, "codex-cli 0.180.1", "[]").is_err());
+        for banner in ["codex-cli 0.180.1", "codex-cli 0.179.0"] {
+            assert!(run(&task, banner, "[]").is_ok());
+            assert!(run(&task, banner, "[{}]").is_err());
+        }
         assert!(run(&task, version, "[{}]").is_err());
         assert!(run(&task, version, "").is_err());
         if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {

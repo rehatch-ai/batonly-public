@@ -44,7 +44,7 @@ export type BoxSetupRecord = {
   complete: boolean;
   agent: "claude-code" | "codex" | null;
   version: string | null;
-  /** The saved program is missing, untested or needs setup again. */
+  /** The saved program is missing, unreadable or needs setup again. */
   needs_finish: boolean;
 };
 
@@ -66,7 +66,7 @@ export type BoxSetupView = {
 
 /** Owner-approved sharing-step words, word for word (X10). */
 export const SHARING_STEP_WORDS =
-  "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
+  "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.";
 
 /** Owner-approved tick text, word for word (X10). */
 export const SHARING_STEP_TICK = "I understand, and I choose to share.";
@@ -75,7 +75,7 @@ export const TITLE = "Set up sharing once";
 export const AGENT_TITLE = "Your agent";
 export const SHARING_TITLE = "Before you share";
 export const SKILLS_TITLE = "Skills";
-export const SKILLS_LINE = "Only your selected skills are copied. Built-in features such as web search may still be available. Batonly asks the agent to disable account connections. Skills that need those connections may not work.";
+export const SKILLS_LINE = "Only your selected skills are copied. Built-in features such as web search may still be available.";
 export const SKILLS_NONE = "No skills found for this agent.";
 export const SKILLS_FAILED = "Batonly couldn't read your skills. Try again.";
 export const SKILL_UNAVAILABLE = "Can't be switched on right now.";
@@ -96,7 +96,7 @@ export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try 
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
 export const CONTINUE_FAILED = "Batonly couldn't finish the setup. Try again.";
 export const COMPLETE_TITLE = "You're all set";
-export const COMPLETE_LINE = "Sharing is set up. An agent update can pause new tasks until Batonly supports that version.";
+export const COMPLETE_LINE = "Sharing is set up.";
 
 export const NO_AGENT = "This agent isn't installed on this computer yet. Install it, then try again.";
 export const FIND_FAILED = "Batonly couldn't check for your agent. Try again.";
@@ -110,8 +110,7 @@ export function agentFoundLine(agent: BoxSetupAgent): string {
 }
 
 export function agentNotSupportedLine(agent: BoxSetupAgent): string {
-  const tested = agent.kind === "claude-code" ? "Claude Code 2.1.358" : "Codex 0.180.0";
-  return `Batonly couldn't verify ${agentFoundLine(agent)} for sharing. Sharing is paused. Install ${tested} and try again, or update Batonly.`;
+  return `Batonly couldn't check ${agentFoundLine(agent)}. Check the installation and try again.`;
 }
 
 /** The app's own sentence for a backend code. */
@@ -121,7 +120,7 @@ export function errorLine(code: string | null | undefined): string {
       return NO_AGENT;
     case "agent_not_supported":
     case "program_missing":
-      return "Sharing is paused. Restore a tested install and retry setup, or update Batonly.";
+      return "Sharing is paused. Check the installation and retry setup.";
     case "find_failed":
       return FIND_FAILED;
     case "skills_failed":

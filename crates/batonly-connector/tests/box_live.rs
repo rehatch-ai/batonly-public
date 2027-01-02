@@ -1015,6 +1015,9 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
                     "version": 1,
                     "completed": true,
                     "agent": probe_agent.id(),
+                    "words_version": batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+                    "words": batonly_box_setup::SHARING_STEP_WORDS,
+                    "tick": batonly_box_setup::SHARING_STEP_TICK,
                     "agent_version": if probe_agent == ProbeAgent::ClaudeCode { "2.1.358" } else { "0.180.0" },
                     "program": program.to_string_lossy(),
                 }))
@@ -1245,4 +1248,92 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
     }
 
     const BOX_ANSWER_PREFIX: &str = "BATONLY-E2E box answer:";
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn current_sharing_tick_precedes_probe_and_direct_dispatch_for_both_agents() {
+    use batonly_box_setup::{SHARING_STEP_TICK, SHARING_STEP_WORDS, SHARING_STEP_WORDS_VERSION};
+    use batonly_connector::box_live::daemon_box_live_with_programs;
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    for (agent, banner) in [
+        ("claude-code", "2.1.357 (Claude Code)"),
+        ("codex", "codex-cli 0.181.0"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let data = root.join("data");
+        let program = root.join("agent");
+        let marker = root.join("version-checked");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\ntouch '{}'\necho '{banner}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let live = daemon_box_live_with_programs(
+            &root.join("home"),
+            &data,
+            (agent == "claude-code").then(|| program.clone()),
+            (agent == "codex").then(|| program.clone()),
+        )
+        .unwrap();
+        let record = data.join("box-setup.json");
+        let mut request = daemon_task_request("friend", "queued");
+        request.agent = Some(agent.to_owned());
+        request.text = "private input".into();
+        let valid = serde_json::json!({
+            "version":1, "completed":true, "agent":agent, "program":program,
+            "words_version":SHARING_STEP_WORDS_VERSION, "words":SHARING_STEP_WORDS, "tick":SHARING_STEP_TICK
+        });
+        assert!(live.probe_gate.before_task(&request).await.is_err());
+        assert!(!marker.exists());
+        fs::create_dir_all(&data).unwrap();
+        fs::write(&record, valid.to_string()).unwrap();
+        // A current tick admits the version check. The inert CLI cannot
+        // complete a real probe, including on platforms without a box.
+        assert!(live.probe_gate.before_task(&request).await.is_err());
+        assert!(marker.exists());
+        fs::remove_file(&marker).unwrap();
+        for (key, value) in [
+            ("words_version", serde_json::json!(1)),
+            ("words", serde_json::json!("old warning")),
+            ("tick", serde_json::Value::Null),
+            ("program", serde_json::json!("/different")),
+            ("agent", serde_json::json!("other")),
+        ] {
+            let mut stale = valid.clone();
+            stale[key] = value;
+            fs::write(&record, stale.to_string()).unwrap();
+            assert!(
+                live.probe_gate
+                    .before_task(&request)
+                    .await
+                    .unwrap_err()
+                    .contains("Review the warning")
+            );
+            let failure = live
+                .runner
+                .wait(RunRequest {
+                    friend_id: "friend".into(),
+                    task_id: "queued".into(),
+                    text: request.text.clone(),
+                    agent: request.agent.clone(),
+                    workspace: root.join("work"),
+                    input_dir: root.join("missing-input"),
+                    output_dir: root.join("output"),
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                failure.to_string().contains("Review the warning"),
+                "{failure}"
+            );
+            assert!(!marker.exists());
+        }
+    }
 }
