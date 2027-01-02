@@ -94,7 +94,8 @@ export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try 
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
 export const CONTINUE_FAILED = "Batonly couldn't finish the setup. Try again.";
 export const COMPLETE_TITLE = "You're all set";
-export const COMPLETE_LINE = "Sharing is set up once. Friends' tasks use it from now on, with no more setup.";
+export const COMPLETE_LINE =
+  'Setup is done. If you aren\'t sharing yet, go to "My agent" and press "Share my agent".';
 
 export const NO_AGENT = "This agent isn't installed on this computer yet. Install it, then try again.";
 export const FIND_FAILED = "Batonly couldn't check for your agent. Try again.";
