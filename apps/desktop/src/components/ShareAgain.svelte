@@ -11,11 +11,8 @@
   import { CHECK_AGAIN } from "../lib/checkWords";
 
   import { shareSetupApi } from "../lib/shareSetupApi";
-  import { OWN_NOT_SAVED, OWN_USE_KEY_BACK, needsConfirmation, subscriptionProviders } from "../lib/ownDevices";
-  import { ownDevicesApi } from "../lib/ownDevicesApi";
   import ShareKeyStep from "./ShareKeyStep.svelte";
   import ShareSetupCheck from "./ShareSetupCheck.svelte";
-  import SubscriptionWarning from "./SubscriptionWarning.svelte";
   import { looksLikeOwnMark } from "../lib/shareDevices";
   import TermsSharing from "./TermsSharing.svelte";
   import { shareFlowApi } from "../lib/shareFlowApi";
@@ -295,25 +292,19 @@
     unwatch();
   });
 
-  // G14A4-3: the setup can't be entered again once the folder exists, so the way back asks for what it would have:
-  // a missing model key and the subscription warning (Sam's choice B). A check that can't run stops the turn-on.
+  // G14A4-3: the setup can't be entered again once the folder exists, so the way back asks for a missing model key.
+  // A check that can't run stops the turn-on.
   // "check" (#1490): the check's lines, "Is everything ready?"; a setup that needs fixing stays here, nothing turned on.
-  let step = $state<null | "key" | "own" | "check">(null);
-  let providers = $state<string[]>([]);
+  let step = $state<null | "key" | "check">(null);
   let missingKey = $state(false);
-  let notSaved = $state(false);
 
   let lines = $state<CheckLine[] | null>(null);
-  // Whether the check's answer says the app sees the shared agent's model uses an API key.
-  let apiKeySeen = $state(false);
   // While the check runs nothing is being turned on: it is said as a check, and Cancel works (G28c-N2).
   let checking = $state(false);
   let closed = false;
-  let note = $state<string | null>(null);
   // The check could not run (any refusal but busy or timed out): as before #1490, that stops nothing (G28e-N2).
   // C44 part 3b (Randy): a check that can't run stops the turn-on, as on the first turn-on: the same box, with the
-  // code's own words or the general ones and "Try again". It used to stop nothing (G28e-N2), which let a subscription
-  // sign-in through without its warning.
+  // code's own words or the general ones and "Try again".
   let checkFailure = $state<Failure | null>(null);
 
   /**
@@ -323,22 +314,16 @@
   async function runCheck(): Promise<boolean> {
     checking = true;
     error = null;
-    note = null;
     missingKey = false;
-    notSaved = false;
     lines = null;
-    apiKeySeen = false;
     checkFailure = null;
     let stillRunning = false;
     let checkTimedOut = false;
     let failedCode: string | null = null;
     try {
-      const result = await shareSetupApi.check();
-      lines = result.lines;
-      apiKeySeen = result.apiKeySeen;
+      lines = await shareSetupApi.check();
     } catch (e) {
       lines = null;
-      apiKeySeen = false;
       // A check already under way (the window may have stopped waiting for it) is not "no lines": ask again later (G28d-S1).
       const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
       stillRunning = code === "share_check_busy";
@@ -390,7 +375,7 @@
       busy = false;
       return;
     }
-    await ownThenOn();
+    await turnOn();
   }
 
   // #1490: "Check again" on the check, and the first look when opened `atCheck`: the lines only, nothing turned on.
@@ -407,21 +392,6 @@
     if (busy || !(lines !== null && checkPassed(lines))) return;
     busy = true;
     await afterCheck();
-  }
-
-  // Reached from the check, and from "Not now" on the key screen (G28c-S2).
-  async function ownThenOn() {
-    busy = true;
-    notSaved = false;
-    // At turn sharing on again: the box shows unless the app sees the agent uses an API key,
-    // including a recorded or unseen sign-in; once ticked it is not asked again unless a new sign-in appears.
-    if (needsConfirmation(lines, await ownDevicesApi.read(), apiKeySeen)) {
-      providers = subscriptionProviders(lines);
-      step = "own";
-      busy = false;
-      return;
-    }
-    await turnOn();
   }
 
   async function turnOn() {
@@ -458,20 +428,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  async function confirmOwn() {
-    if (busy) return;
-    busy = true;
-    try {
-      await ownDevicesApi.confirm(providers, null);
-    } catch {
-      // Never a stop; said before going on (claim 7).
-      notSaved = true;
-      busy = false;
-      return;
-    }
-    await turnOn();
   }
 
   async function restart() {
@@ -528,14 +484,7 @@
       <FailureBox failure={deniedBox} busy={busy} onFix={() => void turnOn()} testid="again-denied" fixTestid="again-denied-turn-on" />
     {:else if !asked && step === "key"}
       <h2 id="again-title">{words.title}</h2>
-      <ShareKeyStep onSaved={() => { step = null; void again(); }} onLater={() => { if (needsFixing(lines)) step = "check"; else { step = null; void ownThenOn(); } }} disabled={busy} />
-    {:else if !asked && step === "own"}
-      <h2 id="again-title">{words.title}</h2>
-      <SubscriptionWarning {providers} {busy} onContinue={() => void confirmOwn()} onUseKey={() => { step = null; note = OWN_USE_KEY_BACK; }} />
-      {#if notSaved}
-        <p class="muted" role="status" data-testid="own-not-saved">{OWN_NOT_SAVED}</p>
-        <button disabled={busy} onclick={() => void turnOn()} data-testid="own-go-on">Continue without saving</button>
-      {/if}
+      <ShareKeyStep onSaved={() => { step = null; void again(); }} onLater={() => { if (needsFixing(lines)) step = "check"; else { step = null; void turnOn(); } }} disabled={busy} />
     {:else if !asked && step === "check"}
       <h2 id="again-title">Is everything ready?</h2>
       <ShareSetupCheck {lines} busy={checking} onKey={() => (step = "key")} onRecheck={checkOnly} fixTestid="again-check-again" revealRemove={atCheck} />
@@ -603,7 +552,6 @@
     {/if}
 
     <p class="sr" role="status" data-testid="again-working">{checking ? "Checking…" : busy ? words.working : ""}</p>
-    {#if note}<p class="muted" role="status" data-testid="again-note">{note}</p>{/if}
     {#if checkFailure && !asked}
       <FailureBox failure={checkFailure} busy={busy} onFix={() => void (step === "check" ? checkOnly() : again())} testid="again-check-failure" fixTestid="again-check-failure-fix" />
     {/if}

@@ -3,6 +3,7 @@
 // Opt-in usage counts (G22b #1228): the one question, the Settings switch,
 // "What was sent", and the setup-flow event points.
 
+import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,7 @@ vi.mock("../lib/api", () => ({
 
 import { api } from "../lib/api";
 import type { VitalsStatus } from "../lib/api";
-import { VITALS_SENT_LIST, failureCode, sentLine } from "../lib/vitals";
+import { VITALS_INTRO, VITALS_SENT_LIST, VITALS_WHAT_IS_SENT, failureCode, sentLine } from "../lib/vitals";
 import VitalsConsent from "./VitalsConsent.svelte";
 import VitalsSetting from "./VitalsSetting.svelte";
 
@@ -69,8 +70,16 @@ describe("the one question", () => {
     await settle();
     return { onDone };
   }
-  it("lists exactly what is sent, and what never is", async () => {
+  it("shows the short words, a closed What is sent link, and lists exactly what is sent, and what never is", async () => {
     await open();
+    const d = q("vitals-what-is-sent") as HTMLDetailsElement;
+    expect(d.open).toBe(false);
+    expect(d.querySelector("summary")?.textContent).toBe(VITALS_WHAT_IS_SENT);
+    expect(VITALS_WHAT_IS_SENT).toBe("What is sent");
+    expect(document.body.querySelector("dialog")!.textContent).toContain(VITALS_INTRO);
+    expect(VITALS_INTRO).toBe("Send a few usage counts, with no name or account? Never your tasks or files. You can change this in Settings.");
+    d.open = true;
+    flushSync();
     const rows = [...document.body.querySelectorAll('[data-testid="vitals-list"] li')].map((l) => l.textContent);
     expect(rows).toEqual(VITALS_SENT_LIST);
     expect(rows).toHaveLength(2);
@@ -80,6 +89,10 @@ describe("the one question", () => {
     expect(q("vitals-never")?.textContent).toContain("Your tasks or files, the names of your agents, devices or the people you pair with");
     expect(q("vitals-never")?.textContent).not.toContain("internet address");
     expect(q("vitals-ip")?.textContent).toContain("does not store it");
+  });
+  it("spaces the paragraphs inside the open What is sent panel", async () => {
+    const src = readFileSync("src/components/VitalsConsent.svelte", "utf8");
+    expect(src).toMatch(/details > \* \+ \* \{\s*margin-top: 10px;\s*\}/);
   });
   it("sends nothing and answers nothing until a button is pressed", async () => {
     await open();
@@ -117,6 +130,8 @@ describe("the one question", () => {
   });
   it("opens the privacy notice through the fixed-address command", async () => {
     await open();
+    (q("vitals-what-is-sent") as HTMLDetailsElement).open = true;
+    flushSync();
     btn("vitals-notice").click();
     await settle();
     expect(mocked.openPrivacyNotice).toHaveBeenCalledTimes(1);

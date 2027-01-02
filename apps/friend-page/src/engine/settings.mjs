@@ -12,12 +12,20 @@ export const LIST_TTL_S = 24 * 3600;
  *  7 days at most (relay.md § Browsers, `[browser] file_max_ttl_secs`) and answers with what it keeps. */
 export const FILE_TTL_MS = 7 * 24 * 3600 * 1000;
 
-/** How long passing a card may wait for its file to be at the store (`blob.put` and the upload of at most 16 KiB
- *  sealed) before the pass is refused as not sent (`relay.transfer`). */
+/** How long passing a card may wait for its file to be at the store (`blob.put` and the upload of the sealed file,
+ *  up to the loaded core's cap; the page's rules are in `card/file-rules.mjs`) before the pass is refused as timed
+ *  out (`relay.transfer_timeout`). */
 export const FILE_SEND_MS = 120_000;
 
-/** How long opening a piece's file may wait for `blob.get` and the download before it is `relay.transfer`. */
+/** How long opening a piece's file may wait for `blob.get` and the download before it is `relay.transfer_timeout`. */
 export const FILE_OPEN_MS = 120_000;
+
+/** How long a transfer may make no progress before it is stopped as stalled (`relay.transfer_timeout`): no bytes sent
+ *  on the browser XHR upload path (suspended once all bytes are sent, so a slow store response waits only on
+ *  `FILE_SEND_MS`), or no bytes received for a download. Progress resets this wait; the whole transfer also stays
+ *  within `FILE_SEND_MS`/`FILE_OPEN_MS` above. The fetch upload path (Node/tests) has no bytes-sent progress, so only
+ *  the whole-time limit applies there. */
+export const FILE_STALL_MS = 30_000;
 
 /** The largest file the page opens, bytes (core-wasm PAGE_OPEN_MAX_BYTES, 8 MiB): a larger reference is not fetched. */
 export const PAGE_OPEN_MAX_BYTES = 8 * 1024 * 1024;

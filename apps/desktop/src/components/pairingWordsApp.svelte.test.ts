@@ -73,7 +73,7 @@ beforeEach(() => {
   for (const name of ["agents", "peers", "reverifications", "tasks", "inviteJoins", "friendAgentRemovals"] as Name[]) {
     api[name].mockResolvedValue([]);
   }
-  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "shareOwnDevices", "vitalsNote"];
+  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "vitalsNote"];
   for (const name of nothing) api[name].mockResolvedValue(null);
   api.warnings.mockResolvedValue({ lines: [], clock_off: false });
   api.backgroundSettings.mockResolvedValue({});
@@ -86,7 +86,7 @@ beforeEach(() => {
   let running = false;
   api.connectorState.mockImplementation(() => Promise.resolve({ state: running ? "running" : "not_set_up" }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   api.connectorPeers.mockResolvedValue({ peers: [{ peer: "dev-1", name: "Ada", own_device: false }] });
   api.connectorGrants.mockResolvedValue({ grants: [{ peer: "dev-1", grant: {}, agents: [{ holder_state: "active" }] }] });
   invoke.mockReset();

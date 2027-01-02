@@ -12,6 +12,7 @@ export type Opened =
   | { open: "hand" }
   | { open: "sharing_settings" }
   | { open: "share_check" }
+  | { open: "box_setup" }
   | { open: "nothing" };
 
 /**
@@ -31,6 +32,7 @@ export async function resolveTarget(
   if (target.kind === "hand") return { open: "hand" };
   if (target.kind === "sharing_settings") return { open: "sharing_settings" };
   if (target.kind === "share_check") return { open: "share_check" };
+  if (target.kind === "box_setup") return { open: "box_setup" };
   if (target.kind !== "task" || typeof target.local_id !== "string") return { open: "nothing" };
   const known = tasks.find((t) => t.local_id === target.local_id);
   if (known) return { open: "task", task: known };

@@ -9,6 +9,7 @@ import "./key/forget.css";
 import "./card/card.css";
 import "./glove/glove.css";
 import "./hands/hands.css";
+import "./result/result.css";
 import { browserFits } from "./devices/browser-check.mjs";
 
 const root = document.getElementById("app");

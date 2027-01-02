@@ -35,7 +35,7 @@ async function press(id: string) {
   await settle();
 }
 
-function start(programs: () => Promise<Programs>, turnOn: (own: boolean, program?: Program) => Promise<TurnedOn> = async () => ({ on: true })) {
+function start(programs: () => Promise<Programs>, turnOn: (program?: Program) => Promise<TurnedOn> = async () => ({ on: true })) {
   const calls = vi.fn(turnOn);
   const read = (): Promise<OfferView> => new Promise(() => {});
   mounted.push(
@@ -90,7 +90,7 @@ describe("Share your agent: which program", () => {
     expect(q("share-start-other")).toBeNull();
     await press("share-start-turn-on");
     expect(calls).toHaveBeenCalledTimes(1);
-    expect(calls.mock.calls[0]).toEqual([false]);
+    expect(calls.mock.calls[0]).toEqual([]);
   });
 
   it("a press on the link changes only the line, asks nothing, and the button then sets up the program it names", async () => {
@@ -103,14 +103,14 @@ describe("Share your agent: which program", () => {
     );
     expect(q("share-start-turn-on")).not.toBeNull();
     await press("share-start-turn-on");
-    expect(calls.mock.calls[0]).toEqual([false, "hermes"]);
+    expect(calls.mock.calls[0]).toEqual(["hermes"]);
   });
 
   it("the button names the line's program also without a press on the link", async () => {
     const { calls } = start(async () => BOTH);
     await settle();
     await press("share-start-turn-on");
-    expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[0]).toEqual(["openclaw"]);
   });
 
   it("two presses on the link choose the first program again", async () => {
@@ -119,7 +119,7 @@ describe("Share your agent: which program", () => {
     await press("share-start-other");
     await press("share-start-other");
     await press("share-start-turn-on");
-    expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[0]).toEqual(["openclaw"]);
   });
 
   it("a press before the read has answered waits for it, so the two detections never run together", async () => {
@@ -130,11 +130,11 @@ describe("Share your agent: which program", () => {
     expect(calls).not.toHaveBeenCalled();
     answer(BOTH);
     await settle();
-    expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[0]).toEqual(["openclaw"]);
   });
 
   it("a chosen program whose version is not supported shows its failure with Check again as the only control", async () => {
-    const { calls } = start(async () => BOTH, async (_own, program) =>
+    const { calls } = start(async () => BOTH, async (program) =>
       program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes", version_problem: "hermes_unsupported", version: "v1.1.2" } }) : { on: true },
     );
     await settle();
@@ -152,16 +152,16 @@ describe("Share your agent: which program", () => {
     expect([...buttons].map((b) => b.textContent?.trim())).toEqual([CHECK_AGAIN]);
     await press("share-start-failed-fix");
     expect(calls).toHaveBeenCalledTimes(2);
-    expect(calls.mock.calls[1]).toEqual([false, "hermes"]);
+    expect(calls.mock.calls[1]).toEqual(["hermes"]);
   });
 
   it("a press with an unsupported OpenClaw says so, with Check again as the only control", async () => {
-    const { calls } = start(async () => ({ shares: "openclaw", other: "hermes" }), async (_own, program) =>
+    const { calls } = start(async () => ({ shares: "openclaw", other: "hermes" }), async (program) =>
       program === "openclaw" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "openclaw", version_problem: "openclaw_too_new", version: "2026.12.24" } }) : { on: true },
     );
     await settle();
     await press("share-start-turn-on");
-    expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[0]).toEqual(["openclaw"]);
     expect(text("share-start-failed-title")).toBe("Batonly can't share this version of OpenClaw yet");
     expect(text("share-start-failed-cause")).toBe(
       'You have OpenClaw 2026.12.24. Batonly works with OpenClaw 2026.11.3. Nothing was changed. You can still use a friend\'s agent: open "Use a friend\'s agent".',
@@ -171,11 +171,11 @@ describe("Share your agent: which program", () => {
     expect(q("share-start-other")).toBeNull();
     expect([...q("share-start")!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([CHECK_AGAIN]);
     await press("share-start-failed-fix");
-    expect(calls.mock.calls[1]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[1]).toEqual(["openclaw"]);
   });
 
   it("keeps the program line and link for a failure that is not about a version", async () => {
-    const { calls } = start(async () => BOTH, async (_own, program) =>
+    const { calls } = start(async () => BOTH, async (program) =>
       program === "hermes" ? Promise.reject({ code: "share_nothing_ready", params: { runtime: "hermes" } }) : { on: true },
     );
     await settle();
@@ -188,7 +188,7 @@ describe("Share your agent: which program", () => {
     expect(q("share-start-failed")).toBeNull();
     expect(text("share-start-program")).toContain(PROGRAM_LINE.openclaw);
     await press("share-start-turn-on");
-    expect(calls.mock.calls[1]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[1]).toEqual(["openclaw"]);
   });
 
   it("after a press that set up and stopped, the line is read again and goes once Rust says set up", async () => {
@@ -197,12 +197,12 @@ describe("Share your agent: which program", () => {
     await settle();
     expect(q("share-start-program")).not.toBeNull();
     await press("share-start-turn-on");
-    expect(calls.mock.calls[0]).toEqual([false, "openclaw"]);
+    expect(calls.mock.calls[0]).toEqual(["openclaw"]);
     expect(programs).toHaveBeenCalledTimes(2);
     expect(q("share-start-program")).toBeNull();
     // The next press names no program: Rust keeps the one set up.
     await press("share-start-failed-fix");
-    expect(calls.mock.calls[1]).toEqual([false]);
+    expect(calls.mock.calls[1]).toEqual([]);
   });
 
   it("a failed step past the question reads the line again; Cancel does not", async () => {

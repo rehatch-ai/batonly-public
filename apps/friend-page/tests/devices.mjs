@@ -95,6 +95,9 @@ async function open(browser, options = {}) {
   return { context, page, errors };
 }
 
+// Two animation frames: the first frame commits the new layout and touch-action to the compositor, the second runs
+// after it. Native touch scrolling uses that committed state, not the main thread's DOM (C41).
+const committed = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 // The focused element, as a short name: its class and its words.
 const focused = (page) => page.evaluate(() => {
   const a = document.activeElement;
@@ -337,6 +340,7 @@ try {
           // By touch: touch events, as a phone sends them (the card takes the gesture: touch-action none).
           const { context, page } = await open(browser, { viewport: { width: 375, height: 667 }, reducedMotion: motion, hasTouch: true, isMobile: true });
           await page.evaluate(() => window.draw("filled"));
+          await committed(page);
           const box = await page.locator(".crd").boundingBox();
           const x = box.x + box.width / 2;
           const y = box.y + box.height / 2;
@@ -360,6 +364,14 @@ try {
           expect(touched === "pass_card", `${what}: a slide up by touch passes the card (${touched})`);
           // A front taller than its face: one finger scrolls the card, and nothing is passed.
           await page.evaluate(() => { window.draw("tall"); });
+          // The tall front is measured and the slide taken off before the finger starts; then let the compositor
+          // commit that layout and touch-action (with reduced motion no transition frames run to carry it).
+          await page.waitForFunction(() => {
+            const card = document.querySelector(".hands-card");
+            const stage = document.querySelector(".pass-stage");
+            return !!card && !!stage && stage.hasAttribute("data-no-slide") && card.scrollHeight > card.clientHeight;
+          });
+          await committed(page);
           const tb = await page.locator(".hands-card").boundingBox();
           const ready = await page.evaluate(() => {
             const stage = document.querySelector(".pass-stage");

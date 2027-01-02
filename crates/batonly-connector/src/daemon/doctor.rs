@@ -181,7 +181,7 @@ pub fn openclaw_problem(text: &str) -> Option<&'static str> {
         "program_other_account" => "other_account",
         "program_group_can_change" => "group_can_change",
         "program_cannot_tell" => "cannot_tell",
-        "program_check_unfinished" => "check_unfinished",
+        "program_check_unfinished" | "program_tree_too_large" => "check_unfinished",
         _ => return None,
     })
 }
@@ -301,6 +301,7 @@ pub const CODES: &[&str] = &[
     super::config::SHARED_OPENCLAW_MODEL_DOCTOR_CODE,
     OPENCLAW_NO_ACCOUNT,
     RUNTIME_RELEASE,
+    BOX_SETUP_COMPLETE,
     PEER_KEY_UNUSABLE,
     OLD_ID_NOT_PURGED,
     MODEL_KEY_FILE_OUTSIDE_DATA_FOLDER,
@@ -325,6 +326,10 @@ pub const CODES: &[&str] = &[
 /// ([`release_param`]) and `status` (one of [`RELEASE_REVIEWED`],
 /// [`RELEASE_UNREVIEWED_ALLOWED`], [`RELEASE_UNREVIEWED_REFUSED`]).
 pub const RUNTIME_RELEASE: &str = "runtime_release";
+/// A completed box setup (`Box setup`, `PASS`, no params). The boxed
+/// agents' versions are not reviewed by Batonly, so this line only says
+/// the setup is complete.
+pub const BOX_SETUP_COMPLETE: &str = "box_setup_complete";
 /// [`RUNTIME_RELEASE`] `status`: a release Batonly reviewed (a pass).
 pub const RELEASE_REVIEWED: &str = "reviewed";
 /// [`RUNTIME_RELEASE`] `status`: not reviewed, served because B opted in
@@ -879,6 +884,11 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
             "fake: tasks are answered by a stand-in, not an agent",
             "for tests only",
         )),
+        RuntimeConfig::Boxed {} => {
+            let checked = crate::box_paths::resolve_box_root(&o.data_dir)
+                .and_then(|root| crate::box_paths::BoxPaths::new(root).load_setup());
+            out.push(boxed_setup_check(checked));
+        }
         RuntimeConfig::Openclaw {
             gateway_url,
             config_path,
@@ -981,6 +991,27 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
                 );
             }
         }
+    }
+}
+
+/// The boxed runtime's check: a completed setup is a passing
+/// `box_setup_complete` line, so the app's `share_check` always has a
+/// coded line to answer with without claiming Batonly reviewed the boxed
+/// agent's version.
+fn boxed_setup_check(
+    checked: Result<crate::box_paths::BoxSetup, crate::box_paths::BoxSetupError>,
+) -> Check {
+    match checked {
+        Ok(setup) => Check::pass(
+            "Box setup",
+            format!("{} setup is complete", setup.agent.id()),
+        )
+        .with_code(BOX_SETUP_COMPLETE, Vec::new()),
+        Err(e) => Check::fail(
+            "Box setup",
+            e.code(),
+            "finish the box setup once in the app, then turn sharing on again",
+        ),
     }
 }
 
@@ -1117,34 +1148,15 @@ async fn detect_model_login(
         })
 }
 
-/// #525: a `WARN  Model login` per personal-subscription login the shared
-/// agent's model can use (`subscription_login_warning {provider}`, also as
-/// `code` and `params` in `--json`), with the fix; a `SKIP` naming what
-/// could not be checked; otherwise a pass, which says what this check can
-/// never see.
+/// #525: a `SKIP` naming what could not be checked; otherwise a pass, which
+/// says what this check can never see. A personal-subscription login is never
+/// a warning here (item 2456: Sam removed the subscription warning), so a
+/// login found adds no line.
 fn model_login(
     out: &mut Vec<Check>,
     d: &crate::runtime::subscription::Detection,
     cfg: &ConnectorConfig,
 ) {
-    use crate::runtime::subscription::{SUBSCRIPTION_LOGIN_FIX, SUBSCRIPTION_LOGIN_WARNING};
-    for l in &d.logins {
-        out.push(
-            Check::warn(
-                "Model login",
-                format!(
-                    "{SUBSCRIPTION_LOGIN_WARNING} {{provider={}}}: {}",
-                    l.provider,
-                    l.message()
-                ),
-                SUBSCRIPTION_LOGIN_FIX,
-            )
-            .with_code(
-                SUBSCRIPTION_LOGIN_WARNING,
-                vec![("provider", l.provider.as_str().to_owned())],
-            ),
-        );
-    }
     if !d.not_checked.is_empty() {
         out.push(Check::skip(
             "Model login",
@@ -2774,6 +2786,33 @@ mod tests {
         assert_eq!(status(Some(&install), true), Status::Warn);
     }
 
+    /// A completed box setup for either agent has a neutral coded pass
+    /// line, so `share_check` answers with a line the app keeps and the
+    /// check can pass; a missing setup still fails.
+    #[test]
+    fn a_boxed_setup_check_has_its_code_for_both_agents() {
+        use crate::box_paths::{BoxSetup, BoxSetupError};
+        use crate::box_skills::AgentKind;
+        for (agent, version) in [
+            (AgentKind::Codex, "0.180.0"),
+            (AgentKind::ClaudeCode, "2.1.358"),
+        ] {
+            let c = boxed_setup_check(Ok(BoxSetup {
+                agent,
+                program: PathBuf::from("/tmp/agent"),
+                version: Some(version.to_owned()),
+            }));
+            assert_eq!(c.status, Status::Pass);
+            assert_eq!(c.name, "Box setup");
+            assert_eq!(c.code.as_ref().map(|k| k.code), Some(BOX_SETUP_COMPLETE));
+            assert!(c.code.as_ref().is_some_and(|k| k.params.is_empty()));
+            let _ = version;
+        }
+        let c = boxed_setup_check(Err(BoxSetupError::Missing));
+        assert_eq!(c.status, Status::Fail);
+        assert_eq!(c.code, None);
+    }
+
     /// The "Hermes release" check has the `runtime_release` code for each
     /// status, with the version line escaped.
     #[test]
@@ -3076,11 +3115,11 @@ mod tests {
         assert!(!out[0].detail.contains('\u{1b}'), "{:?}", out[0]);
     }
 
-    /// #525: a subscription login is a `WARN  Model login` with the code,
-    /// the provider value and the fix; none is a pass that names any file
-    /// it could not read. Nothing fails.
+    /// #525 + item 2456: a subscription login adds no `WARN Model login`
+    /// line and no warning code; what could not be checked stays a SKIP with
+    /// why, never a pass; nothing fails.
     #[tokio::test]
-    async fn a_subscription_login_is_a_warning_with_its_fix() {
+    async fn a_subscription_login_is_not_a_warning() {
         use crate::runtime::subscription::{Detection, SubscriptionLogin, SubscriptionProvider};
         let d = tempfile::tempdir().unwrap();
         let path = super::super::config_path(d.path());
@@ -3101,26 +3140,7 @@ mod tests {
         };
         let mut out = Vec::new();
         model_login(&mut out, &found, &cfg);
-        assert_eq!(out.len(), 1, "{out:?}");
-        assert_eq!((out[0].name, out[0].status), ("Model login", Status::Warn));
-        assert!(
-            out[0]
-                .detail
-                .starts_with("subscription_login_warning {provider=anthropic_claude}: the shared agent's model (anthropic) can use a Claude subscription login"),
-            "{out:?}"
-        );
-        assert_eq!(
-            out[0].fix,
-            "use an API key for that model, or choose to share with your subscription"
-        );
-        // The code, structured (for `--json`).
-        assert_eq!(
-            out[0].code,
-            Some(CheckCode {
-                code: "subscription_login_warning",
-                params: vec![("provider", "anthropic_claude".to_owned())],
-            })
-        );
+        assert!(out.is_empty(), "{out:?}");
         // What could not be checked is a SKIP with why, never a pass.
         let mut out = Vec::new();
         let unchecked = Detection::not_checked("/x/auth.json could not be read (bad)");
@@ -3146,7 +3166,8 @@ mod tests {
                 .ends_with("; not checked: the gateway's own environment"),
             "{out:?}"
         );
-        // The whole run: the shared Hermes home, on a Codex login.
+        // The whole run: the shared Hermes home, on a Codex login, adds no
+        // Model login warning line.
         let home = crate::runtime::hermes::profile::HermesHome::root_for(
             &super::super::connector_dir(d.path()),
             "research",
@@ -3160,10 +3181,12 @@ mod tests {
         .unwrap();
         let checks = run(&options(d.path(), None)).await;
         let w: Vec<&Check> = checks.iter().filter(|c| c.name == "Model login").collect();
-        assert_eq!(w.len(), 1, "{checks:?}");
-        assert_eq!(w[0].status, Status::Warn, "{checks:?}");
+        assert!(w.is_empty(), "{checks:?}");
         assert!(
-            w[0].detail.contains("{provider=openai_codex}"),
+            !checks.iter().any(|c| c.status == Status::Warn
+                && c.code
+                    .as_ref()
+                    .is_some_and(|k| k.code == "subscription_login_warning")),
             "{checks:?}"
         );
     }

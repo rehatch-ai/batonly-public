@@ -8,4 +8,7 @@ describe("the several-cards notice", () => {
   it("opens In your hand, fetching nothing", async () => {
     expect(await resolveTarget({ kind: "hand" }, [], never)).toEqual({ open: "hand" });
   });
+  it("opens the box setup screen for a legacy box setup prompt", async () => {
+    expect(await resolveTarget({ kind: "box_setup" }, [], never)).toEqual({ open: "box_setup" });
+  });
 });

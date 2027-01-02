@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { realChannels } from '../real-channel.mjs';
+import { FRIEND_FILE_RULES, makeFileRules } from '../../card/file-rules.mjs';
 
 const args = { link: { device_id: 'O'.repeat(43) }, relayUrl: 'wss://relay.test/v1/ws' };
 
@@ -59,4 +60,40 @@ test('stopped before it starts: no store is opened, nothing is told, and what ca
   assert.equal(await c.ready, false);
   assert.deepEqual(failed, [], 'the store was never asked for');
   assert.deepEqual(heard, []);
+});
+
+test('file rules keep the effective 16 KiB text limit when the core advertises 64 MiB', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_name_max_bytes: 255 } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  assert.equal(await c.ready, false);
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  assert.equal(c.fileRules.maxBytes, 16 * 1024);
+  assert.equal(c.fileRules.anyType, false);
+  c.stop();
+});
+
+test('a core that also says any-type is still capped to 16 KiB text on the page until the page wiring lands', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 64 * 1024 * 1024, friend_file_any_type: true } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  await c.ready;
+  assert.deepEqual(c.fileRules, FRIEND_FILE_RULES);
+  c.stop();
+});
+
+test('a smaller core cap than the relay limit is respected', async () => {
+  const { o } = opts({
+    loadCore: async () => ({ call: (op) => (op === 'info' ? { friend_file_max_bytes: 8 * 1024 } : {}) }),
+    openStore: async () => { throw new Error('stop after core'); },
+  });
+  const c = realChannels(o)(args);
+  await c.ready;
+  assert.deepEqual(c.fileRules, makeFileRules({ maxBytes: 8 * 1024, anyType: false }));
+  c.stop();
 });

@@ -176,7 +176,7 @@ The blob store carries files too large for an envelope. It is off by default. Wi
 | `get_url_ttl_secs` | `300` | Lifetime of a download URL, 1 to 3600 |
 | `upload_grace_secs` | `960` | How long an upload may keep arriving after its URL expired, 30 to 86400 (1 to 86400 when `relay_id` is a loopback host, for local tests) |
 | `max_readers` | `8` | Most readers on one blob, 1 to 64 |
-| `max_total_bytes` | none | Blob bytes the whole relay may hold. Over it, uploads get `relay.quota_exceeded` |
+| `max_total_bytes` | `10737418240` (10 GiB) | Blob bytes the whole relay may hold, counting every stored record (doomed ones included). Over it, uploads get `relay.quota_exceeded`. With the backend on it must be a finite value of at least `limits.blob_max_size`; the relay refuses to start otherwise. The default is `batonly_core::file::FRIEND_STORAGE_TOTAL_BYTES`, the Phase 3 aggregate friend-file limit |
 | `public_url` | listen address on loopback | Memory backend: the `https://` base URL clients reach `/v1/blobs/` at. Required unless both `relay_id` and `listen` are loopback. **Set it behind a reverse proxy.** A loopback `public_url` is refused when `relay_id` is not loopback, since clients refuse such download URLs |
 | `memory_max_bytes` | 256 MiB | Memory backend: total bytes held in memory |
 | `transfer_min_rate` | 8 KiB/s | Memory backend: slowest transfer rate the relay waits for |
@@ -226,7 +226,7 @@ Web pages that may connect to the relay (the friend's page of a shared card), an
 | `new_devices_per_ipv4_per_hour` | `30` | New devices per IPv4 address per hour whose first login comes from a browser; apart from `limits.new_devices_per_ip_per_hour` |
 | `new_devices_per_ipv6_per_hour` | `10` | The same per IPv6 /64 |
 | `ping_ms` | `30000` | How often the relay pings a logged-in browser connection, so a page stays connected without sending anything (at least 1000 and below `timeouts.idle_ms`, checked when `origins` lists a page) |
-| `file_max_bytes` | `16384` | Largest file a page may upload, in bytes before it is sealed: 16 KiB of text, "about 5 pages". The relay refuses a page's `blob.put` whose sealed size is larger (`relay.too_large`). Downloads to a page are not bounded by it. Sealed, it must fit in `limits.blob_max_size` (checked when `origins` lists a page) |
+| `file_max_bytes` | `67108864` (64 MiB) | Largest file a page may upload, in bytes before it is sealed: the Phase 3 friend-file cap, any file type as opaque bytes (`batonly_core::file::FRIEND_FILE_MAX_BYTES`). The relay refuses a page's `blob.put` whose sealed size is larger (`relay.too_large`). Downloads to a page are not bounded by it. Sealed, it must fit in `limits.blob_max_size` (checked when `origins` lists a page) |
 | `file_max_ttl_secs` | `604800` | Longest the relay keeps a file a page uploaded, 60 to 604800 seconds (7 days); `limits.blob_max_ttl` applies too when it is shorter |
 
 A page uploads and downloads files with the same pre-signed URLs as the apps, so the file store must let the listed pages in, and only them:

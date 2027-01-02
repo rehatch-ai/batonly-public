@@ -70,6 +70,8 @@ test('a row opens the table with the card, its latest task, the owner\'s name an
   assert.deepEqual(args.task, task);
   assert.equal(args.ownerName, 'Sam');
   assert.equal(args.paused, false);
+  assert.equal(args.fileRules.maxBytes, 16 * 1024);
+  assert.equal(args.fileRules.anyType, false);
   assert.equal(root.hidden, false);
 
   // What the channel says goes to the table, and a reload's answer updates the open card.

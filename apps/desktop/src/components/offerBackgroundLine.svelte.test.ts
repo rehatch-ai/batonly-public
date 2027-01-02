@@ -1,13 +1,12 @@
 // @vitest-environment happy-dom
 //
-// C44 part 3b: Sam's line about sharing in the background (15 Dec, #1445 comment, point 4), on the sharing screen. It
-// stands in place of a question: none is asked. Setup as in offerScreen.svelte.test.ts.
+// Item 2456: the old last line, OpenClaw changes line and background line become one bottom line under "Copy invite link".
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { OfferSwitch, OfferView } from "../lib/api";
-import { BACKGROUND_LINE } from "../lib/offer";
+import type { OfferView } from "../lib/api";
+import { SHARING_STAYS_ON, lastLine } from "../lib/offer";
 import OfferScreen from "./OfferScreen.svelte";
 
 let mounted: Record<string, unknown>[] = [];
@@ -30,11 +29,7 @@ const text = (id: string) => (q(id)?.textContent ?? "").replace(/\s+/g, " ").tri
 function base(over: Partial<OfferView> = {}): OfferView {
   return {
     runtime: "hermes",
-    skills: [
-      { name: "recipes", line: "Plans a week of dinners", offer: "offerable", on: false, changed: false, waiting: false },
-      { name: "build", line: null, offer: "needs_tools", on: false, changed: false, waiting: false },
-      { name: "odd", line: null, offer: "refused", on: false, changed: false, waiting: false },
-    ],
+    skills: [],
     somethingElse: true,
     askEachTask: false,
     name: "Sam",
@@ -46,54 +41,32 @@ function base(over: Partial<OfferView> = {}): OfferView {
   };
 }
 
-/** A connector that applies each switch to `now`. */
-function fake(start: OfferView = base()) {
-  let now = structuredClone(start);
-  const fakes = {
-    now: () => now.name,
-    read: vi.fn(async () => structuredClone(now)),
-    change: vi.fn(async (c: OfferSwitch) => {
-      if (c.what === "something_else") now.somethingElse = c.on;
-      else if (c.what === "ask_each_task") now.askEachTask = c.on;
-      else now.skills = now.skills.map((s) => (s.name === c.skill ? { ...s, on: c.on } : s));
-      return structuredClone(now);
-    }),
-    saveName: vi.fn(async (n: string) => {
-      // As offer_name_set answers, from the connector's rule (name_ok).
-      if (/^[\s\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*$/u.test(n)) throw { code: "name_empty" };
-      if (/[\p{Cc}\u200E\u200F\u061C\u202A-\u202E\u2066-\u2069]/u.test(n)) throw { code: "name_refused" };
-      now = { ...now, name: n, nameFrom: "chosen" };
-      return { name: n, nameFrom: "chosen" as const };
-    }),
-  };
-  return fakes;
-}
-
-async function open(f = fake()) {
-  mounted.push(mount(OfferScreen, { target: document.body, props: f }));
+async function open(read: () => Promise<OfferView> = async () => base()) {
+  mounted.push(mount(OfferScreen, { target: document.body, props: { read, copyProps: { facts: vi.fn(), make: vi.fn(), write: vi.fn(), turnOn: vi.fn(), seeWhy: vi.fn() } } }));
   await settle();
-  return f;
 }
 
-describe("the background line (Sam, C44 part 3b)", () => {
-  it("is Sam's words", () => {
-    expect(BACKGROUND_LINE).toBe(
-      "Batonly keeps sharing while this window is closed and after you restart the computer. You can turn it off in Settings, under Sharing.",
+describe("the one bottom line", () => {
+  it("is the exact approved words", () => {
+    expect(SHARING_STAYS_ON).toBe("Sharing stays on until you turn it off in Settings.");
+    expect(lastLine({ runtime: "openclaw", keySaved: false }, "While you share, your own agents do a little less.")).toBe(
+      "Friends' tasks use your AI account. While you share, your own agents do a little less. Sharing stays on until you turn it off in Settings.",
     );
   });
 
-  it.each(["hermes", "openclaw"] as const)("stands once at the end of the screen with %s", async (runtime) => {
-    await open(fake(base({ runtime })));
-    expect(all("offer-background")).toHaveLength(1);
-    expect(text("offer-background")).toBe(BACKGROUND_LINE);
+  it.each(["hermes", "openclaw"] as const)("stands once at the end of the screen with %s, with no separate background line", async (runtime) => {
+    await open(async () => base({ runtime }));
+    expect(all("offer-last-line")).toHaveLength(1);
+    expect(q("offer-background")).toBeNull();
+    expect(q("offer-changes")).toBeNull();
+    expect(text("offer-last-line")).toContain(SHARING_STAYS_ON);
     const lines = all("offer-screen")[0]!.querySelectorAll("p");
-    expect(lines[lines.length - 1]!.dataset.testid).toBe("offer-background");
+    expect(lines[lines.length - 1]!.dataset.testid).toBe("offer-last-line");
   });
 
   it("is not shown while the screen cannot be read", async () => {
-    const f = fake();
-    f.read.mockRejectedValue({ code: "no_connector" });
-    await open(f);
+    await open(async () => Promise.reject({ code: "no_connector" }));
+    expect(q("offer-last-line")).toBeNull();
     expect(q("offer-background")).toBeNull();
   });
 });

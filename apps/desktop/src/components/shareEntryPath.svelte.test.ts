@@ -76,7 +76,7 @@ beforeEach(() => {
   sent = [];
   for (const name of LISTENERS) api[name].mockResolvedValue(() => {});
   for (const name of ["agents", "peers", "reverifications", "tasks"] as Name[]) api[name].mockResolvedValue([]);
-  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "shareOwnDevices", "vitalsNote"];
+  const nothing: Name[] = ["takePairLink", "updateCheck", "takeOpenTarget", "pairingState", "pairingQr", "pairLinkRelay", "explainReason", "vitalsNote"];
   for (const name of nothing) api[name].mockResolvedValue(null);
   api.warnings.mockResolvedValue({ lines: [], clock_off: false });
   api.backgroundSettings.mockResolvedValue({});
@@ -94,7 +94,8 @@ beforeEach(() => {
   let running = false;
   api.connectorState.mockImplementation(() => Promise.resolve({ state: running ? "running" : "not_set_up" }));
   api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null });
-  api.shareCheck.mockResolvedValue({ ok: true, apiKeySeen: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
+  api.shareCheck.mockResolvedValue({ ok: true, checks: [{ check: "relay", status: "pass", code: "relay_ok" }] });
   // C49 part 4b: a person's row opens their page and has no Remove; the removal steps below run on a row that keeps
   // it, one of the owner's own devices (shown by its own name).
   api.connectorPeers.mockResolvedValue({ peers: [{ peer: "dev-1", name: "Ada", own_device: true }] });
@@ -160,12 +161,12 @@ describe("the sharing path, entry on", () => {
     await enter();
     // C44 part 3b: the button opens the `sharing` window on its first screen; nothing is asked or set up from here.
     expect(api.sharingOpen).toHaveBeenCalledWith("turn_on");
-    expect(text("share-start-text")).toBe("Turn sharing on first. Then you choose what your agent offers and copy an invite link.");
+    expect(text("share-start-text")).toBe("Turn sharing on, then pick what friends can ask for.");
     expect(q("share-name")).toBeNull();
     api.sharingTurnOn.mockResolvedValue({ on: true });
     api.offerView.mockReturnValue(new Promise(() => {}));
     await press("share-start-turn-on");
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
     expect(q("share-start-starting")).not.toBeNull();
     // The main window set up and installed nothing.
     expect(sent).not.toContain("connector_keep_sharing");
@@ -207,7 +208,7 @@ describe("the sharing path, entry on", () => {
     expect(sent).not.toContain("connector_keep_sharing");
     // "Share your agent" pressed its own button once by itself: Rust's question is the next thing the owner sees.
     expect(api.sharingTurnOn).toHaveBeenCalledTimes(1);
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
   });
 
   // G14A4-2, G28c-N6 (C44 part 3a): the read behind "My agent" opens no share screen by itself, however late it
@@ -268,6 +269,7 @@ describe("a setup that needs fixing, from the button (#1490; C108)", () => {
     const state: Record<string, unknown> = { state: "not_installed", reason: "absent" };
     api.connectorState.mockImplementation(() => Promise.resolve(state));
     api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null, set_up: true });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
     invoke.mockImplementation((command: string) => {
       sent.push(command);
       return Promise.resolve(null);
@@ -281,12 +283,13 @@ describe("a setup that needs fixing, from the button (#1490; C108)", () => {
     expect(sent).not.toContain("connector_keep_sharing");
     // "Share your agent" pressed its own button once by itself: Rust's question is the next thing the owner sees.
     expect(api.sharingTurnOn).toHaveBeenCalledTimes(1);
-    expect(api.sharingTurnOn).toHaveBeenCalledWith(false);
+    expect(api.sharingTurnOn).toHaveBeenCalledWith();
   });
   it("a door that cannot tell opens the sharing window's first screen, never a setup in the main window", async () => {
     // A state the door does not offer "Turn sharing on" for: what was the setup is now the `sharing` window (C44 3b).
     api.connectorState.mockResolvedValue({ state: "not_installed", reason: "foreign" });
     api.shareDetect.mockResolvedValue({ openclaw: { config: "found", program: true, version: "2026.11.3", verdict: "reviewed" }, hermes: null, set_up: true });
+  api.boxSetupRecord.mockResolvedValue({ complete: false, agent: null, version: null, needs_finish: false });
     api.shareCheck.mockResolvedValue(NOT_SIGNED_IN);
     await open(WINDOWS);
     await enter();

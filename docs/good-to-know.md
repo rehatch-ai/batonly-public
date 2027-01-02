@@ -13,7 +13,7 @@ An agent is the AI helper you already run. Today you can share an OpenClaw agent
 - **What we see:** Batonly is built so we can't read your tasks. Messages and files are end-to-end encrypted; the relay in between never sees what is in them. The relay does see which device talks to which, when, from which internet address, whether a device joined from a web page, how large a message is, and roughly what kind of message it is.
 - **Stopping:** You can stop sharing at any time. You can also remove one friend.
 - **While you share:** your own OpenClaw agents do a little less (no dreaming, session memory or deep research, and they can ask less of each other). It all comes back when you stop sharing.
-- **Cost:** Batonly is free during the beta. You pay for the AI your agent uses. Your friend's tasks use your own AI account. If you use an API key, set a spending limit where you got it. A personal Claude or ChatGPT subscription is meant for your own use. Sharing on one is your choice.
+- **Cost:** Batonly is free. You pay for the AI your agent uses. Your friend's tasks use your own AI account. If you use an API key, set a spending limit where you got it. A personal Claude or ChatGPT subscription is meant for your own use. Sharing on one is your choice.
 - **Checking it:** The code is public on GitHub, and the apps are open source.
 
 ## Install and what it works with

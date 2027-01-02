@@ -8,6 +8,7 @@
  * Every title, cause and button is Dee's (14 Dec).
  */
 
+import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "./boxSetup";
 import { checkWords, COPIES_WAITING_FIX, NOTHING_CHANGED, removableSettings, removeFailedText } from "./checkWords";
 import { copyText } from "./clipboard";
 import { ownFix, ownWords, reservedAgentWords, RESERVED_AGENT, type Forms } from "./failureWords";
@@ -34,7 +35,7 @@ function notRemovedSettings(code: string): string[] {
 }
 
 /** What the button does. The screen that shows the failure decides how; the words are here. */
-export type FixAction = "keep_sharing" | "check_again" | "try_again" | "start_again" | "open_sharing" | "open_settings" | "copy_details" | "add_openrouter_key" | "turn_on";
+export type FixAction = "keep_sharing" | "check_again" | "try_again" | "start_again" | "open_sharing" | "open_settings" | "copy_details" | "add_openrouter_key" | "turn_on" | "open_box_setup";
 
 /** The button's words, per action. */
 export const FIX_LABELS: Record<FixAction, string> = {
@@ -49,6 +50,8 @@ export const FIX_LABELS: Record<FixAction, string> = {
   add_openrouter_key: "Add an OpenRouter key.",
   // C106: the switch's own "Turn sharing on" (`TURN_ON`), which Dee's words for a denied keychain prompt name.
   turn_on: "Turn sharing on",
+  // The setup-once screen's own "Continue".
+  open_box_setup: BOX_SETUP_CONTINUE,
 };
 
 /**
@@ -116,6 +119,14 @@ const ENTRIES: Record<string, Entry> = {
     cause: "Batonly can't tell why. If it keeps happening, copy the details for whoever helps you.",
     fix: "check_again",
     copy: true,
+  },
+  // An installed connector older than the app's Beta Terms refuses the terms record the app saved (the log line
+  // `terms::NOT_AGREED`, read by `start_error.rs` as `connector_needs_update`). Say why, and that it needs updating.
+  connector_needs_update: {
+    title: "Sharing couldn't start",
+    cause:
+      "The part of Batonly that shares your agent is older than this app and doesn't know the current Beta Terms, so sharing can't start. Run batonly update in a terminal, then restart sharing, and check again.",
+    fix: "check_again",
   },
   // The wait for sharing to start ran out with no reason read.
   start_timed_out: {
@@ -248,6 +259,13 @@ const ENTRIES: Record<string, Entry> = {
     title: "Hermes isn't set up yet",
     cause: "There's nothing to share until Hermes is set up on this computer.",
     fix: "check_again",
+  },
+  // A legacy box setup record without its program: show the setup-once
+  // screen and its "Continue", never the OpenClaw/Hermes fallback.
+  "share_nothing_ready.boxed": {
+    title: BOX_SETUP_TITLE,
+    cause: "",
+    fix: "open_box_setup",
   },
   // C44 part 3b: OpenClaw already has an agent with the ID the first setup uses (`turn_on::SHARED_AGENT_ID`); Batonly
   // never writes over it. Dee's words (16 Dec, item 1051), with "Try again". "perhaps": the ID can also be taken by an

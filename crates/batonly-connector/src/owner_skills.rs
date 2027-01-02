@@ -74,6 +74,8 @@ pub enum RootKind {
     OpenclawManaged,
     /// Hermes: `<home>/skills`, with categories.
     Hermes,
+    /// Phase 3 box setup: `<box root>/switched-on/<agent>`.
+    BoxSwitchedOn,
 }
 
 /// A skill folder of the owner's program, in the order the program
@@ -101,7 +103,7 @@ pub fn roots_from(
     windows: bool,
 ) -> Vec<Root> {
     match runtime {
-        RuntimeConfig::Fake { .. } => Vec::new(),
+        RuntimeConfig::Fake { .. } | RuntimeConfig::Boxed {} => Vec::new(),
         RuntimeConfig::Openclaw {
             config_path,
             state_dir,
@@ -190,7 +192,12 @@ pub fn list_sources(roots: &[Root]) -> Vec<Found> {
             if out.iter().any(|f| f.name == name) {
                 continue;
             }
-            let (offer, skill, why) = match shared_skills::read_skill_as(&dir, &name) {
+            let read = if r.kind == RootKind::BoxSwitchedOn {
+                shared_skills::read_skill_md(&dir, &name)
+            } else {
+                shared_skills::read_skill_as(&dir, &name)
+            };
+            let (offer, skill, why) = match read {
                 Ok(s) => (Offer::Offerable, Some(s), None),
                 Err(NotChat::OtherFiles(w)) => (Offer::NeedsTools, None, Some(w)),
                 Err(NotChat::Refused(w)) => (Offer::Refused, None, Some(w)),
@@ -428,6 +435,135 @@ fn approval_or_empty(cdir: &Path, agent: &str) -> Result<SkillsApproval, String>
             approved_at: 0,
         }),
     )
+}
+
+/// The Phase 3 box setup's cleaned switched-on folder as an owner-skills
+/// root, from the canonical box data folder.
+///
+/// # Errors
+///
+/// The box setup record or program is missing, unreadable or unsafe.
+pub fn box_switched_on_root(box_root: &Path) -> Result<Root, String> {
+    let paths = crate::box_paths::BoxPaths::new(box_root);
+    let setup = paths
+        .load_setup()
+        .map_err(|e| format!("box setup: {}", e.code()))?;
+    Ok(Root {
+        kind: RootKind::BoxSwitchedOn,
+        dir: paths.switched_on_folder(setup.agent),
+    })
+}
+
+/// Sync the box setup's switched-on skills (`<box root>/skills-switches/
+/// <agent>.json` and `<box root>/switched-on/<agent>/`) into the
+/// connector's owner-skills store for `agent`: each one gets a copy of its
+/// `SKILL.md` under the connector's `shared-skills`, an approval, a
+/// [`RootKind::BoxSwitchedOn`] source, and its card's "Friends can add a
+/// file" on to start. Box skills removed from the switches leave the store.
+///
+/// # Errors
+///
+/// A box setup/skill/switches error, or the connector store can't be read
+/// or written.
+pub fn sync_box_skills(connector_dir: &Path, box_root: &Path, agent: &str) -> Result<(), String> {
+    let paths = crate::box_paths::BoxPaths::new(box_root);
+    let setup = paths
+        .load_setup()
+        .map_err(|e| format!("box setup: {}", e.code()))?;
+    let root = Root {
+        kind: RootKind::BoxSwitchedOn,
+        dir: paths.switched_on_folder(setup.agent),
+    };
+    let enabled = crate::box_skills::BoxSkills::new(box_root)
+        .enabled(setup.agent)
+        .map_err(|e| format!("box skills: {e}"))?;
+    let mut wanted = Vec::with_capacity(enabled.len());
+    for name in &enabled {
+        wanted.push(
+            shared_skills::read_skill_md(&root.dir.join(name), name)
+                .map_err(|e| format!("box skill {name}: {}", e.why()))?,
+        );
+    }
+    shared_skills::check_set(&wanted)?;
+    let _w = writing(connector_dir)?;
+    let before = load(connector_dir, agent)?;
+    let stale: Vec<String> = before
+        .as_ref()
+        .map(|r| {
+            r.sources
+                .iter()
+                .filter(|s| s.root == RootKind::BoxSwitchedOn && !enabled.contains(&s.name))
+                .map(|s| s.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in stale {
+        withdraw(connector_dir, agent, &name, false)?;
+    }
+    let mut rec = load(connector_dir, agent)?.unwrap_or_else(|| OwnerSwitches::new(agent));
+    let mut approval = approval_or_empty(connector_dir, agent)?;
+    let mut approval_changed = false;
+    let mut record_changed = false;
+    let root_dir = std::path::absolute(&root.dir).unwrap_or_else(|_| root.dir.clone());
+    let shared_root = shared_skills::source_dir(connector_dir, agent)?;
+    for skill in wanted {
+        let src_ok = rec.sources.iter().any(|s| {
+            s.name == skill.name
+                && s.root == RootKind::BoxSwitchedOn
+                && s.root_dir == root_dir
+                && s.sha256 == skill.sha256
+        });
+        let approval_ok = approval
+            .skills
+            .iter()
+            .any(|k| k.name == skill.name && k.sha256 == skill.sha256);
+        let dir = shared_root.join(&skill.name);
+        let copy_ok =
+            shared_skills::read_skill_md(&dir, &skill.name).is_ok_and(|s| s.sha256 == skill.sha256);
+        if !(src_ok && approval_ok && copy_ok) {
+            for d in [
+                connector_dir.join(shared_skills::SOURCE_DIR),
+                shared_root.clone(),
+                dir.clone(),
+            ] {
+                batonly_relay_client::device_dir::private_dir(&d)
+                    .map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            crate::runtime::hermes::profile::write_private(&dir.join(SKILL_FILE), &skill.text)
+                .map_err(|e| e.to_string())?;
+            approval.skills.retain(|k| k.name != skill.name);
+            approval.skills.push(ApprovedSkill {
+                name: skill.name.clone(),
+                sha256: skill.sha256.clone(),
+            });
+            approval.skills.sort_by(|a, b| a.name.cmp(&b.name));
+            approval_changed = true;
+            rec.sources.retain(|s| s.name != skill.name);
+            rec.sources.push(Source {
+                name: skill.name.clone(),
+                root: RootKind::BoxSwitchedOn,
+                root_dir: root_dir.clone(),
+                sha256: skill.sha256.clone(),
+            });
+            rec.sources.sort_by(|a, b| a.name.cmp(&b.name));
+            rec.changed.retain(|n| n != &skill.name);
+            record_changed = true;
+        }
+        let c = rec.cards.entry(skill.name.clone()).or_default();
+        if !c.files_set {
+            c.files = true;
+            c.files_set = true;
+            record_changed = true;
+        }
+    }
+    if approval_changed {
+        approval.approved_at = now_secs();
+        shared_skills::save_approval(connector_dir, &approval)?;
+    }
+    if record_changed {
+        save(connector_dir, &rec)?;
+    }
+    Ok(())
 }
 
 /// Find `name` in the owner's folders as an offerable skill, with the
@@ -751,7 +887,12 @@ pub fn check_sources(cdir: &Path, agent: &str) -> Result<Vec<String>, String> {
                 .into_iter()
                 .filter(|(_, n)| *n == s.name)
                 .any(|(dir, n)| {
-                    shared_skills::read_skill_as(&dir, &n).is_ok_and(|k| k.sha256 == s.sha256)
+                    let read = if s.root == RootKind::BoxSwitchedOn {
+                        shared_skills::read_skill_md(&dir, &n)
+                    } else {
+                        shared_skills::read_skill_as(&dir, &n)
+                    };
+                    read.is_ok_and(|k| k.sha256 == s.sha256)
                 })
         })
         .map(|s| s.name.clone())

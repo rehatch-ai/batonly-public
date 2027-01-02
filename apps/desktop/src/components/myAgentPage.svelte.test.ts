@@ -106,7 +106,7 @@ describe("MyAgentPage (C46)", () => {
     document.body.innerHTML = "";
     show([], null);
     expect(document.body.textContent).toContain(NO_CARDS);
-    expect(buttons()).toEqual(["What your agent offers"]);
+    expect(buttons()).toEqual(["What can friends ask for?"]);
   });
 
   it("gives the page to C44 before anyone has access or any card came in, with the no-cards line to show", () => {
