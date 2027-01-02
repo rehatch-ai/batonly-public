@@ -40,6 +40,32 @@ use tokio::sync::watch;
 /// Whether a real box backend is compiled into this build.
 pub const HAS_REAL_BOX: bool = cfg!(target_os = "macos");
 
+/// Entire settings file written and checked for each Codex task.
+pub const BOXED_CODEX_CONFIG: &str = "# Per-friend Codex settings for Batonly. The outer box is the\n\
+# boundary; Codex's own sandbox and approval prompts are off inside it.\n\
+approval_policy = \"never\"\n\
+sandbox_mode = \"danger-full-access\"\n\
+project_doc_max_bytes = 0\n";
+
+/// Parse only the boxed CLI's own version banner. Check support separately.
+#[must_use]
+pub fn boxed_version_from_output<'a>(agent: &str, output: &'a str) -> Option<&'a str> {
+    let version = match agent {
+        "claude" | "claude-code" => output.trim().strip_suffix(" (Claude Code)")?,
+        "codex" => output.trim().strip_prefix("codex-cli ")?,
+        _ => return None,
+    };
+    let mut parts = version.split('.');
+    (parts
+        .by_ref()
+        .take(3)
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .count()
+        == 3
+        && parts.next().is_none())
+    .then_some(version)
+}
+
 /// Builds covered by the boxed launch and tool inventory contract tests.
 /// Generic agent detection has a separate minimum-version rule.
 #[must_use]
