@@ -979,6 +979,11 @@ enum Revoked {
     },
 }
 
+/// Tests: run once after a task's latest event is read and before its
+/// copy is sealed, so a newer event can overtake the copy.
+#[cfg(test)]
+type LatestReadHook = Box<dyn FnOnce(&Sealer) + Send>;
+
 struct Sealer {
     wire: WireStore,
     dir: DataDir,
@@ -1056,6 +1061,10 @@ struct Sealer {
     /// Pairs whose record has the own-device mark without a confirmation
     /// and could not be saved without it: logged once ([`own_device`]).
     unconfirmed_unsaved: Mutex<std::collections::HashSet<DeviceId>>,
+    /// Tests: run once after a task's latest event is read and before its
+    /// copy is sealed, so a newer event can overtake the copy.
+    #[cfg(test)]
+    latest_read_hook: std::sync::Mutex<Option<LatestReadHook>>,
 }
 
 /// Why an outbox row could not be sealed again ([`Sealer::reseal`]).
@@ -1316,6 +1325,8 @@ impl Sealer {
             reactions: refusals::Reactions::default(),
             resending: Mutex::default(),
             daemon: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            latest_read_hook: std::sync::Mutex::new(None),
         }
     }
 

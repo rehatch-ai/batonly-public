@@ -306,6 +306,27 @@ pub(super) enum Stale {
     Later(String),
 }
 
+/// Why [`Sealer::seal_copy`] did not copy the task's latest event.
+#[derive(Debug, PartialEq, Eq)]
+enum CopyFailure {
+    /// A newer event of the task was first sealed after the one read; the
+    /// caller reads the latest again and copies that instead.
+    NewerEvent,
+    /// The copy cannot go; the reason is logged once.
+    Other(String),
+}
+
+impl From<String> for CopyFailure {
+    fn from(e: String) -> Self {
+        CopyFailure::Other(e)
+    }
+}
+
+/// How many times [`Sealer::follow_answer`] reads the task's latest event
+/// again when a newer one overtakes the copy: far more than a settled task
+/// needs, so an overtake that never settles stays bounded.
+const COPY_TRIES: usize = 4;
+
 /// The key an envelope (JSON) was sealed to.
 fn rkid(env: &Value) -> Option<&str> {
     env.pointer("/h/rkid").and_then(Value::as_str)
@@ -543,15 +564,48 @@ impl Sealer {
         let Some(task) = answer_task(payload) else {
             return;
         };
-        let why = match self.wire.latest_event_after(&row.peer, &task, row.orig_seq) {
-            Ok(Latest::None) => return,
-            Ok(Latest::Gone) => "its payload is no longer kept".to_owned(),
-            Ok(Latest::Kept(ev)) => match self.seal_copy(rec, &task, &ev, exempt) {
-                Ok(()) => return,
-                Err(why) => why,
-            },
-            Err(e) => e.to_string(),
-        };
+        // The task's latest event may move on between reading it and
+        // sealing its copy (a newer event first sealed after it): read
+        // again and copy the newer one. A task has finitely many events,
+        // so COPY_TRIES is far more than a settled task needs.
+        let mut why = None;
+        for _ in 0..COPY_TRIES {
+            match self.wire.latest_event_after(&row.peer, &task, row.orig_seq) {
+                Ok(Latest::None) => return,
+                Ok(Latest::Gone) => {
+                    why = Some("its payload is no longer kept".to_owned());
+                    break;
+                }
+                Ok(Latest::Kept(ev)) => {
+                    #[cfg(test)]
+                    {
+                        let mut hook = self
+                            .latest_read_hook
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(h) = hook.take() {
+                            h(self);
+                        }
+                    }
+                    match self.seal_copy(rec, &task, &ev, exempt) {
+                        Ok(()) => return,
+                        // A newer event overtook the copy: read the latest
+                        // again and copy that one.
+                        Err(CopyFailure::NewerEvent) => {}
+                        Err(CopyFailure::Other(reason)) => {
+                            why = Some(reason);
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    why = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let why =
+            why.unwrap_or_else(|| format!("a newer event overtook the copy {COPY_TRIES} times"));
         let now = self.clock.now().unix_millis();
         if self.loss_log.allow(rec.device_id.as_str(), now) {
             batonly_core::elog!(
@@ -586,7 +640,7 @@ impl Sealer {
         task: &str,
         ev: &NewestEvent,
         exempt: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), CopyFailure> {
         let to = &rec.device_id;
         let mut payload = serde_json::from_value::<Payload>(ev.payload.clone())
             .map_err(|e| format!("its kept payload does not parse ({e})"))?;
@@ -606,10 +660,14 @@ impl Sealer {
             refusals::Drawn::Task
         } else {
             if !self.reseal_room(to, now.unix_millis()) {
-                return Err(format!("over the {RESEAL_CAP} sealed again per 10 minutes"));
+                return Err(CopyFailure::Other(format!(
+                    "over the {RESEAL_CAP} sealed again per 10 minutes"
+                )));
             }
             if self.count_reaction(to, "a2a.event", granted, now).is_err() {
-                return Err("over its recipient's budget for answers".to_owned());
+                return Err(CopyFailure::Other(
+                    "over its recipient's budget for answers".to_owned(),
+                ));
             }
             refusals::Drawn::Reaction
         };
@@ -676,17 +734,18 @@ impl Sealer {
                 }
                 Ok(())
             }
-            // Copied meanwhile under this key, or a newer event of its
-            // task (or one whose task is not known) was first sealed after
-            // it.
+            // Copied meanwhile under this key.
             Ok(false) if copied_kid(&self.wire, &key).as_deref() == Some(kid) => Ok(()),
-            Ok(false) => Err(
-                "a newer event of its task, or one whose task is not known, was sealed after it"
-                    .to_owned(),
-            ),
-            Err(_) if ceiling => Err(format!("over the {COPY_BYTES} bytes of copies per hour")),
-            Err(_) if over => Err("over its recipient's byte budget".to_owned()),
-            Err(e) => Err(e.to_string()),
+            // A newer event of its task (or one whose task is not known)
+            // was first sealed after the one read: copy that instead.
+            Ok(false) => Err(CopyFailure::NewerEvent),
+            Err(_) if ceiling => Err(CopyFailure::Other(format!(
+                "over the {COPY_BYTES} bytes of copies per hour"
+            ))),
+            Err(_) if over => Err(CopyFailure::Other(
+                "over its recipient's byte budget".to_owned(),
+            )),
+            Err(e) => Err(CopyFailure::Other(e.to_string())),
         }
     }
 }
@@ -1366,6 +1425,61 @@ mod tests {
         assert_eq!(t.pending().len(), 2);
     }
 
+    /// The race behind that CI failure, made certain: the task's latest
+    /// event moves on between reading it and sealing its copy (a newer event
+    /// first sealed after it). `follow_answer` reads it again, and the newer
+    /// event goes behind the answer.
+    #[test]
+    fn a_newer_event_sealed_after_the_read_goes_behind_the_answer() {
+        let t = T::new();
+        let request = new_envelope_id(t.clock.now()).unwrap();
+        t.sealer.note_send_message(&t.peer, request.as_str());
+        let answer = t.taken(
+            "a2a.response",
+            task_answer("t1"),
+            Cause::Answer(request.as_str()),
+        );
+        let _working = t.taken("a2a.event", event("t1", "working"), Cause::Task);
+        t.new_key();
+        // A newer event is sealed after `follow_answer` reads the latest.
+        let done = json!({"a2a_version": "1.0", "event": {"task": {
+            "id": "t1", "contextId": "c", "status": {"state": "completed"}
+        }}});
+        let peer = t.peer.clone();
+        let hook_done = done.clone();
+        *t.sealer.latest_read_hook.lock().unwrap() = Some(Box::new(move |sealer: &Sealer| {
+            let Value::Object(body) = hook_done else {
+                panic!()
+            };
+            sealer
+                .send(&peer, None, "a2a.event", body, Cause::Task)
+                .unwrap();
+            let row = sealer.wire.pending_outbox().unwrap().pop().unwrap();
+            sealer
+                .wire
+                .mark_taken(&row.envelope_id, sealer.clock.now(), true)
+                .unwrap();
+        }));
+        assert!(matches!(
+            t.sealer.stale_key(&t.peer, &answer),
+            Stale::SealedAgain(_)
+        ));
+        let rows = t.pending();
+        let kinds: Vec<&str> = rows.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["a2a.response", "a2a.event"],
+            "the newer event follows the answer"
+        );
+        let copy = t
+            .sealer
+            .wire
+            .outbox_payload(&rows[1].envelope_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(copy["body"], done, "the newer event, not the older one");
+    }
+
     /// A `SendMessage` answer about task `task`.
     fn task_answer(task: &str) -> Value {
         json!({"a2a_version": "1.0", "rpc": {"jsonrpc": "2.0", "id": "r-1",
@@ -1499,10 +1613,7 @@ mod tests {
         let rec = t.sealer.peer(&t.peer).unwrap();
         assert_eq!(
             t.sealer.seal_copy(&rec, "t1", &ev, true),
-            Err(
-                "a newer event of its task, or one whose task is not known, was sealed after it"
-                    .to_owned()
-            )
+            Err(CopyFailure::NewerEvent)
         );
         assert!(
             t.pending().is_empty(),
