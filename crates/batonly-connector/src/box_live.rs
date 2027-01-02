@@ -680,6 +680,17 @@ fn project_private_dir(_dir: &Path) -> Result<(), TaskError> {
 #[async_trait]
 impl DaemonTaskRunner for LiveDaemonRunner {
     async fn wait(&self, request: RunRequest) -> Result<RunnerExit, TaskError> {
+        self.wait_controlled(request, TaskControl::new()).await
+    }
+
+    async fn wait_controlled(
+        &self,
+        request: RunRequest,
+        control: TaskControl,
+    ) -> Result<RunnerExit, TaskError> {
+        if control.requested().is_some() {
+            return Err(TaskError::Runner("task stopped during startup".into()));
+        }
         let agent = self.select_agent(request.agent.as_deref())?;
         let program = self.program_for(agent);
         require_sharing_tick(&self.app_dir, agent.id(), &program).map_err(TaskError::Runner)?;
@@ -689,7 +700,6 @@ impl DaemonTaskRunner for LiveDaemonRunner {
             ProbeAgent::ClaudeCode => AgentSpec::claude(program),
             ProbeAgent::Codex => AgentSpec::codex(program),
         };
-        let control = TaskControl::new();
         let key = (request.friend_id.clone(), request.task_id.clone());
         self.controls
             .lock()
@@ -1002,6 +1012,15 @@ impl DaemonTaskRunner for ProbeGatedTaskRunner {
     async fn wait(&self, request: RunRequest) -> Result<RunnerExit, TaskError> {
         self.gate().await?;
         self.inner.wait(request).await
+    }
+
+    async fn wait_controlled(
+        &self,
+        request: RunRequest,
+        control: TaskControl,
+    ) -> Result<RunnerExit, TaskError> {
+        self.gate().await?;
+        self.inner.wait_controlled(request, control).await
     }
 
     async fn terminate_group(&self, request: &RunRequest, force: bool) -> Result<(), TaskError> {

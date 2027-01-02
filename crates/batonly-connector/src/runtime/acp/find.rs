@@ -40,7 +40,7 @@
 //! throwaway folder, never the owner's `~/.codex`.
 //!
 //! Generic discovery uses [`MIN_VERSION`] and [`MIN_CODEX_VERSION`]. Boxed
-//! sharing separately requires a tested CLI banner and version.
+//! sharing checks the CLI banner format without imposing a version floor.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -49,16 +49,13 @@ use std::time::{Duration, Instant};
 use batonly_sandbox::boxed::boxed_version_from_output;
 use serde::Serialize;
 
-/// The lowest Claude Code version Batonly serves (2.1.358 was the version
-/// tried).
+/// The lowest Claude Code version for generic discovery.
 pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 358);
 
 /// [`MIN_VERSION`] as text, for messages and tests.
 pub const MIN_VERSION_TEXT: &str = "2.1.358";
 
-/// The lowest Codex version Batonly serves (0.180.0 was the version tried;
-/// the ACP bridge itself accepts 0.166.0, but Batonly supports only the
-/// tried release or newer, as it does for Claude Code).
+/// The lowest Codex version for generic discovery.
 pub const MIN_CODEX_VERSION: (u32, u32, u32) = (0, 180, 0);
 
 /// [`MIN_CODEX_VERSION`] as text, for messages and tests.

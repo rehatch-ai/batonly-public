@@ -113,7 +113,7 @@ open "$MAC_DIR/Batonly.app"
 3. Confirm the warning reads “A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust.” Tick the sharing-step box ("I understand, and I choose to share.") and press Continue only after the next steps pass.
 4. Before completing setup, switch on a harmless report skill and leave a second test skill off. Give each a distinct fixed response string in its instructions. The skill folder needs `SKILL.md` with YAML front matter `name` and a one-line `description`; no separate `card.md` is needed: the card name and sentence are drafted from the skill's name, and the connector lists every switched-on skill as a card when the connector starts. Note its name.
 5. Press sign-in and finish the selected agent’s sign-in in the window/box if it is not already signed in. It must reach "signed in". (A real sign-in that already passed should be reused; no second sign-in should be asked for.)
-6. Press Continue. Check `~/.config/batonly/box-setup.json` was written with `"completed": true`, `"agent": "claude-code"`, and `"program"` holding the absolute `claude` path. Confirm `~/.config/batonly/sharing/claude-code/owner/` holds the sharing sign-in and `~/.config/batonly/switched-on/claude-code/` holds only the switched-on skill.
+6. Press Continue. Use `$AGENT` for the selected agent ID (`claude-code` or `codex`). Check `~/.config/batonly/box-setup.json` was written with `"completed": true`, `"agent": "$AGENT"`, and `"program"` holding the absolute path to the selected executable (`claude` or `codex`). Confirm `~/.config/batonly/sharing/$AGENT/owner/` holds the sharing sign-in and `~/.config/batonly/switched-on/$AGENT/` holds only the switched-on skill.
 
 Pass/Fail: setup completes for the selected agent without OpenClaw or Hermes installed or configured.
 
@@ -214,7 +214,7 @@ For each CLI require a positive `tools/call` with `FIXTURE_ACK`, followed by the
 
 ## 7. Limits on the card path (quick spot check)
 
-1. Time limit: send a card whose task would exceed the 5-minute limit or stop it from the app; the task must end timed out/stopped and the runner process group must be gone (no leftover `claude` process for the task).
+1. Time limit: send a card whose task would exceed the 5-minute limit or stop it from the app; the task must end timed out/stopped and the runner process group must be gone (no leftover `claude` or `codex` process for the task).
 2. Daily limit: the default is 10 tasks per friend per UTC day through `BoxTaskControl`. The 11th card from the same friend on the same UTC day must be refused as a limit (the card ends failed/not done, not run), and the runner must not start. Check usage/history under `~/.config/batonly-provider/connector/box-tasks/task-history/` and in the refusal shown on the card.
 
 Optional cancel: press stop/take back on a running card; the card ends taken back/stopped and the box process is stopped.

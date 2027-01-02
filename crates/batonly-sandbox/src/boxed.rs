@@ -426,9 +426,10 @@ pub trait BoxLauncher: Send + Sync {
         &self,
         request: BoxRequest,
         command: CommandSpec,
+        control: &TaskControl,
     ) -> Result<PreparedBox, BoxError> {
         let prepared = self.prepare(request.clone(), command.clone())?;
-        policy::verify(&request, &command, &prepared)?;
+        policy::verify(&request, &command, &prepared, control)?;
         Ok(prepared)
     }
 
@@ -835,6 +836,40 @@ impl TaskControl {
     #[must_use]
     pub fn requested(&self) -> Option<TaskStop> {
         *self.tx.borrow()
+    }
+
+    /// Serialize one launch or input operation with acceptance of a stop.
+    /// Never hold the guard across a wait for the child.
+    ///
+    /// # Errors
+    /// Refuses the operation after a stop or cancellation.
+    pub fn while_running<T>(&self, operation: impl FnOnce() -> T) -> Result<T, BoxError> {
+        let state = self.tx.borrow();
+        if state.is_some() {
+            return Err(BoxError::Task("task stopped during startup".into()));
+        }
+        let result = operation();
+        drop(state);
+        Ok(result)
+    }
+
+    /// Close stdin on cancellation, including when a write is pending.
+    pub async fn write_prompt(&self, mut stdin: tokio::process::ChildStdin, mut data: &[u8]) {
+        use tokio::io::AsyncWrite as _;
+        while !data.is_empty() {
+            let write = std::future::poll_fn(|cx| {
+                self.while_running(|| std::pin::Pin::new(&mut stdin).poll_write(cx, data))
+                    .unwrap_or(std::task::Poll::Ready(Ok(0)))
+            });
+            tokio::select! {
+                biased;
+                _ = self.wait_stop() => return,
+                result = write => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => data = &data[n..],
+                }
+            }
+        }
     }
 
     /// Wait until a stop or cancel is requested.

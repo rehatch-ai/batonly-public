@@ -1337,3 +1337,217 @@ async fn current_sharing_tick_precedes_probe_and_direct_dispatch_for_both_agents
         }
     }
 }
+
+#[cfg(unix)]
+mod startup {
+    use super::*;
+    use batonly_sandbox::boxed::{
+        BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PreparedBox,
+        fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills},
+    };
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    // Wrap only the inert script. Keep the default production prepare_task.
+    struct Inspect;
+    #[async_trait]
+    impl BoxLauncher for Inspect {
+        async fn launch(
+            &self,
+            _: &str,
+            _: &Path,
+            _: &Path,
+            _: BoxLimits,
+        ) -> Result<BoxId, BoxError> {
+            unreachable!()
+        }
+        fn check_ready(&self, _: &AgentSpec) -> Result<(), BoxError> {
+            Ok(())
+        }
+        fn prepare(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            FakeBoxLauncher::new()
+                .with_wrapper("/usr/bin/env".into(), vec![])
+                .prepare(request, command)
+        }
+    }
+
+    fn fixture(root: &Path, agent: ProbeAgent) -> (Arc<dyn TaskRunner>, TaskRunRequest) {
+        let mut task = agent_task_request("fixture");
+        let cli = root.join("fixture");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$1" != --version ]; then
+  echo started > connected
+  cat > prompt
+  exit 1
+fi
+if [ -e note.txt ]; then echo exposed > exposed; fi
+echo inspected > inspected
+if [ -e hang ]; then
+  /bin/sleep 30 &
+  echo "$!" > descendant
+  wait
+fi
+echo invalid
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        let sign = root.join("sign");
+        task.context = SignInContext {
+            friend_folder: root.join("work"),
+            settings_home: root.join("settings"),
+            sign_in_folder: sign.clone(),
+        };
+        for dir in [
+            &sign,
+            &task.context.friend_folder,
+            &task.context.settings_home,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let gate = Arc::new(FakeGate::new(43101));
+        let login = Arc::new(FakeSignIn::signed_in());
+        let launcher = Arc::new(Inspect);
+        let runner: Arc<dyn TaskRunner> = match agent {
+            ProbeAgent::ClaudeCode => {
+                task.agent = AgentSpec::claude(&cli);
+                fs::write(sign.join(".credentials.json"),r#"{"claudeAiOauth":{"accessToken":"fixture","refreshToken":"fixture","expiresAt":2000000000000,"scopes":["user:inference"]}}"#).unwrap();
+                Arc::new(batonly_claude_runner::ClaudeRunner::new(
+                    launcher,
+                    gate,
+                    login,
+                    BoxLimits::default(),
+                ))
+            }
+            ProbeAgent::Codex => {
+                task.agent = AgentSpec::codex(&cli);
+                fs::create_dir_all(sign.join("codex")).unwrap();
+                fs::write(
+                    sign.join("codex/auth.json"),
+                    r#"{"tokens":{"access_token":"fixture","refresh_token":"fixture"}}"#,
+                )
+                .unwrap();
+                Arc::new(batonly_codex_runner::CodexRunner::new(
+                    launcher,
+                    gate,
+                    login,
+                    Arc::new(FakeSkills::new(vec![], None)),
+                    cli,
+                ))
+            }
+        };
+        (runner, task)
+    }
+
+    async fn exercise(agent: ProbeAgent, stop: Option<bool>) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (runner, task) = fixture(root, agent);
+        let work = task.context.friend_folder.clone();
+        let probe = Arc::new(FakeProbeRunner::passing());
+        let probes = probes_with(root, probe.clone(), probe.clone());
+        probes.before_task(agent, "1.0.0").await.unwrap();
+        let gated = ProbeGatedAgentRunner::new(probes, runner, agent, "1.0.0");
+        let control = TaskControl::new();
+        if stop.is_some() {
+            fs::write(work.join("hang"), "").unwrap();
+        }
+        let startup = control.clone();
+        let run = tokio::spawn(async move { gated.run_task(task, startup).await });
+        if let Some(force) = stop {
+            let pid = loop {
+                if let Ok(pid) = fs::read_to_string(work.join("descendant"))
+                    && !pid.is_empty()
+                {
+                    break pid;
+                }
+                assert!(!run.is_finished(), "{agent:?} did not reach inspection");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            if force {
+                control.cancel();
+            } else {
+                control.stop();
+            }
+            assert!(run.await.unwrap().is_err());
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout);
+            assert!(
+                state.trim().is_empty() || state.trim().starts_with('Z'),
+                "surviving descendant {pid}"
+            );
+        } else {
+            assert!(run.await.unwrap().is_err());
+        }
+        assert_eq!(probe.call_count(), 1);
+        assert!(work.join("inspected").exists(), "{agent:?}");
+        for name in ["connected", "prompt", "exposed", "note.txt"] {
+            assert!(!work.join(name).exists(), "{agent:?} {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_admission_still_refuses_before_attachment_or_prompt() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            exercise(agent, None).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_admission_stop_interrupts_inspection_and_cleans_descendants() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            for force in [false, true] {
+                tokio::time::timeout(Duration::from_secs(6), exercise(agent, Some(force)))
+                    .await
+                    .expect("stop must interrupt inspection");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_stop_and_project_settings_are_refused_before_inspection() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            let temp = tempfile::tempdir().unwrap();
+            let (runner, mut task) = fixture(temp.path(), agent);
+            let work = task.context.friend_folder.clone();
+            let control = TaskControl::new();
+            control.stop();
+            assert!(runner.run_task(task.clone(), control).await.is_err());
+            let name = match agent {
+                ProbeAgent::ClaudeCode => ".claude/skills/example/SKILL.md",
+                ProbeAgent::Codex => ".codex",
+            };
+            task.files = vec![TaskFile::new(name, b"inert".to_vec())];
+            assert!(runner.run_task(task, TaskControl::new()).await.is_err());
+            for path in ["inspected", "connected", "note.txt", name] {
+                assert!(!work.join(path).exists(), "{agent:?} {path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_between_spawn_and_prompt_closes_stdin_without_writing() {
+        use std::process::Stdio;
+        let mut child = tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let control = TaskControl::new();
+        let writer = control.write_prompt(child.stdin.take().unwrap(), b"inert");
+        control.cancel();
+        writer.await;
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

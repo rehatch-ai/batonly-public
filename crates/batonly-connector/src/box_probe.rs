@@ -960,6 +960,7 @@ mod tests {
             &self,
             request: BoxRequest,
             command: CommandSpec,
+            _control: &batonly_sandbox::boxed::TaskControl,
         ) -> Result<PreparedBox, BoxError> {
             self.prepare(request, command)
         }

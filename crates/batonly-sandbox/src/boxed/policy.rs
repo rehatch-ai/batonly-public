@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{BoxError, BoxRequest, CommandSpec, PreparedBox, boxed_version_from_output};
+use super::{
+    BoxError, BoxRequest, CommandSpec, PreparedBox, TaskControl, boxed_version_from_output,
+};
 
 fn refused() -> BoxError {
     BoxError::Unavailable("cannot verify the boxed agent tool policy".into())
@@ -27,6 +29,7 @@ pub(super) fn verify(
     request: &BoxRequest,
     task: &CommandSpec,
     prepared: &PreparedBox,
+    control: &TaskControl,
 ) -> Result<(), BoxError> {
     if request.agent.name == "codex" {
         // features list and mcp list cannot take exec's --strict-config.
@@ -76,7 +79,7 @@ pub(super) fn verify(
         if init {
             cmd.env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
         }
-        inspect(cmd, init)
+        inspect(cmd, init, control)
     };
     verify_args(request, task, check)
 }
@@ -245,16 +248,15 @@ fn allowed_init(init: &Value, skills: &BTreeSet<String>) -> bool {
 
 // Bound output and wall time. Claude publishes its inventory before the
 // first response. Stop at that event rather than waiting for network retries.
-fn inspect(mut cmd: Command, init: bool) -> Result<String, BoxError> {
+fn inspect(mut cmd: Command, init: bool, control: &TaskControl) -> Result<String, BoxError> {
     const LIMIT: u64 = 256 * 1024;
     let deadline = Instant::now() + Duration::from_secs(12);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    let mut child = control.while_running(|| cmd.spawn())??;
     #[cfg(unix)]
     let tree = crate::process_tree::TaskProcessTree::new(child.id());
     let pipe = child.stdout.take().ok_or_else(refused)?;
@@ -277,27 +279,44 @@ fn inspect(mut cmd: Command, init: bool) -> Result<String, BoxError> {
             let _ = send.send(text);
         }
     });
-    let output = recv.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    if !init && output.is_ok() {
-        while Instant::now() < deadline {
-            if let Some(status) = child.try_wait()? {
-                return if status.success() {
-                    output.map_err(|_| refused())
-                } else {
-                    Err(refused())
-                };
+    let mut output = None;
+    while control.requested().is_none() && Instant::now() < deadline {
+        #[cfg(unix)]
+        if tree.track().is_err() {
+            break;
+        }
+        if output.is_none() {
+            match recv.recv_timeout(Duration::from_millis(25)) {
+                Ok(text) => output = Some(text),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            std::thread::sleep(Duration::from_millis(10));
+        }
+        if init {
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                // A diagnostic that closed stdout may still have descendants.
+                // Finish cleanup before the workspace receives attachments.
+                #[cfg(unix)]
+                tree.kill_blocking()?;
+                return output.ok_or_else(refused);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            _ => break,
         }
     }
     #[cfg(unix)]
-    let _ = tree.kill_blocking();
+    let cleanup = tree.kill_blocking();
     let _ = child.kill();
     child.wait()?;
-    if !init {
+    #[cfg(unix)]
+    cleanup?;
+    if !init || control.requested().is_some() {
         return Err(refused());
     }
-    output.map_err(|_| refused())
+    output.ok_or_else(refused)
 }
 
 #[cfg(test)]
@@ -400,7 +419,7 @@ mod tests {
         command.program = "/usr/bin/env".into();
         command.args.insert(0, cli.into());
         let prepared = PreparedBox { command };
-        let check = || verify(request, &task, &prepared);
+        let check = || verify(request, &task, &prepared, &TaskControl::new());
         assert!(check().is_err());
         for text in [
             "[invalid",
@@ -495,7 +514,7 @@ mod tests {
             command.program = "/usr/bin/env".into();
             command.args.insert(0, cli.into());
             let prepared = PreparedBox { command };
-            verify(&request, &task, &prepared).unwrap();
+            verify(&request, &task, &prepared, &TaskControl::new()).unwrap();
             // The CLI has now populated this task's private settings.
             // Refuse reuse with a pre-existing connector source.
             std::fs::write(
@@ -503,7 +522,7 @@ mod tests {
                 r#"{"mcpServers":{"fixture":{}}}"#,
             )
             .unwrap();
-            assert!(verify(&request, &task, &prepared).is_err());
+            assert!(verify(&request, &task, &prepared, &TaskControl::new()).is_err());
         }
     }
 

@@ -225,6 +225,7 @@ impl BoxLauncher for FakeBoxLauncher {
         &self,
         request: BoxRequest,
         command: CommandSpec,
+        _control: &super::TaskControl,
     ) -> Result<PreparedBox, BoxError> {
         self.prepare(request, command)
     }
