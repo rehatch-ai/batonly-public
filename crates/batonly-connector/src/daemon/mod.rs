@@ -4533,6 +4533,14 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&envelope_id);
+        // Also guard daemons constructed directly with a boxed adapter.
+        // Saved grants and replayed rows must not pass friend input to it.
+        if setup::BOX_SHARING_PAUSED
+            && self.runtime_kind == "boxed"
+            && matches!(kind.as_str(), "a2a.request" | "credential.provide")
+        {
+            return;
+        }
         crate::mode2::restore_api_key(&kind, &mut body, held);
         // After a key change of this device: the first envelope from a
         // requester shows that it applied it (#279).
@@ -9662,6 +9670,11 @@ async fn run_from_config_in(
         device_dir::private_file(&path).map_err(|e| e.to_string())?;
     }
     let mut cfg = ConnectorConfig::load(&path).map_err(|e| e.to_string())?;
+    // Existing shares, including queued cards and saved grants, must stop
+    // before touching the setup, opening the inbox or connecting to a relay.
+    if setup::BOX_SHARING_PAUSED && matches!(cfg.runtime, RuntimeConfig::Boxed {}) {
+        return Err(setup::InitError::BoxSharingPaused.to_string());
+    }
     note_model_key_vars(&cfg);
     // `--relay` replaces the config's relay (checked as the file loads)
     // and is held to the same rule: never `ws://` to another host.
@@ -9894,7 +9907,9 @@ async fn run_from_config_in(
     o.mode1_proxy = mode1_proxy;
     o.friends_check = friends_check;
     o.clock = clock;
-    if !matches!(cfg.runtime, RuntimeConfig::Fake { .. }) {
+    // box.task.start can also run on an OpenClaw or Hermes connector.
+    // Leave its runner absent so admission refuses before parsing input.
+    if !setup::BOX_SHARING_PAUSED && !matches!(cfg.runtime, RuntimeConfig::Fake { .. }) {
         match crate::box_live::daemon_box_live(data_dir) {
             Ok(live) => {
                 o.box_task_runner = Some(live.runner);
@@ -11362,6 +11377,56 @@ mod paired_relay_tests {
 
     use super::relay_url::test_peer;
     use super::{config_path, run_from_config_in};
+
+    #[tokio::test]
+    async fn sharing_paused_only_for_box_even_with_a_saved_setup() {
+        for runtime in [
+            "kind = \"openclaw\"\ngateway_url = \"http://127.0.0.1:18789\"",
+            "kind = \"hermes\"",
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let path = config_path(data.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(data.path().join("box-setup.json"), "{}").unwrap();
+            std::fs::write(
+                path,
+                format!(
+                    "[runtime]\n{runtime}\n[[agents]]\nid = \"research\"\nname = \"Research\"\n"
+                ),
+            )
+            .unwrap();
+            // Reach the normal terms gate without ever starting a program.
+            let error = run_from_config_in(data.path(), None, None, &[])
+                .await
+                .unwrap_err();
+            assert_eq!(error, crate::terms::NOT_AGREED, "{runtime}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sharing_paused_for_existing_box_before_startup() {
+        for agent in ["claude-code", "codex"] {
+            let data = tempfile::tempdir().unwrap();
+            let path = config_path(data.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let config =
+                "[runtime]\nkind = \"boxed\"\n[[agents]]\nid = \"research\"\nname = \"Research\"\n";
+            std::fs::write(&path, config).unwrap();
+            let setup = data.path().join("box-setup.json");
+            let record = serde_json::json!({
+                "version": 1, "completed": true, "agent": agent,
+                "program": data.path().join(agent)
+            })
+            .to_string();
+            std::fs::write(&setup, &record).unwrap();
+            let error = run_from_config_in(data.path(), None, None, &[])
+                .await
+                .unwrap_err();
+            assert_eq!(error, "Sharing Claude Code and Codex is paused.");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
+            assert_eq!(std::fs::read_to_string(&setup).unwrap(), record);
+        }
+    }
 
     /// With no relay named, the connector uses the one in the earliest
     /// peer file. One that is `ws://` to another host (pairing refuses

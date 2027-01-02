@@ -537,11 +537,17 @@ pub struct InitOutcome {
     pub next: Vec<NextStep>,
 }
 
+/// Release pause for both agents served by the boxed runtime, including
+/// the separate live task command on other connectors.
+pub const BOX_SHARING_PAUSED: bool = true;
+
 /// Why [`init_connector`] wrote nothing (or could not finish).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitError {
     /// A `connector.toml` is there already; it is never overwritten.
     ConfigExists(PathBuf),
+    /// Sharing Claude Code and Codex is paused.
+    BoxSharingPaused,
     /// The fake runtime in a release build.
     FakeRefused,
     /// OpenClaw's paths or URL given for another runtime.
@@ -575,6 +581,7 @@ impl InitError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::ConfigExists(_) => "init_config_exists",
+            Self::BoxSharingPaused => "init_box_sharing_paused",
             Self::FakeRefused => "init_fake_refused",
             Self::OpenclawFlagsOnly => "init_openclaw_only",
             Self::BadGatewayUrl(_) => "init_bad_gateway_url",
@@ -592,6 +599,7 @@ impl std::fmt::Display for InitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ConfigExists(p) => write!(f, "{} exists; edit it instead", p.display()),
+            Self::BoxSharingPaused => f.write_str("Sharing Claude Code and Codex is paused."),
             Self::FakeRefused => f.write_str(
                 "--runtime fake is not available in a release build: the test stand-in is left out of it. Use --runtime openclaw or --runtime hermes",
             ),
@@ -733,6 +741,9 @@ pub fn init_connector(
             gateway_url: req.gateway_url,
         },
         (None, InitRuntime::Hermes) => TemplateRuntime::Hermes,
+        (None, InitRuntime::Boxed) if BOX_SHARING_PAUSED => {
+            return Err(InitError::BoxSharingPaused);
+        }
         (None, InitRuntime::Boxed) => TemplateRuntime::Boxed,
         (None, _) => TemplateRuntime::Fake,
     };
@@ -1383,19 +1394,13 @@ mod tests {
     }
 
     #[test]
-    fn init_boxed_writes_kind_boxed_and_no_agent_field() {
+    fn sharing_paused_before_new_box_config_is_written() {
         let data = tempfile::tempdir().unwrap();
         let env = env_of(&[]);
         let l = lookup_in(&env, Path::new("/"));
-        let done = init_connector(&req(data.path(), InitRuntime::Boxed), &l).unwrap();
-        let text = std::fs::read_to_string(&done.written).unwrap();
-        let cfg = ConnectorConfig::parse(&text).unwrap();
-        assert!(matches!(
-            cfg.runtime,
-            crate::daemon::config::RuntimeConfig::Boxed {}
-        ));
-        assert!(text.contains("kind = \"boxed\""), "{text}");
-        assert!(!text.contains("runtime.agent"));
+        let error = init_connector(&req(data.path(), InitRuntime::Boxed), &l).unwrap_err();
+        assert_eq!(error, InitError::BoxSharingPaused);
+        assert!(!super::super::config_path(data.path()).exists());
     }
 
     #[test]

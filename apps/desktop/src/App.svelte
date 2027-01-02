@@ -27,6 +27,7 @@
   import GrantNoticeList from "./components/GrantNoticeList.svelte";
   import AgentNoticeList from "./components/AgentNoticeList.svelte";
   import MyAgentPage from "./components/MyAgentPage.svelte";
+  import { BOX_SHARING_PAUSED, BOX_PAUSE_MESSAGE } from "./lib/boxSetup";
   import BoxSetup from "./components/BoxSetup.svelte";
   import SideList, { type MainView } from "./components/SideList.svelte";
   import { allEmpty, ownerGroups, type ActivityLike, type ApprovalLike } from "./lib/ownerCards";
@@ -877,7 +878,9 @@
         {/key}
       {/if}
     {:else if view === "box-setup"}
-      <div class="box-setup-page" data-testid="box-setup-page"><BoxSetup /></div>
+      <div class="box-setup-page" data-testid="box-setup-page">
+        {#if BOX_SHARING_PAUSED}<p>{BOX_PAUSE_MESSAGE}</p>{:else}<BoxSetup />{/if}
+      </div>
     {:else}
       <!-- C53: "Use a friend's agent" is the friend's page in the app; the old Inbox and "New task" are no longer the
            way in. -->

@@ -15,7 +15,7 @@
   import { shareFlowApi } from "../lib/shareFlowApi";
   import { shareSetupApi } from "../lib/shareSetupApi";
   import { rereadLater } from "../lib/rereadLater";
-  import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "../lib/boxSetup";
+  import { BOX_SHARING_PAUSED, BOX_PAUSE_MESSAGE, CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "../lib/boxSetup";
   import {
     CHECK_AGAIN,
     LOOKING,
@@ -232,6 +232,8 @@
   <section class="my-agent" data-testid="my-agent">
     {#if now === null}
       {#if slow}<p class="muted" role="status" data-testid="my-agent-looking">{LOOKING}</p>{/if}
+    {:else if BOX_SHARING_PAUSED && (now.at === "box" || now.at === "box_finish")}
+      <p data-testid="my-agent-hint">{BOX_PAUSE_MESSAGE}</p>
     {:else if now.at === "ready" || now.at === "new" || now.at === "box"}
       <!-- C52: the one switch, where sharing runs (or can't be told); a turn-off reads this page again. -->
       {#if now.at === "ready"}<SharingSwitch onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} />{/if}

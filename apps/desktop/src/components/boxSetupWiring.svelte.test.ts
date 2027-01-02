@@ -22,6 +22,13 @@ const api = vi.hoisted(() => {
 });
 vi.mock("../lib/api", () => ({ api }));
 
+// Keep exercising the dormant setup flow with fake commands. The app's
+// release setting is tested separately in boxSetupInApp.
+vi.mock("../lib/boxSetup", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/boxSetup")>(),
+  BOX_SHARING_PAUSED: false,
+}));
+
 import App from "../App.svelte";
 import { MY_AGENT, SET_UP_SHARING } from "./SideList.svelte";
 import {

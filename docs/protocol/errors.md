@@ -337,6 +337,7 @@ Codes of setting up `connector.toml`, which `batonly connector init` and the des
 | Code | Params | Meaning |
 | --- | --- | --- |
 | `init_config_exists` | none | `connector init` and the app's setup: a `connector.toml` is there already; it is never overwritten (edit it instead) |
+| `init_box_sharing_paused` | none | Sharing Claude Code and Codex is paused. No connector config was written. |
 | `init_fake_refused` | none | Setup for the fake runtime in a release build: the test stand-in is left out of it, so no config that could never run is written |
 | `init_openclaw_only` | none | OpenClaw's config path, state folder or gateway URL given for a runtime that is not OpenClaw |
 | `init_bad_gateway_url` | none | The gateway URL is not `http://127.0.0.1:<port>` or `http://[::1]:<port>` |
@@ -470,7 +471,7 @@ Refusals of the connector's `websearch.key.set` and `websearch.key.remove` (`cra
 
 ## Share setup codes (B only, Phase 2B)
 
-Codes of the app's "Share an agent from this computer" commands (`share_detect`, `sharing_turn_on` (which replaced `share_create` in C44 part 3b), `share_key_save`, `ai_key_remove`, `share_check`, `share_openclaw_remove_defaults`, `share_openclaw_restore_settings`, `share_openclaw_put_back`; `apps/desktop/src-tauri/src/share_setup.rs`; epic #1191). Besides these the app passes on the setup library's `init_*` codes (`init_config_exists`, `init_fake_refused`, `init_bad_gateway_url`, `init_openclaw_lookup`, `init_bad_agent`, `init_hermes_bin_refused`, `init_openclaw_bin_refused`, `init_folder_failed`, `init_write_failed`), the system dialog's codes (`not_confirmed`, `confirm_too_fast`, `dialog_open`, `confirm_wait`, `confirm_timed_out`), `terms_not_accepted`, `not_built` (a registered command not built yet), `internal` (a task of the app failed), and discovery's `data_dir_ambiguous` (with both folders as params, passed on from the lookup).
+Codes of the app's "Share an agent from this computer" commands (`share_detect`, `sharing_turn_on` (which replaced `share_create` in C44 part 3b), `share_key_save`, `ai_key_remove`, `share_check`, `share_openclaw_remove_defaults`, `share_openclaw_restore_settings`, `share_openclaw_put_back`; `apps/desktop/src-tauri/src/share_setup.rs`; epic #1191). Besides these the app passes on the setup library's `init_*` codes (`init_config_exists`, `init_box_sharing_paused`, `init_fake_refused`, `init_bad_gateway_url`, `init_openclaw_lookup`, `init_bad_agent`, `init_hermes_bin_refused`, `init_openclaw_bin_refused`, `init_folder_failed`, `init_write_failed`), the system dialog's codes (`not_confirmed`, `confirm_too_fast`, `dialog_open`, `confirm_wait`, `confirm_timed_out`), `terms_not_accepted`, `not_built` (a registered command not built yet), `internal` (a task of the app failed), and discovery's `data_dir_ambiguous` (with both folders as params, passed on from the lookup).
 
 | Code | Params | Meaning |
 | --- | --- | --- |

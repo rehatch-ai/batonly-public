@@ -6,7 +6,6 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MyAgentStart from "./MyAgentStart.svelte";
 import type { MyAgentReads } from "../lib/myAgent";
-import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "../lib/boxSetup";
 import type { DetectView } from "../lib/shareSetup";
 import type { SharePlatform } from "../lib/shareFlow";
 
@@ -64,7 +63,6 @@ function show(o: {
   const openFirst = vi.fn(async () => true);
   const openTurnOn = vi.fn(async () => {});
   const openOffers = vi.fn(async () => {});
-  const openBoxSetup = vi.fn();
   const reads: MyAgentReads = {
     running: async () => false,
     setUpOff: async () => false,
@@ -86,7 +84,6 @@ function show(o: {
         hasCards: o.hasCards,
         backend: o.backend ?? "relay",
         onHandOver,
-        openBoxSetup,
         reads: spied,
         anybody: o.anybody ?? (async () => false),
         openFirst,
@@ -95,7 +92,7 @@ function show(o: {
       },
     }),
   );
-  return { onHandOver, openBoxSetup, openFirst, openTurnOn, openOffers, reads: spied };
+  return { onHandOver, openFirst, openTurnOn, openOffers, reads: spied };
 }
 
 describe("finding the agent", () => {
@@ -152,35 +149,17 @@ describe("a working agent", () => {
     // Nothing to offer yet: no window by itself.
     expect(openFirst).not.toHaveBeenCalled();
   });
-  it("legacy box setup needing finish: shows the box setup prompt, never OpenClaw/Hermes, and Continue opens it", async () => {
+  it.each([true, false])("pauses box sharing (legacy %s) before offering a link", async (legacy) => {
     const detect = vi.fn(async () => found({}));
-    const { openBoxSetup, openFirst, openTurnOn } = show({
-      reads: { boxNeedsFinish: async () => true, boxReady: async () => false, detect },
+    const { openFirst, openTurnOn } = show({
+      reads: { boxNeedsFinish: async () => legacy, boxReady: async () => !legacy, detect },
     });
     await settle();
-    expect(text("my-agent-title")).toBe(BOX_SETUP_TITLE);
-    expect(q("my-agent-text")).toBeNull();
-    expect(document.body.textContent).not.toContain("No agent found on this computer");
-    expect(document.body.textContent).not.toContain("Batonly lends an agent you already run with OpenClaw or Hermes");
-    expect(q("my-agent-show-where")).toBeNull();
+    expect(text("my-agent-hint")).toBe("Sharing Claude Code and Codex is paused.");
     expect(q("my-agent-offers")).toBeNull();
-    expect(text("my-agent-box-setup")).toBe(BOX_SETUP_CONTINUE);
+    expect(q("my-agent-box-setup")).toBeNull();
     expect(detect).not.toHaveBeenCalled();
-    await press("my-agent-box-setup");
-    expect(openBoxSetup).toHaveBeenCalledTimes(1);
     expect(openTurnOn).not.toHaveBeenCalled();
-    expect(openFirst).not.toHaveBeenCalled();
-  });
-  it("box setup complete: shows the ready card state and offers the friend link without OpenClaw or Hermes", async () => {
-    const detect = vi.fn(async () => found({}));
-    const { openFirst, openTurnOn } = show({ reads: { boxReady: async () => true, detect } });
-    await settle();
-    expect(q("my-agent-title")).toBeNull();
-    expect(text("my-agent-no-cards")).toBe("No tasks yet. Your friend's tasks will show here.");
-    expect(text("my-agent-offers")).toBe("Share my agent");
-    expect(detect).not.toHaveBeenCalled();
-    await press("my-agent-offers");
-    expect(openTurnOn).toHaveBeenCalledTimes(1);
     expect(openFirst).not.toHaveBeenCalled();
   });
 });
@@ -319,7 +298,7 @@ describe("no agent yet", () => {
     await settle();
     expect(text("my-agent-title")).toBe("No agent found on this computer");
     expect(text("my-agent-text")).toBe("Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.");
-    expect(text("my-agent-hint")).toBe("Have Claude Code or Codex? Choose Set up sharing at the side.");
+    expect(text("my-agent-hint")).toBe("Sharing Claude Code and Codex is paused.");
     expect(text("my-agent-check")).toBe("Check again");
     await press("my-agent-check");
     expect(reads.detect).toHaveBeenCalledTimes(2);

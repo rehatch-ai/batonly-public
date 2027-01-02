@@ -4,6 +4,7 @@
  * widens is pressed in the `sharing` window or, until part 3b, in today's setup dialog, which keeps its system
  * questions. Dee's words only (13 to 15 Dec).
  */
+import { BOX_PAUSE_MESSAGE } from "./boxSetup";
 import { RUNTIME_LABEL, shareable, type DetectView, type FoundRuntime, type ShareRuntime } from "./shareSetup";
 import { failureFor, type Failure } from "./failure";
 import { failureCode } from "./vitals";
@@ -13,7 +14,7 @@ export { CHECK_AGAIN } from "./checkWords";
 
 export const NO_AGENT_TITLE = "No agent found on this computer";
 export const NO_AGENT_TEXT = "Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.";
-export const NO_AGENT_LINE = "Have Claude Code or Codex? Choose Set up sharing at the side.";
+export const NO_AGENT_LINE = BOX_PAUSE_MESSAGE;
 /** The one place where the owner may pick the program by hand (acceptance: only where Batonly found none). */
 export const SHOW_WHERE = "Show Batonly where it is";
 
@@ -45,10 +46,7 @@ export const PROGRAM_ORDER: readonly ShareRuntime[] = ["openclaw", "hermes"];
  * - `ready`: sharing runs; the offer screen is in the `sharing` window.
  * - `new`: a program with an agent is ready and Batonly's sharing is not set up. No screen of its own (Dee): until
  *   part 3b its button opens today's setup dialog.
- * - `box`: the box setup-once flow is complete (Claude Code or Codex signed in for sharing) and sharing is not set up
- *   yet: the same button opens "Share your agent" without needing OpenClaw or Hermes.
- * - `box_finish`: a box setup record exists but is legacy/incomplete (no program yet): "Set up sharing once" shows
- *   "Continue" to finish it, never the OpenClaw/Hermes fallback.
+ * - `box` and `box_finish`: complete and legacy box records. Sharing is paused for both.
  * - `off`: set up, and the owner turned it off.
  * - `unsupported`: a program is there, and its version is one Batonly does not support yet (A0b, #68): Dee's words
  *   name the version found and the one that works, with "Check again" and no setup button.

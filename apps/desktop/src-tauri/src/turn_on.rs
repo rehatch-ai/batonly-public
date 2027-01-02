@@ -102,11 +102,7 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
             .get("openclaw")
             .is_some_and(|o| o.get("program") == Some(&Value::Bool(true)) && ok(o)),
         RuntimeChoice::Hermes => detected.get("hermes").is_some_and(ok),
-        RuntimeChoice::Boxed => detected.get("boxed").is_some_and(|b| {
-            b.is_object()
-                && b.get("agent").is_some_and(Value::is_string)
-                && b.get("needs_finish") != Some(&Value::Bool(true))
-        }),
+        RuntimeChoice::Boxed => false,
     }
 }
 
@@ -114,9 +110,8 @@ fn ready(detected: &Value, r: RuntimeChoice) -> bool {
 /// one in the fixed order, OpenClaw then Hermes (as `PROGRAM_ORDER` and
 /// `canShare` in the app).
 pub(crate) fn pick(detected: &Value) -> Option<RuntimeChoice> {
-    // A legacy box setup record needs finishing first: never fall back to
-    // OpenClaw/Hermes while it exists.
-    if boxed_needs_finish(detected) {
+    // A paused setup must never silently switch to another agent.
+    if boxed_paused(detected) {
         return None;
     }
     [
@@ -128,12 +123,9 @@ pub(crate) fn pick(detected: &Value) -> Option<RuntimeChoice> {
     .find(|r| ready(detected, *r))
 }
 
-/// Whether `share_detect` reported a readable legacy box setup record that
-/// needs finishing before the boxed runtime can start.
-fn boxed_needs_finish(detected: &Value) -> bool {
-    detected
-        .get("boxed")
-        .is_some_and(|b| b.get("needs_finish") == Some(&Value::Bool(true)))
+/// Both completed and legacy setup records belong to the paused runtime.
+fn boxed_paused(detected: &Value) -> bool {
+    detected.get("boxed").is_some_and(Value::is_object)
 }
 
 /// The program a first turn-on sets up (C44 part 2b, Steerer's ruling B):
@@ -146,7 +138,7 @@ pub(crate) fn pick_for(
     detected: &Value,
     chosen: Option<RuntimeChoice>,
 ) -> Result<RuntimeChoice, DecideError> {
-    if boxed_needs_finish(detected) {
+    if boxed_paused(detected) {
         return Err(nothing_ready(detected));
     }
     match chosen {
@@ -372,7 +364,7 @@ async fn openclaw_taken(place: &Place) -> Taken {
 pub(crate) fn nothing_ready(detected: &Value) -> DecideError {
     let mut e = DecideError::code(NOTHING_READY);
     let found = |k: &str| detected.get(k).is_some_and(|v| !v.is_null());
-    let runtime = if boxed_needs_finish(detected) {
+    let runtime = if boxed_paused(detected) {
         Some("boxed")
     } else if found("openclaw") {
         Some("openclaw")
@@ -539,6 +531,14 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
         .map_err(|e| decide(&e))
         .inspect_err(|e| step(&format!("ended: {}", e.code)))?;
     let runtime = if place.set_up {
+        // A saved connector keeps its own runtime, even with a separate
+        // box setup on disk. Refuse a boxed restart before the dialog.
+        use batonly_connector::daemon::{self, config::RuntimeConfig};
+        if daemon::ConnectorConfig::load(&daemon::config_path(&place.dir))
+            .is_ok_and(|cfg| matches!(cfg.runtime, RuntimeConfig::Boxed {}))
+        {
+            return Err(nothing_ready(&json!({"boxed": {}})));
+        }
         None
     } else {
         let detected = share_setup::detect(Some(&place))

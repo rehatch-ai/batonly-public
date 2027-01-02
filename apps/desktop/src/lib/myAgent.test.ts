@@ -38,7 +38,7 @@ describe("Dee's words for My agent (C44 part 3a)", () => {
   it("are exact", () => {
     expect(NO_AGENT_TITLE).toBe("No agent found on this computer");
     expect(NO_AGENT_TEXT).toBe("Batonly lends an agent you already run with OpenClaw or Hermes. Set one up, then check again.");
-    expect(NO_AGENT_LINE).toBe("Have Claude Code or Codex? Choose Set up sharing at the side.");
+    expect(NO_AGENT_LINE).toBe("Sharing Claude Code and Codex is paused.");
     expect(CHECK_AGAIN).toBe("Check again");
     expect(SHOW_WHERE).toBe("Show Batonly where it is");
     expect(notSetUpTitle("openclaw")).toBe("OpenClaw isn't set up yet");
@@ -115,7 +115,7 @@ describe("where My agent stands", () => {
   it("says no agent when no program is found", async () => {
     expect(await readMyAgent(reads({}))).toEqual({ at: "none" });
   });
-  it("shows finish-setup for a legacy box setup record, never OpenClaw/Hermes", async () => {
+  it("identifies a legacy box setup record, never OpenClaw/Hermes", async () => {
     const r = reads({ off: true, found: view([ready("openclaw")]) });
     r.boxNeedsFinish = vi.fn(async () => true);
     r.boxReady = vi.fn(async () => false);
@@ -124,7 +124,7 @@ describe("where My agent stands", () => {
     expect(r.boxReady).not.toHaveBeenCalled();
     expect(r.detect).not.toHaveBeenCalled();
   });
-  it("treats a completed box setup as ready to share without checking OpenClaw or Hermes", async () => {
+  it("identifies a completed box setup without checking OpenClaw or Hermes", async () => {
     const r = reads({});
     r.boxReady = vi.fn(async () => true);
     expect(await readMyAgent(r)).toEqual({ at: "box" });

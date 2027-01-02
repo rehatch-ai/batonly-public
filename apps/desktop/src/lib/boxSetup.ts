@@ -3,6 +3,9 @@
 // app's own words for each state and error. Friend text never appears here:
 // every value is the owner's own agent, skill or sign-in state.
 
+export const BOX_SHARING_PAUSED = true;
+export const BOX_PAUSE_MESSAGE = "Sharing Claude Code and Codex is paused.";
+
 export type BoxSetupBlocker =
   | "record_unreadable"
   | "find_failed"

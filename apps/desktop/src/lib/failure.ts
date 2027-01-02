@@ -8,7 +8,7 @@
  * Every title, cause and button is Dee's (14 Dec).
  */
 
-import { CONTINUE as BOX_SETUP_CONTINUE, TITLE as BOX_SETUP_TITLE } from "./boxSetup";
+import { CONTINUE as BOX_SETUP_CONTINUE, BOX_PAUSE_MESSAGE } from "./boxSetup";
 import { checkWords, COPIES_WAITING_FIX, NOTHING_CHANGED, removableSettings, removeFailedText } from "./checkWords";
 import { copyText } from "./clipboard";
 import { ownFix, ownWords, reservedAgentWords, RESERVED_AGENT, type Forms } from "./failureWords";
@@ -260,12 +260,10 @@ const ENTRIES: Record<string, Entry> = {
     cause: "There's nothing to share until Hermes is set up on this computer.",
     fix: "check_again",
   },
-  // A legacy box setup record without its program: show the setup-once
-  // screen and its "Continue", never the OpenClaw/Hermes fallback.
   "share_nothing_ready.boxed": {
-    title: BOX_SETUP_TITLE,
+    title: BOX_PAUSE_MESSAGE,
     cause: "",
-    fix: "open_box_setup",
+    fix: "check_again",
   },
   // C44 part 3b: OpenClaw already has an agent with the ID the first setup uses (`turn_on::SHARED_AGENT_ID`); Batonly
   // never writes over it. Dee's words (16 Dec, item 1051), with "Try again". "perhaps": the ID can also be taken by an

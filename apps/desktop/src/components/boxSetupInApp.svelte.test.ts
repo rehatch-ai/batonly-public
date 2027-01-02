@@ -1,8 +1,4 @@
 // @vitest-environment happy-dom
-//
-// The setup screen is in the app's main navigation and stays fail-closed
-// when the setup state cannot be read (a command failure shows the app's
-// words with a retry, not a blank or a crash).
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -23,7 +19,6 @@ vi.mock("../lib/api", () => ({ api }));
 
 import App from "../App.svelte";
 import { SET_UP_SHARING } from "./SideList.svelte";
-import { READ_FAILED } from "../lib/boxSetup";
 
 const LISTENERS: Name[] = [
   "onTaskUpdated", "onAgentsChanged", "onPeersChanged", "onReverifyChanged", "onUpdateAvailable", "onPairLink", "onOwnLink",
@@ -62,23 +57,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-describe("setup once fail-closed in the app", () => {
-  it("shows the app's read failure with a retry when the setup command fails", async () => {
-    api.boxSetupState.mockRejectedValueOnce({ code: "internal" });
-    api.boxSetupState.mockResolvedValueOnce({
-      complete: false,
-      agent: { kind: "claude-code", version: "2.1.358", supported: true },
-      find_error: null,
-      skills: [],
-      skills_error: null,
-      sign_in: { state: "signed_out", error: null },
-      accepted: false,
-      words_version: 1,
-      blockers: ["not_accepted", "sign_in_required"],
-      can_continue: false,
-      completed: null,
-      record_error: null,
-    });
+describe("paused sharing in the app", () => {
+  it("explains the pause without starting detection or sign-in", async () => {
     app = mount(App, { target: document.body });
     flushSync();
     await settle();
@@ -87,12 +67,10 @@ describe("setup once fail-closed in the app", () => {
       .click();
     flushSync();
     await settle();
-    expect(
-      document.body.querySelector('[data-testid="box-setup-read-error"]')?.textContent?.replace(/\s+/g, " ").trim(),
-    ).toBe(READ_FAILED);
-    document.body.querySelector<HTMLButtonElement>('[data-testid="box-setup-retry"]')!.click();
-    flushSync();
-    await settle();
-    expect(document.body.querySelector('[data-testid="box-setup-screen"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="box-setup-page"]')?.textContent?.trim())
+      .toBe("Sharing Claude Code and Codex is paused.");
+    expect(api.boxSetupState).not.toHaveBeenCalled();
+    expect(api.boxSetupSignIn).not.toHaveBeenCalled();
+    expect(api.boxSetupContinue).not.toHaveBeenCalled();
   });
 });
