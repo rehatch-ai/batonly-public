@@ -218,6 +218,12 @@ async fn success_captures_args_env_answer_files_and_record() {
     let args = fs::read_to_string(fx.capture.join("args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(args, CLAUDE_ARGS);
+    assert!(args.contains(&"--safe-mode"));
+    assert!(args.contains(&"--strict-mcp-config"));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--tools", "Bash,Edit,Glob,Grep,NotebookEdit,Read,Write"])
+    );
     assert_eq!(fs::read_to_string(fx.capture.join("stdin")).unwrap(), text);
     assert_eq!(
         fs::read(fx.capture.join("note_before")).unwrap(),
@@ -238,6 +244,21 @@ async fn success_captures_args_env_answer_files_and_record() {
     let expected_share = fs::canonicalize(&fx.share).unwrap();
     let expected_tmp = fs::canonicalize(fx.settings.join("tmp")).unwrap();
     let env = parse_env(&fs::read_to_string(fx.capture.join("env")).unwrap());
+    if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {
+        assert!(
+            std::process::Command::new("python3")
+                .arg("../../scripts/contract/boxed-tools.py")
+                .arg("claude")
+                .args(&args)
+                .env(
+                    "ENABLE_CLAUDEAI_MCP_SERVERS",
+                    &env["ENABLE_CLAUDEAI_MCP_SERVERS"]
+                )
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     assert_eq!(
         env.get("HOME"),
         Some(&expected_settings.display().to_string())
@@ -299,6 +320,7 @@ async fn success_captures_args_env_answer_files_and_record() {
     let expected_keys: BTreeSet<String> = [
         "HOME",
         "CLAUDE_CONFIG_DIR",
+        "ENABLE_CLAUDEAI_MCP_SERVERS",
         "TMPDIR",
         "TMP",
         "TEMP",
@@ -316,6 +338,10 @@ async fn success_captures_args_env_answer_files_and_record() {
     .map(|key| (*key).to_owned())
     .collect();
     assert_eq!(prepared_env_keys(&command.env), expected_keys);
+    assert_eq!(
+        command.env[std::ffi::OsStr::new("ENABLE_CLAUDEAI_MCP_SERVERS")],
+        "false"
+    );
     for value in command
         .env
         .values()

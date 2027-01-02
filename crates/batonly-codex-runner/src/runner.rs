@@ -1328,6 +1328,19 @@ fn build_args(friend_folder: &Path, last_message: &Path) -> Vec<OsString> {
         "--skip-git-repo-check",
         "--json",
         "--dangerously-bypass-approvals-and-sandbox",
+        // Explicit flags reject unknown features instead of silently using
+        // the account defaults. Never retry without these restrictions.
+        "--strict-config",
+        "--disable",
+        "apps",
+        "--disable",
+        "plugins",
+        "--disable",
+        "remote_plugin",
+        "--disable",
+        "skill_mcp_dependency_install",
+        "-c",
+        "mcp_servers={}",
     ] {
         args.push(OsString::from(arg));
     }

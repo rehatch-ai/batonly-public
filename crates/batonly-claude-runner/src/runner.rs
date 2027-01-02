@@ -34,13 +34,18 @@ use batonly_sandbox::process_tree::{
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
-/// off. Tools stay on (the default); the box confines them.
+/// off. Safe mode skips installed plugins and custom skills. Strict MCP
+/// alone still leaves built-in account tools, so allow only local tools.
 pub const CLAUDE_ARGS: &[&str] = &[
     "-p",
     "--output-format",
     "stream-json",
     "--verbose",
     "--dangerously-skip-permissions",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--tools",
+    "Bash,Edit,Glob,Grep,NotebookEdit,Read,Write",
 ];
 
 /// How long `stop` waits after SIGTERM before SIGKILL.
@@ -1157,6 +1162,10 @@ fn build_command(
     let mut env = BTreeMap::new();
     let settings = &context.settings_home;
     env.insert(OsString::from("HOME"), settings.as_os_str().to_owned());
+    env.insert(
+        OsString::from("ENABLE_CLAUDEAI_MCP_SERVERS"),
+        OsString::from("false"),
+    );
     env.insert(
         OsString::from("CLAUDE_CONFIG_DIR"),
         settings.as_os_str().to_owned(),

@@ -301,6 +301,27 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
         .map(str::to_owned)
         .collect();
     assert_eq!(args[0], "exec");
+    if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {
+        assert!(
+            std::process::Command::new("python3")
+                .arg("../../scripts/contract/boxed-tools.py")
+                .arg("codex")
+                .args(&args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(args.contains(&"--strict-config".to_owned()));
+    for feature in [
+        "apps",
+        "plugins",
+        "remote_plugin",
+        "skill_mcp_dependency_install",
+    ] {
+        assert!(args.windows(2).any(|pair| pair == ["--disable", feature]));
+    }
+    assert!(args.windows(2).any(|pair| pair == ["-c", "mcp_servers={}"]));
     assert!(args.contains(&"--skip-git-repo-check".to_owned()));
     assert!(args.contains(&"--json".to_owned()));
     assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
