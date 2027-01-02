@@ -1548,6 +1548,6 @@ echo invalid
         writer.await;
         let output = child.wait_with_output().await.unwrap();
         assert!(output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, b"");
     }
 }

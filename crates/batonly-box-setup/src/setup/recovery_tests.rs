@@ -42,6 +42,17 @@ fn saved_tick_is_read_only_through_removal_restoration_and_restart() {
     }
     assert_eq!(fs::read(&path).unwrap(), before);
 
+    for field in ["words_version", "words", "tick"] {
+        let mut missing: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        missing.as_object_mut().unwrap().remove(field);
+        fs::write(&path, serde_json::to_vec(&missing).unwrap()).unwrap();
+        let restored = open();
+        let status = restored.saved_status().unwrap();
+        assert_eq!(status.0, AgentKind::ClaudeCode);
+        assert!(!status.2);
+        assert!(!restored.view().accepted);
+        assert!(!sharing_acknowledged(dir.path(), "claude-code", &program));
+    }
     let mut stale: serde_json::Value = serde_json::from_slice(&before).unwrap();
     stale["words_version"] = serde_json::json!(1);
     fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
