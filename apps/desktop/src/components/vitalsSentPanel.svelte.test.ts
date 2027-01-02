@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 //
-// Item 2532 (fix 1): the "What was sent" panel in Settings, once an event is
+// The "What was sent" panel in Settings, once an event is
 // listed, must not widen past its container. Every listed line stays fully
 // visible (wrapped inside the panel) and "Send feedback" stays in view at a
 // 1100x720 window.
