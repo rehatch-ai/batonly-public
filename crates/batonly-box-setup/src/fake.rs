@@ -82,6 +82,10 @@ fn default_program(kind: AgentKind) -> PathBuf {
 }
 
 impl AgentFinder for FakeFinder {
+    fn saved_program(&self, _kind: AgentKind, path: &Path) -> Option<PathBuf> {
+        Some(path.to_owned())
+    }
+
     fn find(&self) -> Result<Option<FoundAgent>, FindError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.reply

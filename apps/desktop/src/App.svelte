@@ -179,7 +179,7 @@
     if (share === null && document.querySelector("dialog[open]") === null) share = to;
   }
   // "What can friends ask for?" on C46's page does what MyAgentStart's does: the `sharing` window on the offer screen.
-  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What can friends ask for?" now, Dee) opens the sharing window's offer screen, where "Copy invite link"
+  // C44 part 2: the button that was "Pair someone" on "Sharing is on" ("What can friends ask for?" now) opens the sharing window's offer screen, where "Copy invite link"
   // is the one way to make a link (the old link dialog, ShareInvite, and the grant screen after it are gone).
   // #1842: an open of the `sharing` window that failed is said (the words `failureFor` has), not dropped; "Try again"
   // opens the same step again. The Rust side writes the reason to app.log.
@@ -220,12 +220,22 @@
   }
   let ownerNow = $state(Date.now());
   let activityAsked = 0;
+  let needsSignIn = $state(false);
   async function refreshActivity() {
     const ask = ++activityAsked;
     try {
       // Up to 200 ended cards of the last day (the op's most), so "Finished today" leaves none out.
       const a = (await api.connectorActivity(200, 24)) as ActivityLike;
-      if (ask === activityAsked) activity = a;
+      if (ask !== activityAsked) return;
+      activity = a;
+      if (a?.recent?.some((task) => task.reason === "sign_in_required")) {
+        const status = await api.boxSetupState();
+        if (ask === activityAsked) {
+          needsSignIn = status.sign_in.state === "signed_out" || status.sign_in.state === "needs_attention";
+        }
+      } else {
+        needsSignIn = false;
+      }
     } catch {
       // No connector here, or a read failed (a restart): keep what the last read showed.
     }
@@ -254,7 +264,7 @@
       .map((p) => ({ device: p.peer, name: personName({ typedName: p.typed_name, kind: p.kind }) })),
   );
   const owner = $derived(
-    ownerGroups((approvals?.items ?? []) as unknown as ApprovalLike[], activity, ownerNow),
+    ownerGroups((approvals?.items ?? []) as unknown as ApprovalLike[], activity, ownerNow, undefined, needsSignIn),
   );
   // "Stop" (C46): one press, no question; `task.stop` ends the agent's work and nothing else (N10: no pass or
   // decline from this window).
@@ -263,7 +273,7 @@
     const t = setInterval(() => (ownerNow = Date.now()), 60_000);
     return () => clearInterval(t);
   });
-  // C46 (Dee): while the approvals list cannot be read, a line at the top of "In your hand", unless it is known that
+  // While the approvals list cannot be read, a line at the top of "In your hand", unless it is known that
   // no card can be waiting (the switch reads off and the count reads zero). What could not be read is never zero.
   let ownerHand = $state<OwnerHand | null>(null);
   let ownerHandAsked = 0;
@@ -313,7 +323,8 @@
     await refreshActivity();
   }
   async function signInAgain() {
-    await api.boxSetupReSignIn();
+    const result = await api.boxSetupReSignIn();
+    if (result.sign_in.state === "signed_in") needsSignIn = false;
     await refreshActivity();
   }
   // A pairing link opened from outside, numbered so the dialog handles
@@ -432,13 +443,13 @@
       } else if (opened.open === "approvals") {
         approving = true;
       } else if (opened.open === "hand") {
-        // Several cards wait (#1450, Dee): "In your hand", on "My agent".
+        // Several cards wait (#1450): "In your hand", on "My agent".
         view = "my-agent";
       } else if (opened.open === "sharing_settings") {
         sharingWantedAt = Date.now();
         wantSharingSettings = true;
       } else if (opened.open === "share_check") {
-        // Item 895: "Show these settings" in the sharing window. "Is everything ready?" with its check, never over another
+        // "Show these settings" in the sharing window. "Is everything ready?" with its check, never over another
         // dialog or a share screen (then the window is only in front).
         if (share === null && !showSettings && document.querySelector("dialog[open]") === null) share = "again";
       } else if (opened.open === "box_setup") {
@@ -482,7 +493,7 @@
   }
   let loadError = $state<string | null>(null);
   let warnings = $state<string[]>([]);
-  // C89: the code of a start the owner stopped at the keychain prompt; the box says Dee's words in place of the raw line.
+  // C89: the code of a start the owner stopped at the keychain prompt; the box says a plain explanation in place of the raw line.
   let warningFailure = $state<string | null>(null);
   // The clock state comes with the warnings, in one answer (U-22), so the
   // banner and the backend's clock line can never disagree: the line is not
@@ -690,7 +701,7 @@
     };
   });
 
-  // C46 (#1447): a refused Open says why under its card (Dee's words, lib/openCardLine.ts), never nothing; the line
+  // C46 (#1447): a refused Open says why under its card (lib/openCardLine.ts), never nothing; the line
   // goes at the next press of Open on that card.
   let openLines = $state<Record<string, string>>({});
   // Per card, the newest press: an answer to an older one says nothing.

@@ -1,7 +1,7 @@
 /**
  * The owner's window, sorted by whose hand each card is in (C46, #1447): "In your hand", "With your agent",
  * "Finished today". Pure: it takes the approvals the app already reads and the connector's `activity.list`, and
- * gives the rows with their words. Every word is Dee's (C46, 13 to 15 Dec); nothing a friend wrote is ever more than
+ * gives the rows with their words. Nothing a friend wrote is ever more than
  * text here, and the components render it as text only.
  *
  * Where the words come from:
@@ -151,7 +151,7 @@ function usd(cap: string | null | undefined): string | null {
 }
 
 /**
- * Whether the card certainly never started because sharing was paused (C61, Dee 17 Dec): the connector ended it
+ * Whether the card certainly never started because sharing was paused: the connector ended it
  * `CANCELED` with `sharing_paused`, it carries the time it was received, and it has no start time (a task that
  * started always has one, and a resubmitted one keeps it). Anything less is "cannot tell": the stopped line stays.
  */
@@ -235,6 +235,7 @@ export function ownerGroups(
   activity: ActivityLike | null | undefined,
   now: number,
   locale?: string,
+  needsSignIn = false,
 ): OwnerGroups {
   const newest = newestVersions([approvals, activity?.running ?? [], activity?.recent ?? []]);
   const older = (t: { card_id?: string | null; version?: number | null }) =>
@@ -273,8 +274,10 @@ export function ownerGroups(
       cardName: cardOf(t),
       mark: done ? DONE : STOPPED,
       took: done && start !== null ? tookShort((end - start) / 1000) : null,
-      cause: done ? null : causeLine(t),
-      signInRequired: !done && t.reason === "sign_in_required",
+      cause: done ? null : t.reason === "sign_in_required" && !needsSignIn
+        ? "Stopped because your agent needed you to sign in."
+        : causeLine(t),
+      signInRequired: needsSignIn && !done && t.reason === "sign_in_required",
     });
   }
   return { hand, agent, finished };

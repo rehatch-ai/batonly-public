@@ -34,7 +34,7 @@ function signInCard(): ActivityLike {
 
 describe("re-sign-in on a stopped card", () => {
   it("marks the row and words the cause with the sign-in line", () => {
-    const g = ownerGroups([], signInCard(), NOW);
+    const g = ownerGroups([], signInCard(), NOW, undefined, true);
     expect(g.finished).toHaveLength(1);
     const row = g.finished[0]!;
     expect(row.signInRequired).toBe(true);
@@ -44,7 +44,7 @@ describe("re-sign-in on a stopped card", () => {
   it("shows the line and a Sign in button, and clicking it calls onSignIn once", async () => {
     const onSignIn = vi.fn(async () => {});
     const props = {
-      groups: ownerGroups([], signInCard(), NOW),
+      groups: ownerGroups([], signInCard(), NOW, undefined, true),
       hasPeople: true,
       onOpenCard: vi.fn(),
       onStop: vi.fn(() => Promise.resolve()),
@@ -68,12 +68,16 @@ describe("re-sign-in on a stopped card", () => {
     expect(onSignIn).toHaveBeenCalledWith("s1");
   });
 
-  it("shows the sign-in failure line and keeps the button when it fails", async () => {
+  it.each([
+    ["sign_in_failed", SIGN_IN_FAILED],
+    ["sign_in_canceled", "Sign-in was canceled. Try again."],
+    ["sign_in_timed_out", "Sign-in timed out. Try again."],
+  ])("reports %s and keeps the button", async (code, message) => {
     const onSignIn = vi.fn(async () => {
-      throw new Error("no box");
+      throw { code };
     });
     const props = {
-      groups: ownerGroups([], signInCard(), NOW),
+      groups: ownerGroups([], signInCard(), NOW, undefined, true),
       hasPeople: true,
       onOpenCard: vi.fn(),
       onStop: vi.fn(() => Promise.resolve()),
@@ -91,7 +95,7 @@ describe("re-sign-in on a stopped card", () => {
     flushSync();
 
     expect(row.querySelector('[data-testid="finished-sign-in-failed"]')?.textContent?.trim()).toBe(
-      SIGN_IN_FAILED,
+      message,
     );
     expect((row.querySelector('[data-testid="finished-sign-in"]') as HTMLButtonElement).disabled).toBe(false);
   });

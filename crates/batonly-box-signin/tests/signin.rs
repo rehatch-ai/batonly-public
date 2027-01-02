@@ -102,6 +102,7 @@ struct SignInCall {
 }
 
 struct RecordingLauncher {
+    timed_out: AtomicBool,
     launched: Mutex<Vec<LaunchCall>>,
     sign_ins: Mutex<Vec<SignInCall>>,
     next: AtomicU64,
@@ -112,6 +113,7 @@ struct RecordingLauncher {
 impl RecordingLauncher {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            timed_out: AtomicBool::new(false),
             launched: Mutex::new(Vec::new()),
             sign_ins: Mutex::new(Vec::new()),
             next: AtomicU64::new(0),
@@ -189,7 +191,7 @@ impl BoxLauncher for RecordingLauncher {
         Ok(SignInBoxResult {
             exit_code: Some(0),
             signed_in: (request.signed_in)(),
-            timed_out: false,
+            timed_out: self.timed_out.load(Ordering::SeqCst),
         })
     }
 }
@@ -609,7 +611,12 @@ fn failed_interactive_sign_in_cleans_the_sharing_folder_and_reports_signed_out()
     )
     .unwrap();
     let failed = manager.start_sign_in().unwrap_err();
-    assert!(matches!(failed, SignInError::Upstream(_)));
+    assert!(matches!(failed, SignInError::Canceled));
+    launcher.timed_out.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        manager.start_sign_in(),
+        Err(SignInError::TimedOut)
+    ));
     assert_eq!(manager.report().unwrap().status, SignInStatus::SignedOut);
     assert!(!manager.folder().signin().join(".auth.json").exists());
     assert!(
@@ -618,7 +625,7 @@ fn failed_interactive_sign_in_cleans_the_sharing_folder_and_reports_signed_out()
             .next()
             .is_none()
     );
-    assert_eq!(launcher.sign_ins().len(), 1);
+    assert_eq!(launcher.sign_ins().len(), 2);
     assert_eq!(
         fs::read(real.join(".auth.json")).unwrap(),
         b"real-owner-signin"

@@ -49,6 +49,12 @@ pub struct SignInStart {
 /// Errors from managing a sharing sign-in folder.
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
+    /// The interactive sign-in ended without credentials.
+    #[error("sign-in was canceled")]
+    Canceled,
+    /// The interactive sign-in exceeded its time limit.
+    #[error("sign-in timed out")]
+    TimedOut,
     /// A path, id or setting was refused before changing anything.
     #[error("invalid sign-in setting: {0}")]
     Invalid(String),

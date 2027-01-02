@@ -38,7 +38,7 @@ describe("causeLine (C46): only causes the code knows", () => {
     reason,
     ...more,
   });
-  it("words each known cause, Dee's words", () => {
+  it("explains each known cause", () => {
     expect(causeLine(t("canceled_by_provider"))).toBe("You stopped it.");
     expect(causeLine(t("cap_spend", { spend_cap_usd: "0.50" }))).toBe("Stopped at the US$0.50 limit for one card.");
     expect(causeLine(t("cap_wall_clock", { wall_clock_cap_s: 3600 }))).toBe(

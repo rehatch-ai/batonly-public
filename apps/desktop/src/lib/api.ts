@@ -257,7 +257,7 @@ export type SharingView = {
    */
   askNow?: boolean;
   /**
-   * C108 (Randy): true once after an open that found this window open and only brought it to the front (Rust mints and
+   * C108: true once after an open that found this window open and only brought it to the front (Rust mints and
    * clears it). "Share your agent" then drops a failure it still shows; a plain focus never sets it.
    */
   fronted?: boolean;
@@ -324,7 +324,7 @@ export type OfferCard = {
 export type OfferSkill = {
   /** The skill's ID: what the switches name. */
   name: string;
-  /** The name a person reads (Dee, 16 Dec 2026: "Loan calculator"); the ID when absent. */
+  /** The name a person reads (for example, "Loan calculator"); the ID when absent. */
   title?: string;
   line: string | null;
   offer: "offerable" | "needs_tools" | "refused";
@@ -506,7 +506,7 @@ export const api = {
   /** C17: "Check again" on a notice that a person waits to get in for free disk (`notice.check_again`), never a question. */
   connectorNoticeCheckAgain: (notice: string) => invoke<Record<string, unknown>>("connector_notice_check_again", { notice }),
   connectorNoticeClose: (notice: string) => invoke<Record<string, unknown>>("connector_notice_close", { notice }),
-  /** C49: the owner's notices (`notices.list`), codes only; `ownerNotices.ts` gives them Dee's words. */
+  /** C49: the owner's notices (`notices.list`), codes only; `ownerNotices.ts` supplies the text. */
   connectorNotices: () => invoke<Record<string, unknown>>("connector_notices"),
   connectorPause: () => invoke<Record<string, unknown>>("connector_pause"),
   /** C49: the name the owner types for a person ("Add name", `peer.name`); empty takes it away. Stays on this computer. */
@@ -897,7 +897,7 @@ export const api = {
   sharingSeeWhy: () => invoke<void>("sharing_see_why"),
   /** Legacy box setup prompt, `sharing` window only: "Continue": `main` opens on the box setup screen. */
   sharingShowBoxSetup: () => invoke<void>("sharing_show_box_setup"),
-  /** Item 895, `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
+  /** `sharing` window only: "Show these settings": `main` opens on "Is everything ready?" (`ShareAgain` at its check). */
   sharingShowCheck: () => invoke<void>("sharing_show_check"),
   sharingSixWords: () => invoke<{ on: boolean }>("sharing_six_words"),
   /** C15, `sharing` window only: on or off, one press, no question. */

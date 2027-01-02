@@ -133,6 +133,12 @@ export function errorLine(code: string | null | undefined): string {
       return "Tick the box above to continue.";
     case "sign_in_required":
       return SIGN_IN_NEEDS_ATTENTION;
+    case "sign_in_canceled":
+      return "Sign-in was canceled. Try again.";
+    case "sign_in_timed_out":
+      return "Sign-in timed out. Try again.";
+    case "program_missing":
+      return "Batonly couldn't find the installed agent. Check the installation and try again.";
     case "sign_in_failed":
       return SIGN_IN_FAILED;
     case "no_real_box":

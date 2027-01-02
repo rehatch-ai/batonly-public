@@ -96,3 +96,28 @@ describe("setup once fail-closed in the app", () => {
     expect(document.body.querySelector('[data-testid="box-setup-screen"]')).not.toBeNull();
   });
 });
+
+it("refreshes sharing status for every stopped card while preserving the stop reasons", async () => {
+  api.connectorActivity.mockResolvedValue({
+    recent: ["a", "b"].map((task_id) => ({
+      task_id, reason: "sign_in_required", state: "TASK_STATE_CANCELED", ended_at: new Date().toISOString(),
+    })),
+  });
+  const signedIn = { sign_in: { state: "signed_in" } };
+  api.boxSetupState.mockResolvedValueOnce({ sign_in: { state: "signed_out" } }).mockResolvedValue(signedIn);
+  api.boxSetupReSignIn.mockResolvedValue(signedIn);
+  app = mount(App, { target: document.body });
+  flushSync();
+  await settle();
+  const buttons = () => document.querySelectorAll<HTMLButtonElement>('[data-testid="finished-sign-in"]');
+  expect(buttons()).toHaveLength(2);
+  buttons()[0]!.click();
+  buttons()[1]!.click();
+  await settle();
+  expect(api.boxSetupReSignIn).toHaveBeenCalledTimes(1);
+  expect(api.boxSetupState).toHaveBeenCalledTimes(2);
+  expect(buttons()).toHaveLength(0);
+  const rows = document.querySelectorAll('[data-testid="finished-today"] li');
+  expect(rows).toHaveLength(2);
+  for (const row of rows) expect(row.textContent).toContain("Stopped because your agent needed you to sign in.");
+});

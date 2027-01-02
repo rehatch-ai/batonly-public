@@ -28,7 +28,7 @@
     type OwnerGroups,
   } from "../lib/ownerCards";
   import type { PersonName } from "../lib/personName";
-  import { SIGN_IN_BUTTON, SIGN_IN_FAILED } from "../lib/boxSetup";
+  import { SIGN_IN_BUTTON, errorLine } from "../lib/boxSetup";
   import OwnerGloves from "./OwnerGloves.svelte";
 
   let {
@@ -85,20 +85,20 @@
     }
   }
 
-  let signingIn = $state<Set<string>>(new Set());
-  let signInFailed = $state<Set<string>>(new Set());
+  // All stopped cards share one sign-in and one Terminal session.
+  let signingIn = $state(false);
+  let signInFailed = $state<{ taskId: string; line: string } | null>(null);
   async function signIn(taskId: string) {
-    if (signingIn.has(taskId) || !onSignIn) return;
-    signingIn = new Set([...signingIn, taskId]);
-    signInFailed = new Set([...signInFailed].filter((t) => t !== taskId));
+    if (signingIn || !onSignIn) return;
+    signingIn = true;
+    signInFailed = null;
     try {
       await onSignIn(taskId);
-    } catch {
-      signInFailed = new Set([...signInFailed, taskId]);
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      signInFailed = { taskId, line: errorLine(typeof code === "string" ? code : "sign_in_failed") };
     } finally {
-      const next = new Set(signingIn);
-      next.delete(taskId);
-      signingIn = next;
+      signingIn = false;
     }
   }
 
@@ -174,12 +174,12 @@
               {@render title(r.person, r.cardName)}
               {#if r.cause}<p class="cause">{r.cause}</p>{/if}
               {#if r.signInRequired}
-                {#if signInFailed.has(r.taskId)}
-                  <p class="cause" role="status" data-testid="finished-sign-in-failed">{SIGN_IN_FAILED}</p>
+                {#if signInFailed?.taskId === r.taskId}
+                  <p class="cause" role="status" data-testid="finished-sign-in-failed">{signInFailed.line}</p>
                 {/if}
                 <button
                   class="quiet sign-in"
-                  disabled={signingIn.has(r.taskId) || !onSignIn}
+                  disabled={signingIn || !onSignIn}
                   onclick={() => void signIn(r.taskId)}
                   data-testid="finished-sign-in">{SIGN_IN_BUTTON}</button>
               {/if}
