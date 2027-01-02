@@ -245,14 +245,19 @@ pub trait SignIn: Send + Sync {
         self.state()
     }
 
-    /// Starts the one-time sign-in for a specific agent. The default calls
-    /// [`Self::start`]; the desktop adapter overrides it to sign the named
-    /// agent in rather than the finder's last selection.
+    /// Starts the one-time sign-in for a specific agent, using the recorded
+    /// program path from the completion record rather than the finder's
+    /// in-memory cache. The default calls [`Self::start`]; the desktop
+    /// adapter overrides it to sign the named agent in.
     ///
     /// # Errors
     ///
     /// [`SignInError`] when the sign-in cannot start.
-    fn start_for(&self, _kind: AgentKind) -> Result<SignInState, SignInError> {
+    fn start_for(
+        &self,
+        _kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<SignInState, SignInError> {
         self.start()
     }
 }
@@ -711,6 +716,7 @@ impl SetupOnce {
             return self.start_sign_in();
         };
         let kind = record.agent;
+        let program = record.program.map(PathBuf::from);
         let state = self
             .sign_in
             .state_for(kind)
@@ -719,7 +725,7 @@ impl SetupOnce {
             SignInState::SignedIn | SignInState::SigningIn => {}
             SignInState::SignedOut | SignInState::NeedsAttention => {
                 self.sign_in
-                    .start_for(kind)
+                    .start_for(kind, program)
                     .map_err(|e| Self::map_sign_in(&e))?;
             }
         }

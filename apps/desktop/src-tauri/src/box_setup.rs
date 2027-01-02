@@ -389,7 +389,11 @@ impl DesktopSignIn {
 
     #[cfg(test)]
     #[allow(clippy::unnecessary_wraps)]
-    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn launcher(
+        &self,
+        kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         let _ = kind;
         match &self.launcher {
             TestLauncher::Fixed(launcher) => Ok(Arc::clone(launcher)),
@@ -399,18 +403,30 @@ impl DesktopSignIn {
 
     #[cfg(all(not(test), not(target_os = "macos")))]
     #[allow(clippy::unnecessary_wraps)]
-    fn launcher(&self, _kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn launcher(
+        &self,
+        _kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         let _ = self;
         Ok(Arc::new(NoRealBoxLauncher))
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
-    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
-        self.mac_launcher(kind)
+    fn launcher(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        self.mac_launcher(kind, program)
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
-    fn mac_launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn mac_launcher(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         use batonly_network_gate::NetworkGate as _;
         use batonly_sandbox::boxed::GatePort;
         use batonly_sandbox::{MacBoxLauncher, ProfileAgent, ProfileRequest};
@@ -419,9 +435,11 @@ impl DesktopSignIn {
             .real_home
             .as_deref()
             .ok_or_else(|| BoxSignInError::Invalid("the user home folder is unavailable".into()))?;
-        let program = self.programs.program(kind).ok_or_else(|| {
-            BoxSignInError::Invalid("the installed agent program was not found".into())
-        })?;
+        let program = program
+            .or_else(|| self.programs.program(kind))
+            .ok_or_else(|| {
+                BoxSignInError::Invalid("the installed agent program was not found".into())
+            })?;
         let provider = provider_for(kind, real_home)?;
         let sharing = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let folder = sharing.folder(&provider, OWNER_FRIEND_ID)?;
@@ -558,11 +576,17 @@ impl SignIn for DesktopSignIn {
     }
 
     fn start(&self) -> Result<SignInState, SignInError> {
-        self.start_for(self.kind())
+        self.start_for(self.kind(), self.programs.program(self.kind()))
     }
 
-    fn start_for(&self, kind: AgentKind) -> Result<SignInState, SignInError> {
-        let launcher = self.launcher(kind).map_err(map_box_sign_in_error)?;
+    fn start_for(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<SignInState, SignInError> {
+        let launcher = self
+            .launcher(kind, program)
+            .map_err(map_box_sign_in_error)?;
         let manager = self
             .open_manager(kind, launcher)
             .map_err(map_box_sign_in_error)?;

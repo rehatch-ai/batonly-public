@@ -1,8 +1,8 @@
-//! The re-sign-in action (0.9.9 first patch, item 2539): after sharing is
-//! set up the owner must be able to sign in again when the sharing sign-in
-//! runs out. These tests drive the ran-out state with the `FakeSignIn`
-//! stand-in and prove the first re-sign-in starts and the completion record
-//! and every other completion guard stay untouched.
+//! The re-sign-in action: after sharing is set up the owner must be able to
+//! sign in again when the sharing sign-in runs out. These tests drive the
+//! ran-out state with the `FakeSignIn` stand-in and prove the first
+//! re-sign-in starts and the completion record and every other completion
+//! guard stay untouched.
 
 use std::fs;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use super::*;
-use crate::fake::{FakeFinder, FakeSignIn, FakeSkills, found_claude};
+use crate::fake::{FakeFinder, FakeSignIn, FakeSkills, found_claude, found_codex};
 
 struct Harness {
     dir: tempfile::TempDir,
@@ -145,4 +145,84 @@ fn a_failed_re_sign_in_reports_and_touches_nothing() {
     assert_eq!(setup.re_sign_in().unwrap_err().code(), "sign_in_failed");
     assert_eq!(fs::read(&record_path).expect("record readable"), before);
     assert!(setup.view().complete);
+}
+
+#[test]
+fn re_sign_in_uses_the_recorded_program_path_after_a_restart() {
+    let dir = tempdir().expect("temp dir");
+    let recorded = std::env::temp_dir().join("batonly-recorded-claude");
+    // Complete a setup whose record holds a specific program path.
+    let finder = Arc::new(
+        FakeFinder::new(Some(found_claude("2.1.358")))
+            .with_program(AgentKind::ClaudeCode, recorded.clone()),
+    );
+    let skills = Arc::new(FakeSkills::off(&[], dir.path().join("switched-on")));
+    let sign_in = Arc::new(FakeSignIn::new(SignInState::SignedIn));
+    let setup = SetupOnce::new(
+        dir.path().to_path_buf(),
+        finder as Arc<dyn AgentFinder>,
+        skills as Arc<dyn SetupSkills>,
+        Arc::clone(&sign_in) as Arc<dyn SignIn>,
+    );
+    setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
+    setup.continue_setup().unwrap();
+
+    // A restart: the finder cache has no program and the finder is never run;
+    // the recorded program must still reach the sign-in.
+    let finder2 = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
+    finder2.clear_program();
+    let skills2 = Arc::new(FakeSkills::off(&[], dir.path().join("other")));
+    let sign_in2 = Arc::new(FakeSignIn::new(SignInState::SignedOut));
+    let reopened = SetupOnce::new(
+        dir.path().to_path_buf(),
+        Arc::clone(&finder2) as Arc<dyn AgentFinder>,
+        skills2 as Arc<dyn SetupSkills>,
+        Arc::clone(&sign_in2) as Arc<dyn SignIn>,
+    );
+
+    reopened.re_sign_in().expect("re-sign-in");
+    assert_eq!(finder2.calls(), 0);
+    let starts = sign_in2.start_for_calls();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1.as_deref(), Some(recorded.as_path()));
+}
+
+#[test]
+fn re_sign_in_targets_the_recorded_agent_not_the_finder_selection() {
+    let dir = tempdir().expect("temp dir");
+    // Complete a setup for Codex, so the record names Codex.
+    let finder = Arc::new(FakeFinder::new(Some(found_codex("0.180.0"))));
+    let skills = Arc::new(FakeSkills::off(&[], dir.path().join("switched-on")));
+    let sign_in = Arc::new(FakeSignIn::new(SignInState::SignedIn));
+    let setup = SetupOnce::new(
+        dir.path().to_path_buf(),
+        finder as Arc<dyn AgentFinder>,
+        skills as Arc<dyn SetupSkills>,
+        Arc::clone(&sign_in) as Arc<dyn SignIn>,
+    );
+    setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
+    setup.continue_setup().unwrap();
+
+    // A restart: the finder would now select Claude Code, but the record
+    // names Codex; re-sign-in must follow the record, not the finder.
+    let finder2 = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
+    let skills2 = Arc::new(FakeSkills::off(&[], dir.path().join("other")));
+    let sign_in2 = Arc::new(FakeSignIn::new(SignInState::SignedOut));
+    let reopened = SetupOnce::new(
+        dir.path().to_path_buf(),
+        Arc::clone(&finder2) as Arc<dyn AgentFinder>,
+        skills2 as Arc<dyn SetupSkills>,
+        Arc::clone(&sign_in2) as Arc<dyn SignIn>,
+    );
+
+    reopened.re_sign_in().expect("re-sign-in");
+    assert_eq!(finder2.calls(), 0);
+    assert_eq!(sign_in2.state_for_kinds(), vec![AgentKind::Codex]);
+    let starts = sign_in2.start_for_calls();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].0, AgentKind::Codex);
 }

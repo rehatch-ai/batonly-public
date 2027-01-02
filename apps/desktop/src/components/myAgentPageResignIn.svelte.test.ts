@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 //
-// Re-sign-in (0.9.9 first patch, item 2539): a stopped card whose sign-in is
-// unusable shows Dee's line and a "Sign in" button that re-runs the sign-in.
+// Re-sign-in: a stopped card whose sign-in is unusable shows the
+// "Your agent needs you to sign in again." line and a "Sign in" button that
+// re-runs the sign-in.
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +33,7 @@ function signInCard(): ActivityLike {
 }
 
 describe("re-sign-in on a stopped card", () => {
-  it("marks the row and words the cause with Dee's line", () => {
+  it("marks the row and words the cause with the sign-in line", () => {
     const g = ownerGroups([], signInCard(), NOW);
     expect(g.finished).toHaveLength(1);
     const row = g.finished[0]!;
