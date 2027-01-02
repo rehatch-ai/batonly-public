@@ -40,6 +40,16 @@ use tokio::sync::watch;
 /// Whether a real box backend is compiled into this build.
 pub const HAS_REAL_BOX: bool = cfg!(target_os = "macos");
 
+/// Builds covered by the boxed launch and tool inventory contract tests.
+/// Generic agent detection has a separate minimum-version rule.
+#[must_use]
+pub fn supports_boxed_version(agent: &str, version: &str) -> bool {
+    matches!(
+        (agent, version),
+        ("claude" | "claude-code", "2.1.358") | ("codex", "0.180.0")
+    )
+}
+
 /// Provider hosts Claude Code may reach through the gate.
 ///
 /// The exact hosts from the box allowlist; no wildcards. Add a host only

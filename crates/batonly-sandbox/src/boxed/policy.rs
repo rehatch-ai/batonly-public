@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{BoxError, BoxRequest, CommandSpec, PreparedBox};
+use super::{BoxError, BoxRequest, CommandSpec, PreparedBox, supports_boxed_version};
 
 fn refused() -> BoxError {
     BoxError::Unavailable("cannot verify the boxed agent tool policy".into())
@@ -97,7 +97,10 @@ fn verify_args(
             {
                 return Err(refused());
             }
-            if check(&["--version"], false)?.trim() != "codex-cli 0.180.0"
+            if !check(&["--version"], false)?
+                .trim()
+                .strip_prefix("codex-cli ")
+                .is_some_and(|v| supports_boxed_version("codex", v))
                 || !FEATURES
                     .iter()
                     .all(|f| flags.windows(2).any(|pair| pair == ["--disable", *f]))
@@ -149,7 +152,10 @@ fn verify_args(
                         r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
                     ]
                 })
-                || check(&["--version"], false)?.trim() != "2.1.358 (Claude Code)"
+                || !check(&["--version"], false)?
+                    .trim()
+                    .strip_suffix(" (Claude Code)")
+                    .is_some_and(|v| supports_boxed_version("claude", v))
             {
                 return Err(refused());
             }
