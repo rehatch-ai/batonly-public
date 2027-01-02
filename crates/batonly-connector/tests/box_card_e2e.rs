@@ -237,6 +237,9 @@ impl TaskRunner for FakeBoxRunner {
 
 #[derive(Default)]
 struct TestProbeGate {
+    hold_first: bool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
     before: AtomicUsize,
     updates: AtomicUsize,
     fail_before: AtomicBool,
@@ -246,7 +249,10 @@ struct TestProbeGate {
 #[async_trait]
 impl BoxTaskProbeGate for TestProbeGate {
     async fn before_task(&self, _request: &TaskRequest) -> Result<(), String> {
-        self.before.fetch_add(1, Ordering::SeqCst);
+        if self.before.fetch_add(1, Ordering::SeqCst) == 0 && self.hold_first {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
         if self.fail_before.load(Ordering::SeqCst) || self.blocked.load(Ordering::SeqCst) {
             Err("test probe blocked".to_owned())
         } else {
@@ -1175,5 +1181,76 @@ async fn boxed_restart_withdraws_disabled_card_and_omits_skill_for_new_friend() 
                 .join(SKILL_BOX)
                 .exists()
         );
+    }
+}
+
+#[tokio::test]
+async fn stop_during_uncached_admission_never_dispatches_the_card() {
+    use batonly_connector::runtime::{LiveCheck, RuntimeState, RuntimeSubmission};
+    use batonly_core::a2a::{Message, Role};
+
+    for agent in [BoxAgent::ClaudeCode, BoxAgent::Codex] {
+        let fixture = BoxFixture::new(agent);
+        let runner = FakeBoxRunner::new(vec![Script::AnswerAndFile]);
+        let gate = Arc::new(TestProbeGate {
+            hold_first: true,
+            ..Default::default()
+        });
+        let tasks = box_tasks(
+            &fixture,
+            runner.clone(),
+            gate.clone(),
+            TaskPolicy::default(),
+        );
+        let adapter = adapter_for(&fixture, agent, tasks.clone());
+        let submission = |id: &str| {
+            let mut message = Message::agent_text(id, id);
+            message.role = Role::User;
+            RuntimeSubmission {
+                task_id: id.into(),
+                agent_id: AGENT.into(),
+                peer: common::requester(),
+                mode: Mode::BHosts,
+                runtime_context_id: id.into(),
+                message,
+                files: vec![],
+                accepted_output_modes: vec![],
+                continues: None,
+                still_live: LiveCheck::default(),
+            }
+        };
+        let check = async {
+            let handle = adapter.submit(submission("pending")).await.unwrap();
+            gate.entered.notified().await;
+            assert_eq!(runner.starts(), 0);
+            let outcome = adapter.cancel(&handle).await.unwrap();
+            assert!(outcome.runtime_stopped && !outcome.runtime_may_continue);
+            gate.release.notify_one();
+            while adapter.status(&handle).await.unwrap().state == RuntimeState::Working {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                adapter.status(&handle).await.unwrap().state,
+                RuntimeState::Canceled
+            );
+            assert_eq!(runner.starts(), 0);
+            assert_eq!(tasks.usage(&Harness::friend_id()).unwrap().used, 0);
+
+            let next = adapter.submit(submission("normal")).await.unwrap();
+            while adapter.status(&next).await.unwrap().state == RuntimeState::Working {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                adapter.status(&next).await.unwrap().state,
+                RuntimeState::Completed
+            );
+            assert_eq!(runner.starts(), 1);
+            let records = runner.records();
+            assert_eq!(records[0].task_id, "normal");
+            assert_eq!(records[0].agent.as_deref(), Some(agent.id()));
+        };
+        tokio::time::timeout(Duration::from_secs(8), check)
+            .await
+            .unwrap();
     }
 }

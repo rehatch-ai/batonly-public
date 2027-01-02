@@ -468,8 +468,16 @@ impl BoxTaskRun {
     /// A name or path is unsafe, a limit is exceeded, the task already exists,
     /// or filesystem staging fails. Runner failures, timeouts and stops are
     /// returned as a terminal [`TaskRecord`].
-    #[allow(clippy::too_many_lines)] // one entry point stages, runs, cleans and records
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskError> {
+        self.run_controlled(request, TaskControl::new()).await
+    }
+
+    #[allow(clippy::too_many_lines)] // one entry point stages, runs, cleans and records
+    pub(crate) async fn run_controlled(
+        &self,
+        request: TaskRequest,
+        control: TaskControl,
+    ) -> Result<TaskRecord, TaskError> {
         let TaskRequest {
             friend_id,
             task_id,
@@ -621,7 +629,6 @@ impl BoxTaskRun {
         }
 
         let key: TaskKey = (friend_id.clone(), task_id.clone());
-        let control = TaskControl::new();
         {
             let mut coord = self
                 .inner
@@ -663,10 +670,17 @@ impl BoxTaskRun {
             output_dir: output_dir.clone(),
         };
 
-        let wait_fut = self
-            .inner
-            .runner
-            .wait_controlled(run_request.clone(), control.clone());
+        let wait_fut = async {
+            // Cleanup also polls this future. A stop between admission and
+            // registration must never let that first poll start the runner.
+            if control.requested().is_some() {
+                return Err(TaskError::Runner("task stopped during startup".into()));
+            }
+            self.inner
+                .runner
+                .wait_controlled(run_request.clone(), control.clone())
+                .await
+        };
         tokio::pin!(wait_fut);
 
         let chosen = {
@@ -1619,6 +1633,20 @@ mod tests {
             attachments,
             timeout,
         }
+    }
+
+    #[tokio::test]
+    async fn stop_latched_before_registration_never_polls_the_runner() {
+        let temp = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(FakeScript::Fail("unexpected start".into()));
+        let tasks = BoxTaskRun::new(temp.path(), runner.clone());
+        let control = TaskControl::new();
+        control.stop();
+        let task = request("friend", "pending", vec![], Duration::from_secs(5));
+        let record = tasks.run_controlled(task, control).await.unwrap();
+        assert_eq!(record.state, TaskState::Stopped);
+        assert_eq!(*runner.started.borrow(), 0);
+        assert_eq!(runner.scripts.lock().unwrap().len(), 1);
     }
 
     // Phase 3 box task runs are supported on macOS and Linux only; Windows
