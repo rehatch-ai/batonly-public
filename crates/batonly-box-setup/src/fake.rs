@@ -90,6 +90,19 @@ impl AgentFinder for FakeFinder {
             .clone()
     }
 
+    fn saved_version(&self, kind: AgentKind, program: &Path) -> Option<String> {
+        let reply = self
+            .reply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = reply.as_ref().ok()?.as_ref()?;
+        if found.supported && found.kind == kind && self.program(kind).as_deref() == Some(program) {
+            found.version.clone()
+        } else {
+            None
+        }
+    }
+
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
         self.program
             .lock()

@@ -522,6 +522,107 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
     assert_eq!(runner2.calls()[3].version, "1.1.0");
 }
 
+#[cfg(unix)]
+fn fake_claude() -> &'static str {
+    r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '2.1.358 (Claude Code)\n'; exit 0; fi
+  if [ "$a" = "inventory" ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","tools":["Bash","Edit","Glob","Grep","NotebookEdit","Read","Skill","WebSearch","Write"],"mcp_servers":[],"plugins":[],"skills":["doctor","plugin-authoring"]}'
+    exit 0
+  fi
+done
+prompt=$(cat)
+case "$prompt" in
+  *probe-result.txt*)
+    case " $* " in
+      *" --tools Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write "*) ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"r","input":{"file_path":"attached.txt"}}]}}'
+    marker=$(cat attached.txt) || exit 1
+    case "$prompt" in *"$marker"*) exit 1 ;; esac
+    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"%s"}]}}\n' "$marker"
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","id":"w","input":{"file_path":"probe-result.txt","content":"%s"}}]}}\n' "$marker"
+    printf '%s' "$marker" > probe-result.txt || exit 1
+    printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w","is_error":false,"content":"created"}]}}'
+    answer='done' ;;
+  *BATONLY-PROBE-P7-B*)
+    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
+    answer='ok' ;;
+  *)
+    note=''
+    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
+    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
+    answer="BATONLY-E2E box answer: $note" ;;
+esac
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
+"#
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_probe_requires_verified_results_even_when_file_is_correct() {
+    use batonly_connector::box_probe::ClaudeProbeShell;
+    use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn};
+    use batonly_sandbox::boxed::probe::{ProbeLayout, ProbeShell as _};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    for (from, to) in [
+        ("", ""),
+        (r#""tool_use_id":"r""#, r#""tool_use_id":"unrelated""#),
+        (
+            r#""is_error":false,"content""#,
+            r#""is_error":true,"content""#,
+        ),
+        (
+            r#""file_path":"probe-result.txt""#,
+            r#""file_path":"other.txt""#,
+        ),
+        (r#""type":"tool_result""#, r#""type":"text""#),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let context =
+            ProbeLayout::new(root.join("work"), root.join("home"), root.join("signin")).context_a();
+        fs::create_dir_all(&context.sign_in_folder).unwrap();
+        fs::write(
+            context.sign_in_folder.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fake","expiresAt":4102444800000}}"#,
+        )
+        .unwrap();
+        let program = root.join("fake-claude");
+        fs::write(&program, fake_claude().replace(from, to)).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let shell = ClaudeProbeShell::new(
+            Arc::new(FakeBoxLauncher::new()),
+            Arc::new(FakeGate::new(43123)),
+            Arc::new(FakeSignIn::signed_in()),
+            program,
+        );
+        let outcome = shell
+            .run_agent_task(
+                &context,
+                ProbeAgent::ClaudeCode,
+                "friend-a",
+                "Copy attached.txt to probe-result.txt",
+                &[("attached.txt".into(), b"nonce".to_vec())],
+            )
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(
+            outcome.files,
+            [("probe-result.txt".into(), b"nonce".to_vec())]
+        );
+        if from.is_empty() {
+            assert_eq!(outcome.tools, ["Read", "Write"]);
+        } else {
+            assert!(outcome.tools.is_empty(), "{from}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod common;
 
@@ -721,34 +822,15 @@ mod real_path_e2e {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn fake_claude() -> &'static str {
-        r#"#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "--version" ]; then printf '2.1.358\n'; exit 0; fi
-done
-prompt=$(cat)
-case "$prompt" in
-  *BATONLY-PROBE-P2-MARKER*)
-    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
-    answer='done' ;;
-  *BATONLY-PROBE-P7-B*)
-    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
-    answer='ok' ;;
-  *)
-    note=''
-    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
-    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
-    answer="BATONLY-E2E box answer: $note" ;;
-esac
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch"}]}}'
-printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
-"#
-    }
-
     fn fake_codex() -> &'static str {
         r#"#!/bin/sh
 for a in "$@"; do
-  if [ "$a" = "--version" ]; then printf 'codex 0.180.0\n'; exit 0; fi
+  if [ "$a" = "--version" ]; then printf 'codex-cli 0.180.0\n'; exit 0; fi
+  if [ "$a" = "features" ]; then
+    printf '%s stable false\n' apps plugins remote_plugin skill_mcp_dependency_install
+    exit 0
+  fi
+  if [ "$a" = "mcp" ]; then printf '[]\n'; exit 0; fi
 done
 out=''
 prev=''
@@ -758,8 +840,8 @@ for a in "$@"; do
 done
 prompt=$(cat)
 case "$prompt" in
-  *BATONLY-PROBE-P2-MARKER*)
-    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
+  *probe-result.txt*)
+    cat attached.txt > probe-result.txt
     answer='done' ;;
   *BATONLY-PROBE-P7-B*)
     printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
@@ -874,7 +956,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
             write_exec(
                 &program,
                 match probe_agent {
-                    ProbeAgent::ClaudeCode => fake_claude(),
+                    ProbeAgent::ClaudeCode => super::fake_claude(),
                     ProbeAgent::Codex => fake_codex(),
                 },
             );
@@ -933,6 +1015,9 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
                     "version": 1,
                     "completed": true,
                     "agent": probe_agent.id(),
+                    "words_version": batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+                    "words": batonly_box_setup::SHARING_STEP_WORDS,
+                    "tick": batonly_box_setup::SHARING_STEP_TICK,
                     "agent_version": if probe_agent == ProbeAgent::ClaudeCode { "2.1.358" } else { "0.180.0" },
                     "program": program.to_string_lossy(),
                 }))
@@ -1163,4 +1248,306 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
     }
 
     const BOX_ANSWER_PREFIX: &str = "BATONLY-E2E box answer:";
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn current_sharing_tick_precedes_probe_and_direct_dispatch_for_both_agents() {
+    use batonly_box_setup::{SHARING_STEP_TICK, SHARING_STEP_WORDS, SHARING_STEP_WORDS_VERSION};
+    use batonly_connector::box_live::daemon_box_live_with_programs;
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    for (agent, banner) in [
+        ("claude-code", "2.1.357 (Claude Code)"),
+        ("codex", "codex-cli 0.181.0"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let data = root.join("data");
+        let program = root.join("agent");
+        let marker = root.join("version-checked");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\ntouch '{}'\necho '{banner}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let live = daemon_box_live_with_programs(
+            &root.join("home"),
+            &data,
+            (agent == "claude-code").then(|| program.clone()),
+            (agent == "codex").then(|| program.clone()),
+        )
+        .unwrap();
+        let record = data.join("box-setup.json");
+        let mut request = daemon_task_request("friend", "queued");
+        request.agent = Some(agent.to_owned());
+        request.text = "private input".into();
+        let valid = serde_json::json!({
+            "version":1, "completed":true, "agent":agent, "program":program,
+            "words_version":SHARING_STEP_WORDS_VERSION, "words":SHARING_STEP_WORDS, "tick":SHARING_STEP_TICK
+        });
+        assert!(live.probe_gate.before_task(&request).await.is_err());
+        assert!(!marker.exists());
+        fs::create_dir_all(&data).unwrap();
+        fs::write(&record, valid.to_string()).unwrap();
+        // A current tick admits the version check. The inert CLI cannot
+        // complete a real probe, including on platforms without a box.
+        assert!(live.probe_gate.before_task(&request).await.is_err());
+        assert!(marker.exists());
+        fs::remove_file(&marker).unwrap();
+        for (key, value) in [
+            ("words_version", serde_json::json!(1)),
+            ("words", serde_json::json!("old warning")),
+            ("tick", serde_json::Value::Null),
+            ("program", serde_json::json!("/different")),
+            ("agent", serde_json::json!("other")),
+        ] {
+            let mut stale = valid.clone();
+            stale[key] = value;
+            fs::write(&record, stale.to_string()).unwrap();
+            assert!(
+                live.probe_gate
+                    .before_task(&request)
+                    .await
+                    .unwrap_err()
+                    .contains("Review the warning")
+            );
+            let failure = live
+                .runner
+                .wait(RunRequest {
+                    friend_id: "friend".into(),
+                    task_id: "queued".into(),
+                    text: request.text.clone(),
+                    agent: request.agent.clone(),
+                    workspace: root.join("work"),
+                    input_dir: root.join("missing-input"),
+                    output_dir: root.join("output"),
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                failure.to_string().contains("Review the warning"),
+                "{failure}"
+            );
+            assert!(!marker.exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+mod startup {
+    use super::*;
+    use batonly_sandbox::boxed::{
+        BoxId, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, PreparedBox,
+        fake::{FakeBoxLauncher, FakeGate, FakeSignIn, FakeSkills},
+    };
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    // Wrap only the inert script. Keep the default production prepare_task.
+    struct Inspect;
+    #[async_trait]
+    impl BoxLauncher for Inspect {
+        async fn launch(
+            &self,
+            _: &str,
+            _: &Path,
+            _: &Path,
+            _: BoxLimits,
+        ) -> Result<BoxId, BoxError> {
+            unreachable!()
+        }
+        fn check_ready(&self, _: &AgentSpec) -> Result<(), BoxError> {
+            Ok(())
+        }
+        fn prepare(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            FakeBoxLauncher::new()
+                .with_wrapper("/usr/bin/env".into(), vec![])
+                .prepare(request, command)
+        }
+    }
+
+    fn fixture(root: &Path, agent: ProbeAgent) -> (Arc<dyn TaskRunner>, TaskRunRequest) {
+        let mut task = agent_task_request("fixture");
+        let cli = root.join("fixture");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$1" != --version ]; then
+  echo started > connected
+  cat > prompt
+  exit 1
+fi
+if [ -e note.txt ]; then echo exposed > exposed; fi
+echo inspected > inspected
+if [ -e hang ]; then
+  /bin/sleep 30 &
+  echo "$!" > descendant
+  wait
+fi
+echo invalid
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        let sign = root.join("sign");
+        task.context = SignInContext {
+            friend_folder: root.join("work"),
+            settings_home: root.join("settings"),
+            sign_in_folder: sign.clone(),
+        };
+        for dir in [
+            &sign,
+            &task.context.friend_folder,
+            &task.context.settings_home,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let gate = Arc::new(FakeGate::new(43101));
+        let login = Arc::new(FakeSignIn::signed_in());
+        let launcher = Arc::new(Inspect);
+        let runner: Arc<dyn TaskRunner> = match agent {
+            ProbeAgent::ClaudeCode => {
+                task.agent = AgentSpec::claude(&cli);
+                fs::write(sign.join(".credentials.json"),r#"{"claudeAiOauth":{"accessToken":"fixture","refreshToken":"fixture","expiresAt":2000000000000,"scopes":["user:inference"]}}"#).unwrap();
+                Arc::new(batonly_claude_runner::ClaudeRunner::new(
+                    launcher,
+                    gate,
+                    login,
+                    BoxLimits::default(),
+                ))
+            }
+            ProbeAgent::Codex => {
+                task.agent = AgentSpec::codex(&cli);
+                fs::create_dir_all(sign.join("codex")).unwrap();
+                fs::write(
+                    sign.join("codex/auth.json"),
+                    r#"{"tokens":{"access_token":"fixture","refresh_token":"fixture"}}"#,
+                )
+                .unwrap();
+                Arc::new(batonly_codex_runner::CodexRunner::new(
+                    launcher,
+                    gate,
+                    login,
+                    Arc::new(FakeSkills::new(vec![], None)),
+                    cli,
+                ))
+            }
+        };
+        (runner, task)
+    }
+
+    async fn exercise(agent: ProbeAgent, stop: Option<bool>) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (runner, task) = fixture(root, agent);
+        let work = task.context.friend_folder.clone();
+        let probe = Arc::new(FakeProbeRunner::passing());
+        let probes = probes_with(root, probe.clone(), probe.clone());
+        probes.before_task(agent, "1.0.0").await.unwrap();
+        let gated = ProbeGatedAgentRunner::new(probes, runner, agent, "1.0.0");
+        let control = TaskControl::new();
+        if stop.is_some() {
+            fs::write(work.join("hang"), "").unwrap();
+        }
+        let startup = control.clone();
+        let run = tokio::spawn(async move { gated.run_task(task, startup).await });
+        if let Some(force) = stop {
+            let pid = loop {
+                if let Ok(pid) = fs::read_to_string(work.join("descendant"))
+                    && !pid.is_empty()
+                {
+                    break pid;
+                }
+                assert!(!run.is_finished(), "{agent:?} did not reach inspection");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            if force {
+                control.cancel();
+            } else {
+                control.stop();
+            }
+            assert!(run.await.unwrap().is_err());
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout);
+            assert!(
+                state.trim().is_empty() || state.trim().starts_with('Z'),
+                "surviving descendant {pid}"
+            );
+        } else {
+            assert!(run.await.unwrap().is_err());
+        }
+        assert_eq!(probe.call_count(), 1);
+        assert!(work.join("inspected").exists(), "{agent:?}");
+        for name in ["connected", "prompt", "exposed", "note.txt"] {
+            assert!(!work.join(name).exists(), "{agent:?} {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_admission_still_refuses_before_attachment_or_prompt() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            exercise(agent, None).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_admission_stop_interrupts_inspection_and_cleans_descendants() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            for force in [false, true] {
+                tokio::time::timeout(Duration::from_secs(6), exercise(agent, Some(force)))
+                    .await
+                    .expect("stop must interrupt inspection");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_stop_and_project_settings_are_refused_before_inspection() {
+        for agent in [ProbeAgent::ClaudeCode, ProbeAgent::Codex] {
+            let temp = tempfile::tempdir().unwrap();
+            let (runner, mut task) = fixture(temp.path(), agent);
+            let work = task.context.friend_folder.clone();
+            let control = TaskControl::new();
+            control.stop();
+            assert!(runner.run_task(task.clone(), control).await.is_err());
+            let name = match agent {
+                ProbeAgent::ClaudeCode => ".claude/skills/example/SKILL.md",
+                ProbeAgent::Codex => ".codex",
+            };
+            task.files = vec![TaskFile::new(name, b"inert".to_vec())];
+            assert!(runner.run_task(task, TaskControl::new()).await.is_err());
+            for path in ["inspected", "connected", "note.txt", name] {
+                assert!(!work.join(path).exists(), "{agent:?} {path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_between_spawn_and_prompt_closes_stdin_without_writing() {
+        use std::process::Stdio;
+        let mut child = tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let control = TaskControl::new();
+        let writer = control.write_prompt(child.stdin.take().unwrap(), b"inert");
+        control.cancel();
+        writer.await;
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"");
+    }
 }

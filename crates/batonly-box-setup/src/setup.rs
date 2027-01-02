@@ -16,14 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 /// The exact sharing-step words approved by the owner (used by X10).
-pub const SHARING_STEP_WORDS: &str = "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
+pub const SHARING_STEP_WORDS: &str = "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.";
 
 /// The exact tick text approved by the owner (used by X10).
 pub const SHARING_STEP_TICK: &str = "I understand, and I choose to share.";
 
 /// The version of the approved sharing-step words and tick text. An
 /// acceptance made for another version is refused.
-pub const SHARING_STEP_WORDS_VERSION: u32 = 1;
+pub const SHARING_STEP_WORDS_VERSION: u32 = 2;
 
 /// The saved completion record's format version.
 pub const SETUP_RECORD_VERSION: u32 = 1;
@@ -103,6 +103,13 @@ pub trait AgentFinder: Send + Sync {
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
         Ok(self.find()?.into_iter().collect())
     }
+
+    /// Recheck the recorded path in place, even if it is no longer on PATH.
+    /// Return the live version only when eligible for boxed sharing.
+    fn saved_version(&self, kind: AgentKind, program: &Path) -> Option<String>;
+
+    /// Keep the sharing sign-in adapter on the same agent during recovery.
+    fn select(&self, _kind: AgentKind) {}
 
     /// The absolute installed program path selected for `kind`, when the
     /// finder keeps it. Written into the completion record so the connector
@@ -363,6 +370,8 @@ pub struct CompletedView {
 pub struct SetupView {
     /// Whether setup is already complete.
     pub complete: bool,
+    /// The agent whose saved setup needs a new program check.
+    pub recovery_agent: Option<AgentKind>,
     /// The found agent, when one was found.
     pub agent: Option<FoundAgent>,
     /// Why checking for the agent failed.
@@ -397,9 +406,21 @@ struct SetupRecord {
     /// never logged or returned to the page. Older records may lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     program: Option<String>,
+    // Older records can identify the agent without proving consent.
+    #[serde(default)]
     words_version: u32,
+    #[serde(default)]
     words: String,
+    #[serde(default)]
     tick: String,
+}
+
+impl SetupRecord {
+    fn current_consent(&self) -> bool {
+        self.words_version == SHARING_STEP_WORDS_VERSION
+            && self.words == SHARING_STEP_WORDS
+            && self.tick == SHARING_STEP_TICK
+    }
 }
 
 /// The owner's setup-once flow over the finder, skills and sign-in
@@ -410,7 +431,6 @@ pub struct SetupOnce {
     skills: Arc<dyn SetupSkills>,
     sign_in: Arc<dyn SignIn>,
     accepted: AtomicBool,
-    accepted_set: AtomicBool,
 }
 
 impl SetupOnce {
@@ -429,18 +449,43 @@ impl SetupOnce {
             skills,
             sign_in,
             accepted: AtomicBool::new(false),
-            accepted_set: AtomicBool::new(false),
         }
     }
 
-    /// The current setup view. A completed record makes no calls to the
-    /// finder, skills or sign-in.
+    /// Read the saved agent and check its exact program without discovering
+    /// alternatives or opening skills and sign-in.
+    #[must_use]
+    pub fn saved_status(&self) -> Option<(AgentKind, Option<String>, bool)> {
+        let record = self.completed_record().ok()??;
+        let live = self.current_version(&record);
+        let ready = live.is_some();
+        Some((record.agent, live.or(record.agent_version), ready))
+    }
+
+    fn current_version(&self, record: &SetupRecord) -> Option<String> {
+        if !record.current_consent() {
+            return None;
+        }
+        record
+            .program
+            .as_deref()
+            .and_then(validate_program)
+            .and_then(|program| self.finder.saved_version(record.agent, Path::new(&program)))
+    }
+
+    /// Recheck the saved program before reporting setup complete.
     #[must_use]
     pub fn view(&self) -> SetupView {
         match load_record(&self.state_dir) {
             Err(error) => self.blocked_by_record(&error),
-            Ok(Some(record)) if is_strict_record(&record) => Self::completed_view(&record),
-            Ok(Some(record)) => self.partial_view(Some(&record)),
+            Ok(Some(mut record)) => {
+                if let Some(version) = self.current_version(&record) {
+                    record.agent_version = Some(version);
+                    Self::completed_view(&record)
+                } else {
+                    self.partial_view(Some(&record))
+                }
+            }
             Ok(None) => self.partial_view(None),
         }
     }
@@ -448,6 +493,7 @@ impl SetupOnce {
     fn blocked_by_record(&self, error: &SetupError) -> SetupView {
         SetupView {
             complete: false,
+            recovery_agent: None,
             agent: None,
             find_error: None,
             skills: Vec::new(),
@@ -468,6 +514,7 @@ impl SetupOnce {
     fn completed_view(record: &SetupRecord) -> SetupView {
         SetupView {
             complete: true,
+            recovery_agent: None,
             agent: Some(FoundAgent {
                 kind: record.agent,
                 version: record.agent_version.clone(),
@@ -494,7 +541,7 @@ impl SetupOnce {
     }
 
     fn partial_view(&self, legacy: Option<&SetupRecord>) -> SetupView {
-        let accepted = self.accepted_for(legacy.is_some());
+        let accepted = self.accepted_for(legacy);
         let mut blockers = Vec::new();
         let mut agent = None;
         let mut find_error = None;
@@ -505,12 +552,7 @@ impl SetupOnce {
             error: None,
         };
 
-        if let Ok(found) = self.finder.find_all() {
-            let chosen = found
-                .iter()
-                .find(|found| found.supported)
-                .or_else(|| found.first())
-                .cloned();
+        if let Ok(chosen) = self.choose_agent(legacy) {
             if let Some(found) = chosen {
                 if found.supported {
                     if let Ok(rows) = self.skills.list(found.kind) {
@@ -538,6 +580,12 @@ impl SetupOnce {
                 }
                 agent = Some(found);
             } else {
+                // Show which agent needs reinstalling without substituting another.
+                agent = legacy.map(|record| FoundAgent {
+                    kind: record.agent,
+                    version: None,
+                    supported: false,
+                });
                 blockers.push(Blocker::NoAgent);
             }
         } else {
@@ -553,6 +601,7 @@ impl SetupOnce {
 
         SetupView {
             complete: false,
+            recovery_agent: legacy.filter(|r| r.current_consent()).map(|r| r.agent),
             agent,
             find_error,
             skills,
@@ -571,27 +620,45 @@ impl SetupOnce {
         load_record(&self.state_dir)
     }
 
-    fn strict_completed_record(&self) -> Result<Option<SetupRecord>, SetupError> {
-        Ok(self.completed_record()?.filter(is_strict_record))
+    fn editable_record(&self) -> Result<Option<SetupRecord>, SetupError> {
+        let saved = self.completed_record()?;
+        if saved
+            .as_ref()
+            .is_some_and(|record| self.current_version(record).is_some())
+        {
+            return Err(SetupError::AlreadyComplete);
+        }
+        Ok(saved)
     }
 
-    fn accepted_for(&self, legacy: bool) -> bool {
-        if self.accepted_set.load(Ordering::SeqCst) {
-            self.accepted.load(Ordering::SeqCst)
-        } else {
-            legacy || self.accepted.load(Ordering::SeqCst)
-        }
+    fn accepted_for(&self, saved: Option<&SetupRecord>) -> bool {
+        saved.is_some_and(SetupRecord::current_consent) || self.accepted.load(Ordering::SeqCst)
     }
 
-    fn required_agent(&self) -> Result<FoundAgent, SetupError> {
-        match self.finder.find_all() {
-            Ok(found) if found.is_empty() => Err(SetupError::NoAgent),
-            Ok(found) => found
-                .into_iter()
-                .find(|agent| agent.supported)
-                .ok_or(SetupError::AgentNotSupported),
-            Err(_) => Err(SetupError::FindFailed),
+    fn choose_agent(&self, saved: Option<&SetupRecord>) -> Result<Option<FoundAgent>, FindError> {
+        let found = self.finder.find_all()?;
+        let mut candidates = found
+            .into_iter()
+            .filter(|a| saved.is_none_or(|r| r.agent == a.kind));
+        let chosen = candidates
+            .clone()
+            .find(|a| a.supported)
+            .or_else(|| candidates.next());
+        if let Some(agent) = &chosen {
+            self.finder.select(agent.kind);
         }
+        Ok(chosen)
+    }
+
+    fn required_agent(&self, saved: Option<&SetupRecord>) -> Result<FoundAgent, SetupError> {
+        let agent = self
+            .choose_agent(saved)
+            .map_err(|_| SetupError::FindFailed)?
+            .ok_or(SetupError::NoAgent)?;
+        if !agent.supported {
+            return Err(SetupError::AgentNotSupported);
+        }
+        Ok(agent)
     }
 
     fn map_sign_in(error: &SignInError) -> SetupError {
@@ -615,14 +682,18 @@ impl SetupOnce {
         accepted: bool,
         words_version: u32,
     ) -> Result<SetupView, SetupError> {
-        if self.strict_completed_record()?.is_some() {
+        // The saved tick is read-only even while the program is missing.
+        if self
+            .completed_record()?
+            .as_ref()
+            .is_some_and(SetupRecord::current_consent)
+        {
             return Err(SetupError::AlreadyComplete);
         }
         if words_version != SHARING_STEP_WORDS_VERSION {
             return Err(SetupError::WordsChanged);
         }
         self.accepted.store(accepted, Ordering::SeqCst);
-        self.accepted_set.store(true, Ordering::SeqCst);
         Ok(self.view())
     }
 
@@ -634,10 +705,7 @@ impl SetupOnce {
     /// [`SetupError::NoAgent`], [`SetupError::AgentNotSupported`],
     /// [`SetupError::FindFailed`] or [`SetupError::SkillFailed`].
     pub fn set_skill(&self, name: &str, on: bool) -> Result<SetupView, SetupError> {
-        if self.strict_completed_record()?.is_some() {
-            return Err(SetupError::AlreadyComplete);
-        }
-        let agent = self.required_agent()?;
+        let agent = self.required_agent(self.editable_record()?.as_ref())?;
         self.skills
             .set_switched_on(agent.kind, name, on)
             .map_err(|_| SetupError::SkillFailed)?;
@@ -654,11 +722,7 @@ impl SetupOnce {
     /// [`SetupError::FindFailed`], [`SetupError::SignInFailed`] or
     /// [`SetupError::NoRealBox`].
     pub fn start_sign_in(&self) -> Result<SetupView, SetupError> {
-        if self.strict_completed_record()?.is_some() {
-            return Err(SetupError::AlreadyComplete);
-        }
-        let agent = self.required_agent()?;
-        let _ = agent;
+        self.required_agent(self.editable_record()?.as_ref())?;
         let state = self.sign_in.state().map_err(|e| Self::map_sign_in(&e))?;
         match state {
             SignInState::SignedIn | SignInState::SigningIn => {}
@@ -671,8 +735,7 @@ impl SetupOnce {
 
     /// Checks every step again, builds the folder holding only the
     /// switched-on skills, saves the completion record and returns the
-    /// completed view. Once complete it does no work and returns the saved
-    /// view.
+    /// completed view. A still-eligible saved program needs no other setup work.
     ///
     /// # Errors
     ///
@@ -680,12 +743,15 @@ impl SetupOnce {
     /// [`SetupError::SaveFailed`] when the record cannot be written.
     pub fn continue_setup(&self) -> Result<SetupView, SetupError> {
         let existing = self.completed_record()?;
-        if let Some(record) = existing.as_ref().filter(|r| is_strict_record(r)) {
-            return Ok(Self::completed_view(record));
+        if let Some(record) = existing.as_ref()
+            && let Some(version) = self.current_version(record)
+        {
+            let mut current = record.clone();
+            current.agent_version = Some(version);
+            return Ok(Self::completed_view(&current));
         }
-        let legacy = existing.is_some();
-        let agent = self.required_agent()?;
-        if !self.accepted_for(legacy) {
+        let agent = self.required_agent(existing.as_ref())?;
+        if !self.accepted_for(existing.as_ref()) {
             return Err(SetupError::NotAccepted);
         }
         self.skills
@@ -717,6 +783,7 @@ impl SetupOnce {
             tick: SHARING_STEP_TICK.to_owned(),
         };
         save_record(&self.state_dir, &record)?;
+        self.accepted.store(false, Ordering::SeqCst);
         Ok(Self::completed_view(&record))
     }
 }
@@ -731,14 +798,6 @@ fn validate_program(program: &str) -> Option<String> {
         return None;
     }
     Some(program.to_owned())
-}
-
-fn is_strict_record(record: &SetupRecord) -> bool {
-    record
-        .program
-        .as_deref()
-        .and_then(validate_program)
-        .is_some()
 }
 
 /// A stable order for blockers so the view is deterministic.
@@ -776,15 +835,18 @@ fn load_record(state_dir: &Path) -> Result<Option<SetupRecord>, SetupError> {
     let text = fs::read_to_string(&path).map_err(|_| SetupError::RecordUnreadable)?;
     let record: SetupRecord =
         serde_json::from_str(&text).map_err(|_| SetupError::RecordUnreadable)?;
-    if record.version != SETUP_RECORD_VERSION
-        || !record.completed
-        || record.words_version != SHARING_STEP_WORDS_VERSION
-        || record.words != SHARING_STEP_WORDS
-        || record.tick != SHARING_STEP_TICK
-    {
+    if record.version != SETUP_RECORD_VERSION || !record.completed {
         return Ok(None);
     }
     Ok(Some(record))
+}
+
+/// Require the existing sharing tick for the current warning, agent and program.
+/// Agent updates at the same path do not change the owner's choice.
+#[must_use]
+pub fn sharing_acknowledged(root: &Path, agent: &str, program: &Path) -> bool {
+    matches!(load_record(root), Ok(Some(record)) if record.current_consent() && record.agent.id() == agent
+        && record.program.as_deref().map(Path::new) == Some(program))
 }
 
 fn save_record(state_dir: &Path, record: &SetupRecord) -> Result<(), SetupError> {
@@ -875,3 +937,6 @@ fn new_private_file(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recovery_tests;

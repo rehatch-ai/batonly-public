@@ -124,6 +124,24 @@ fn let_in_by_link(b_dir: &Path, h: &batonly_connector::daemon::DaemonHandle, pee
     h.reload_peers();
 }
 
+fn write_box_setup(box_root: &Path, program: &Path) {
+    std::fs::create_dir_all(box_root).unwrap();
+    std::fs::write(program, b"#!/bin/sh\nexit 0\n").unwrap();
+    let setup = serde_json::json!({
+        "version": 1, "completed": true, "agent": "claude-code", "program": program,
+        "words_version": batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+        "words": batonly_box_setup::SHARING_STEP_WORDS,
+        "tick": batonly_box_setup::SHARING_STEP_TICK
+    });
+    std::fs::write(box_root.join("box-setup.json"), setup.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        make_dirs_owner_only(box_root);
+    }
+}
+
 async fn boxed_friend_exit(exit: Exit, tag: &str) {
     watchdog();
     let relay = relay_with_blobs().await;
@@ -145,7 +163,7 @@ async fn boxed_friend_exit(exit: Exit, tag: &str) {
         Arc::new(clock.clone()),
     ));
     let program = b_dir.join("box-program");
-    std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+    write_box_setup(&box_root, &program);
     let request = BoxRuntimeRequest {
         connector_data_dir: b_dir.to_path_buf(),
         box_data_dir: box_root.clone(),

@@ -221,6 +221,15 @@ impl BoxLauncher for FakeBoxLauncher {
         self.prepare_recorded(request, command)
     }
 
+    fn prepare_task(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+        _control: &super::TaskControl,
+    ) -> Result<PreparedBox, BoxError> {
+        self.prepare(request, command)
+    }
+
     fn prepare_probe(
         &self,
         request: BoxRequest,
