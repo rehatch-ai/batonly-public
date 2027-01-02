@@ -315,9 +315,9 @@ impl BoxFixture {
                 "agent": agent.id(),
                 "agent_version": "2.1.358",
                 "program": program.to_string_lossy(),
-                "words_version": 1,
-                "words": "test",
-                "tick": "test"
+                "words_version": batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+                "words": batonly_box_setup::SHARING_STEP_WORDS,
+                "tick": batonly_box_setup::SHARING_STEP_TICK
             }))
             .unwrap(),
         )
@@ -369,6 +369,45 @@ fn adapter_for(
     tasks: Arc<BoxTasks>,
 ) -> Arc<dyn RuntimeAdapter> {
     box_adapter_from_tasks(tasks, &fixture.request(agent)).expect("box adapter")
+}
+
+#[tokio::test]
+async fn boxed_readiness_requires_the_current_tick_and_running_program() {
+    use batonly_connector::runtime::Readiness;
+    let agent = BoxAgent::ClaudeCode;
+    let fixture = BoxFixture::new(agent);
+    let tasks = box_tasks(
+        &fixture,
+        FakeBoxRunner::new(vec![]),
+        Arc::new(TestProbeGate::default()),
+        TaskPolicy::default(),
+    );
+    let adapter = adapter_for(&fixture, agent, tasks.clone());
+    let record = fixture.box_data.join("box-setup.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert!(matches!(adapter.readiness().await, Readiness::Ready { .. }));
+    saved["words_version"] = json!(1);
+    fs::write(&record, saved.to_string()).unwrap();
+    assert!(matches!(
+        adapter.readiness().await,
+        Readiness::Unavailable(_)
+    ));
+    saved["words_version"] = json!(batonly_box_setup::SHARING_STEP_WORDS_VERSION);
+    let replacement = fixture.home.join("bin/replacement");
+    fs::copy(&fixture.program, &replacement).unwrap();
+    saved["program"] = json!(replacement);
+    fs::write(&record, saved.to_string()).unwrap();
+    assert!(matches!(
+        adapter.readiness().await,
+        Readiness::Unavailable(_)
+    ));
+    let mut request = fixture.request(agent);
+    request.program = replacement;
+    let restarted = box_adapter_from_tasks(tasks, &request).unwrap();
+    assert!(matches!(
+        restarted.readiness().await,
+        Readiness::Ready { .. }
+    ));
 }
 
 // ---- card path harness (from friend_file_c25) ------------------------------

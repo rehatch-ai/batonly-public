@@ -13,6 +13,7 @@
     COMPLETE_LINE,
     COMPLETE_TITLE,
     CONTINUE,
+    FIND_FAILED,
     NO_AGENT,
     READ_FAILED,
     RECHECK_LINE,
@@ -34,8 +35,6 @@
     SWITCH_FAILED,
     TICK_FAILED,
     TITLE,
-    agentFoundLine,
-    agentNotSupportedLine,
     agentTitle,
     errorLine,
     type BoxSetupSkill,
@@ -166,7 +165,7 @@
     <h2 id="box-setup-title">{COMPLETE_TITLE}</h2>
     {#if view.completed}
       <p data-testid="box-setup-complete-agent">
-        {agentTitle(view.completed.agent)}{view.completed.version ? ` ${view.completed.version}` : ""}
+        {agentTitle(view.completed.agent)}
       </p>
     {/if}
     <p data-testid="box-setup-complete-line">{COMPLETE_LINE}</p>
@@ -184,12 +183,12 @@
       <h3 id="box-setup-agent-title">{AGENT_TITLE}</h3>
       {#if view.agent}
         {#if view.agent.supported}
-          <p data-testid="box-setup-agent-found">{agentFoundLine(view.agent)}</p>
-          {#if view.recovery_agent}
+          <p data-testid="box-setup-agent-found">{agentTitle(view.agent.kind)}</p>
+          {#if view.recovery_agent && view.can_continue}
             <p data-testid="box-setup-recheck">{RECHECK_LINE}</p>
           {/if}
         {:else}
-          <p class="attention" role="alert" data-testid="box-setup-agent-unsupported">{agentNotSupportedLine(view.agent)}</p>
+          <p class="attention" role="alert" data-testid="box-setup-agent-unsupported">{FIND_FAILED}</p>
         {/if}
       {:else}
         <p class="attention" role="alert" data-testid="box-setup-agent-error">
@@ -208,7 +207,7 @@
         <input
           type="checkbox"
           checked={view.accepted}
-          disabled={busy !== null}
+          disabled={busy !== null || !!view.recovery_agent}
           onchange={(e) => void tick(e.currentTarget, e.currentTarget.checked)}
           data-testid="box-setup-tick" />
         <span data-testid="box-setup-tick-text">{SHARING_STEP_TICK}</span>

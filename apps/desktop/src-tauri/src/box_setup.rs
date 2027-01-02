@@ -745,6 +745,23 @@ mod tests {
         names
     }
 
+    #[cfg(unix)]
+    fn check_program_restoration(root: &Path, program: &Path) {
+        let session = BoxSetupState::new(root);
+        fs::remove_file(program).unwrap();
+        assert!(summary(&session.setup).needs_finish);
+        assert!(record_at(root).needs_finish);
+        assert!(
+            session
+                .setup
+                .set_accepted(false, SHARING_STEP_WORDS_VERSION)
+                .is_err()
+        );
+        write_fake_agent_program(program, "codex-cli 0.181.0");
+        assert!(summary(&session.setup).complete);
+        assert!(record_at(root).complete);
+    }
+
     // Phase 3 boxed agents are supported on macOS and Linux only; the record
     // tests use Unix absolute program paths and Unix owner/mode checks.
     #[cfg(unix)]
@@ -795,8 +812,7 @@ mod tests {
         write_fake_agent_program(&program, "codex-cli 0.181.0");
         assert_eq!(record_at(&root).version.as_deref(), Some("0.181.0"));
         assert!(!record_at(&root).needs_finish);
-        fs::remove_file(&program).unwrap();
-        assert!(record_at(&root).needs_finish);
+        check_program_restoration(&root, &program);
         assert_eq!(fs::read(root.join(SETUP_RECORD_FILE)).unwrap(), original);
         // A completed record from before `program` is readable as legacy,
         // but not complete for boxed sharing.
@@ -832,7 +848,7 @@ mod tests {
             &record(true, "codex", "stale words"),
         );
         assert!(!record_at(&root).complete);
-        assert!(!record_at(&root).needs_finish);
+        assert!(record_at(&root).needs_finish);
         write_file(
             &root.join(SETUP_RECORD_FILE),
             &record(true, "other", batonly_box_setup::SHARING_STEP_WORDS),

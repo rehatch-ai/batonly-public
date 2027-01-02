@@ -406,9 +406,21 @@ struct SetupRecord {
     /// never logged or returned to the page. Older records may lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     program: Option<String>,
+    // Older records can identify the agent without proving consent.
+    #[serde(default)]
     words_version: u32,
+    #[serde(default)]
     words: String,
+    #[serde(default)]
     tick: String,
+}
+
+impl SetupRecord {
+    fn current_consent(&self) -> bool {
+        self.words_version == SHARING_STEP_WORDS_VERSION
+            && self.words == SHARING_STEP_WORDS
+            && self.tick == SHARING_STEP_TICK
+    }
 }
 
 /// The owner's setup-once flow over the finder, skills and sign-in
@@ -419,7 +431,6 @@ pub struct SetupOnce {
     skills: Arc<dyn SetupSkills>,
     sign_in: Arc<dyn SignIn>,
     accepted: AtomicBool,
-    accepted_set: AtomicBool,
 }
 
 impl SetupOnce {
@@ -438,7 +449,6 @@ impl SetupOnce {
             skills,
             sign_in,
             accepted: AtomicBool::new(false),
-            accepted_set: AtomicBool::new(false),
         }
     }
 
@@ -453,6 +463,9 @@ impl SetupOnce {
     }
 
     fn current_version(&self, record: &SetupRecord) -> Option<String> {
+        if !record.current_consent() {
+            return None;
+        }
         record
             .program
             .as_deref()
@@ -528,7 +541,7 @@ impl SetupOnce {
     }
 
     fn partial_view(&self, legacy: Option<&SetupRecord>) -> SetupView {
-        let accepted = self.accepted_for(legacy.is_some());
+        let accepted = self.accepted_for(legacy);
         let mut blockers = Vec::new();
         let mut agent = None;
         let mut find_error = None;
@@ -588,7 +601,7 @@ impl SetupOnce {
 
         SetupView {
             complete: false,
-            recovery_agent: legacy.map(|r| r.agent),
+            recovery_agent: legacy.filter(|r| r.current_consent()).map(|r| r.agent),
             agent,
             find_error,
             skills,
@@ -618,12 +631,8 @@ impl SetupOnce {
         Ok(saved)
     }
 
-    fn accepted_for(&self, legacy: bool) -> bool {
-        if self.accepted_set.load(Ordering::SeqCst) {
-            self.accepted.load(Ordering::SeqCst)
-        } else {
-            legacy || self.accepted.load(Ordering::SeqCst)
-        }
+    fn accepted_for(&self, saved: Option<&SetupRecord>) -> bool {
+        saved.is_some_and(SetupRecord::current_consent) || self.accepted.load(Ordering::SeqCst)
     }
 
     fn choose_agent(&self, saved: Option<&SetupRecord>) -> Result<Option<FoundAgent>, FindError> {
@@ -673,12 +682,18 @@ impl SetupOnce {
         accepted: bool,
         words_version: u32,
     ) -> Result<SetupView, SetupError> {
-        self.editable_record()?;
+        // The saved tick is read-only even while the program is missing.
+        if self
+            .completed_record()?
+            .as_ref()
+            .is_some_and(SetupRecord::current_consent)
+        {
+            return Err(SetupError::AlreadyComplete);
+        }
         if words_version != SHARING_STEP_WORDS_VERSION {
             return Err(SetupError::WordsChanged);
         }
         self.accepted.store(accepted, Ordering::SeqCst);
-        self.accepted_set.store(true, Ordering::SeqCst);
         Ok(self.view())
     }
 
@@ -735,9 +750,8 @@ impl SetupOnce {
             current.agent_version = Some(version);
             return Ok(Self::completed_view(&current));
         }
-        let legacy = existing.is_some();
         let agent = self.required_agent(existing.as_ref())?;
-        if !self.accepted_for(legacy) {
+        if !self.accepted_for(existing.as_ref()) {
             return Err(SetupError::NotAccepted);
         }
         self.skills
@@ -769,6 +783,7 @@ impl SetupOnce {
             tick: SHARING_STEP_TICK.to_owned(),
         };
         save_record(&self.state_dir, &record)?;
+        self.accepted.store(false, Ordering::SeqCst);
         Ok(Self::completed_view(&record))
     }
 }
@@ -820,12 +835,7 @@ fn load_record(state_dir: &Path) -> Result<Option<SetupRecord>, SetupError> {
     let text = fs::read_to_string(&path).map_err(|_| SetupError::RecordUnreadable)?;
     let record: SetupRecord =
         serde_json::from_str(&text).map_err(|_| SetupError::RecordUnreadable)?;
-    if record.version != SETUP_RECORD_VERSION
-        || !record.completed
-        || record.words_version != SHARING_STEP_WORDS_VERSION
-        || record.words != SHARING_STEP_WORDS
-        || record.tick != SHARING_STEP_TICK
-    {
+    if record.version != SETUP_RECORD_VERSION || !record.completed {
         return Ok(None);
     }
     Ok(Some(record))
@@ -835,7 +845,7 @@ fn load_record(state_dir: &Path) -> Result<Option<SetupRecord>, SetupError> {
 /// Agent updates at the same path do not change the owner's choice.
 #[must_use]
 pub fn sharing_acknowledged(root: &Path, agent: &str, program: &Path) -> bool {
-    matches!(load_record(root), Ok(Some(record)) if record.agent.id() == agent
+    matches!(load_record(root), Ok(Some(record)) if record.current_consent() && record.agent.id() == agent
         && record.program.as_deref().map(Path::new) == Some(program))
 }
 
@@ -927,3 +937,6 @@ fn new_private_file(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recovery_tests;

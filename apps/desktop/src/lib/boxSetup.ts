@@ -90,7 +90,7 @@ export const SIGN_IN_FAILED = "Sign-in couldn't start. Try again.";
 export const SIGN_IN_UNAVAILABLE = "Sign-in isn't available in this build yet.";
 export const CONTINUE = "Continue";
 export const CHECK_AGAIN = "Try again";
-export const RECHECK_LINE = "Choose Continue to save this installation. If sharing is on, turn it off in Settings under Sharing, then turn it back on in My agent to use the new installation.";
+export const RECHECK_LINE = "Press Continue. If sharing is on, turn it off and on again.";
 export const READ_FAILED = "Batonly couldn't read the setup. Try again.";
 export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try again.";
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
@@ -99,18 +99,10 @@ export const COMPLETE_TITLE = "You're all set";
 export const COMPLETE_LINE = "Sharing is set up.";
 
 export const NO_AGENT = "This agent isn't installed on this computer yet. Install it, then try again.";
-export const FIND_FAILED = "Batonly couldn't check for your agent. Try again.";
+export const FIND_FAILED = "Batonly couldn't check your agent. Check it and try again.";
 
 export function agentTitle(kind: BoxSetupAgentKind): string {
   return kind === "claude-code" ? "Claude Code" : "Codex";
-}
-
-export function agentFoundLine(agent: BoxSetupAgent): string {
-  return agent.version ? `${agentTitle(agent.kind)} ${agent.version}` : agentTitle(agent.kind);
-}
-
-export function agentNotSupportedLine(agent: BoxSetupAgent): string {
-  return `Batonly couldn't check ${agentFoundLine(agent)}. Check the installation and try again.`;
 }
 
 /** The app's own sentence for a backend code. */
@@ -120,7 +112,6 @@ export function errorLine(code: string | null | undefined): string {
       return NO_AGENT;
     case "agent_not_supported":
     case "program_missing":
-      return "Sharing is paused. Check the installation and retry setup.";
     case "find_failed":
       return FIND_FAILED;
     case "skills_failed":

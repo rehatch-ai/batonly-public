@@ -144,7 +144,9 @@
   // it runs on the first look and on a press only. A read that fails or can't tell keeps what is shown; a state read
   // that failed is tried again later (`later`, never the detection).
   async function refresh() {
-    if (!looked || gone) return;
+    // A connector event alone cannot complete setup. Returning from setup
+    // mounts this page again and checks the newly saved record.
+    if (!looked || gone || now?.at === "box_finish") return;
     if (reading) {
       again = true;
       return;

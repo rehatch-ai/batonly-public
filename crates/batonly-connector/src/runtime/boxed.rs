@@ -266,10 +266,15 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     async fn readiness(&self) -> Readiness {
-        if let Some(program) = &self.config.program
-            && !program.is_file()
-        {
-            return Readiness::Unavailable("the box agent program is missing".to_owned());
+        let saved = crate::box_paths::BoxPaths::new(&self.config.box_data_dir).load_ready_setup();
+        if !saved.is_ok_and(|setup| {
+            setup.agent.id() == self.config.agent.id()
+                && self.config.program.as_ref() == Some(&setup.program)
+        }) {
+            return Readiness::Unavailable(
+                "Finish sharing setup in the app. If sharing is on, turn it off and on again."
+                    .to_owned(),
+            );
         }
         Readiness::Ready {
             since: Timestamp::now(),
