@@ -856,7 +856,7 @@ fn search_evidence_requires_a_completed_item() {
         r#"{"type":"item.completed","item":{"type":"web_search","status":"failed"}}"#,
         r#"{"type":"item.completed","item":{"type":"agent_message","text":"web_search"}}"#,
     ] {
-        assert!(codex_search_events(line).is_empty());
+        assert_eq!(codex_search_events(line), Vec::<String>::new());
     }
     assert_eq!(
         codex_search_events(r#"{"type":"item.completed","item":{"type":"web_search"}}"#),
