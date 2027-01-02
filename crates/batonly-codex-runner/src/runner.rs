@@ -30,9 +30,9 @@ use crate::fsutil::{
     remove_if_exists, set_file_mode_private,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort, NetworkGate,
-    NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, NoRealBoxSkills, SignIn, SignInContext,
-    SignInState, Skills,
+    AgentSpec, BOXED_CODEX_CONFIG as CODEX_CONFIG, BoxError, BoxLauncher, BoxLimits, BoxRequest,
+    CommandSpec, GatePort, NetworkGate, NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn,
+    NoRealBoxSkills, SignIn, SignInContext, SignInState, Skills,
 };
 #[cfg(unix)]
 use batonly_sandbox::process_tree::{
@@ -46,12 +46,6 @@ enum Wait {
     TimedOut,
     Cancelled,
 }
-
-const CODEX_CONFIG: &str = "# Per-friend Codex settings for Batonly. The outer box is the\n\
-# boundary; Codex's own sandbox and approval prompts are off inside it.\n\
-approval_policy = \"never\"\n\
-sandbox_mode = \"danger-full-access\"\n\
-project_doc_max_bytes = 0\n";
 
 /// One input attachment for a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1331,6 +1325,7 @@ fn build_args(friend_folder: &Path, last_message: &Path) -> Vec<OsString> {
         // Explicit flags reject unknown features instead of silently using
         // the account defaults. Never retry without these restrictions.
         "--strict-config",
+        "--no-subagents",
         "--disable",
         "apps",
         "--disable",

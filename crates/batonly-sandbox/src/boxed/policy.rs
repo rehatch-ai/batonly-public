@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{BoxError, BoxRequest, CommandSpec, PreparedBox, supports_boxed_version};
+use super::{
+    BoxError, BoxRequest, CommandSpec, PreparedBox, boxed_version_from_output,
+    supports_boxed_version,
+};
 
 fn refused() -> BoxError {
     BoxError::Unavailable("cannot verify the boxed agent tool policy".into())
@@ -28,6 +31,24 @@ pub(super) fn verify(
     task: &CommandSpec,
     prepared: &PreparedBox,
 ) -> Result<(), BoxError> {
+    if request.agent.name == "codex" {
+        // features list and mcp list cannot take exec's --strict-config.
+        // Accept only our freshly generated file, even for legacy keys.
+        let home = request.settings_home.join("codex");
+        let config = home.join("config.toml");
+        let meta = std::fs::symlink_metadata(&config)?;
+        if task
+            .env
+            .get(OsStr::new("CODEX_HOME"))
+            .map(std::path::Path::new)
+            != Some(home.as_path())
+            || !meta.is_file()
+            || meta.len() != super::BOXED_CODEX_CONFIG.len() as u64
+            || std::fs::read(config)? != super::BOXED_CODEX_CONFIG.as_bytes()
+        {
+            return Err(refused());
+        }
+    }
     let wrapped = &prepared.command;
     let prefix = wrapped
         .args
@@ -81,6 +102,7 @@ fn verify_args(
                 "--json",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "--strict-config",
+                "--no-subagents",
                 flags @ ..,
                 "--cd",
                 folder,
@@ -97,9 +119,7 @@ fn verify_args(
             {
                 return Err(refused());
             }
-            if !check(&["--version"], false)?
-                .trim()
-                .strip_prefix("codex-cli ")
+            if !boxed_version_from_output("codex", &check(&["--version"], false)?)
                 .is_some_and(|v| supports_boxed_version("codex", v))
                 || !FEATURES
                     .iter()
@@ -121,21 +141,7 @@ fn verify_args(
             }
         }
         "claude" => {
-            for name in [
-                ".claude.json",
-                "settings.json",
-                "settings.local.json",
-                "plugins",
-                "commands",
-                "agents",
-                ".claude",
-                "CLAUDE.md",
-            ] {
-                if !matches!(std::fs::symlink_metadata(request.settings_home.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-                {
-                    return Err(refused());
-                }
-            }
+            check_claude_home(request, task)?;
             if task
                 .env
                 .get(OsStr::new("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"))
@@ -152,9 +158,7 @@ fn verify_args(
                         r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
                     ]
                 })
-                || !check(&["--version"], false)?
-                    .trim()
-                    .strip_suffix(" (Claude Code)")
+                || !boxed_version_from_output("claude", &check(&["--version"], false)?)
                     .is_some_and(|v| supports_boxed_version("claude", v))
             {
                 return Err(refused());
@@ -168,6 +172,32 @@ fn verify_args(
             }
         }
         _ => return Err(refused()),
+    }
+    Ok(())
+}
+
+fn check_claude_home(request: &BoxRequest, task: &CommandSpec) -> Result<(), BoxError> {
+    for key in ["HOME", "CLAUDE_CONFIG_DIR"] {
+        if task.env.get(OsStr::new(key)).map(std::path::Path::new)
+            != Some(request.settings_home.as_path())
+        {
+            return Err(refused());
+        }
+    }
+    for name in [
+        ".claude.json",
+        "settings.json",
+        "settings.local.json",
+        "plugins",
+        "commands",
+        "agents",
+        ".claude",
+        "CLAUDE.md",
+    ] {
+        if !matches!(std::fs::symlink_metadata(request.settings_home.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            return Err(refused());
+        }
     }
     Ok(())
 }
@@ -300,6 +330,7 @@ mod tests {
                 "--json",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "--strict-config",
+                "--no-subagents",
                 "--disable",
                 "apps",
                 "--disable",
@@ -335,9 +366,138 @@ mod tests {
         assert!(run(&task, "codex-cli 0.180.1", "[]").is_err());
         assert!(run(&task, version, "[{}]").is_err());
         assert!(run(&task, version, "").is_err());
+        if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {
+            verify_local_codex(&request, task.clone());
+        }
         task.args.push("--enable".into());
         task.args.push("apps".into());
         assert!(run(&task, version, "[]").is_err());
+    }
+
+    // Run the production checks with a local executable and temporary home.
+    // No real credentials, model request, project settings or inherited env.
+    fn verify_local_codex(request: &BoxRequest, mut task: CommandSpec) {
+        let cli = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".local/bin/codex")
+            .canonicalize()
+            .unwrap();
+        let home = request.settings_home.join("codex");
+        std::fs::create_dir_all(&home).unwrap();
+        task.program.clone_from(&cli);
+        task.env
+            .insert("HOME".into(), request.settings_home.clone().into());
+        task.env.insert("CODEX_HOME".into(), home.clone().into());
+        task.env
+            .insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+        let mut command = task.clone();
+        command.program = "/usr/bin/env".into();
+        command.args.insert(0, cli.into());
+        let prepared = PreparedBox { command };
+        let check = || verify(request, &task, &prepared);
+        assert!(check().is_err());
+        for text in [
+            "[invalid",
+            "experimental_use_rmcp_client = true",
+            "[features]\napps = true",
+            "[mcp_servers.fixture]\ncommand = 'fixture'",
+        ] {
+            std::fs::write(home.join("config.toml"), text).unwrap();
+            assert!(check().is_err());
+        }
+        std::fs::write(home.join("config.toml"), super::super::BOXED_CODEX_CONFIG).unwrap();
+        check().unwrap();
+    }
+
+    #[test]
+    fn claude_rejects_overrides_and_missing_controls_before_a_task() {
+        use crate::boxed::{AgentSpec, BoxLimits, GatePort};
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("settings");
+        let folder = root.path().join("friend");
+        let skill = home.join("skills/fixture");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: fixture\ndescription: a local fixture\n---\nInert skill.",
+        )
+        .unwrap();
+        let request = BoxRequest {
+            agent: AgentSpec::claude("claude"),
+            friend_folder: folder.clone(),
+            settings_home: home.clone(),
+            sign_in_folder: root.path().join("sign-in"),
+            gate_port: GatePort::new(18080).unwrap(),
+            limits: BoxLimits::default(),
+            skills_folder: Some(home.join("skills")),
+        };
+        let mut task = CommandSpec {
+            cwd: folder,
+            args: [
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--dangerously-skip-permissions",
+                "--setting-sources",
+                "user",
+                "--settings",
+                r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
+                "--strict-mcp-config",
+                "--tools",
+                TOOLS,
+            ]
+            .map(OsString::from)
+            .to_vec(),
+            ..CommandSpec::default()
+        };
+        task.env.insert("HOME".into(), home.clone().into());
+        task.env
+            .insert("CLAUDE_CONFIG_DIR".into(), home.clone().into());
+        task.env
+            .insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+        task.env
+            .insert("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS".into(), "1".into());
+        let reported = |_: &[&str], init: bool| {
+            if init {
+                Ok(serde_json::json!({"type":"system","subtype":"init","tools":TOOLS.split(',').collect::<Vec<_>>(),"mcp_servers":[],"plugins":[],"skills":["fixture","doctor","plugin-authoring"]}).to_string())
+            } else {
+                Ok("2.1.358 (Claude Code)".into())
+            }
+        };
+        assert!(verify_args(&request, &task, reported).is_err());
+        task.env
+            .insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
+        verify_args(&request, &task, reported).unwrap();
+        for body in ["{", r#"{"disableClaudeAiConnectors":false}"#] {
+            std::fs::write(home.join("settings.json"), body).unwrap();
+            assert!(verify_args(&request, &task, reported).is_err());
+        }
+        std::fs::remove_file(home.join("settings.json")).unwrap();
+        let mut ignored = task.clone();
+        ignored.args.retain(|a| a != "--strict-mcp-config");
+        assert!(verify_args(&request, &ignored, reported).is_err());
+        if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {
+            std::fs::write(home.join(".credentials.json"),r#"{"claudeAiOauth":{"accessToken":"fixture","refreshToken":"fixture","expiresAt":2000000000000,"scopes":["user:inference","user:mcp_servers"]}}"#).unwrap();
+            let cli = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/bin/claude")
+                .canonicalize()
+                .unwrap();
+            task.program.clone_from(&cli);
+            let mut command = task.clone();
+            command.program = "/usr/bin/env".into();
+            command.args.insert(0, cli.into());
+            let prepared = PreparedBox { command };
+            verify(&request, &task, &prepared).unwrap();
+            // The CLI has now populated this task's private settings.
+            // Refuse reuse with a pre-existing connector source.
+            std::fs::write(
+                home.join(".claude.json"),
+                r#"{"mcpServers":{"fixture":{}}}"#,
+            )
+            .unwrap();
+            assert!(verify(&request, &task, &prepared).is_err());
+        }
     }
 
     #[test]

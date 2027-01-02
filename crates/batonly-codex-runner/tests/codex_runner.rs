@@ -316,6 +316,7 @@ async fn starts_codex_headless_with_tools_on_approvals_off_and_cleared_env() {
         );
     }
     assert!(args.contains(&"--strict-config".to_owned()));
+    assert!(args.contains(&"--no-subagents".to_owned()));
     for feature in [
         "apps",
         "plugins",
