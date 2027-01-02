@@ -483,6 +483,87 @@ fn a_098_unit_with_an_extra_env_or_a_different_exe_is_absorbed_and_rewritten() {
     }
 }
 
+/// The status/state check the desktop app runs before Start and Restart
+/// ([`batonly_desktop`]'s `connector_service::setup`, which calls
+/// [`state`]) upgrades a 0.9.8-format unit in place, so it is reported
+/// as installed (not `Changed`); a near-miss is still reported `Changed`
+/// and left untouched.
+#[test]
+fn state_upgrades_a_098_unit_in_place_and_refuses_near_misses() {
+    for p in [Platform::Launchd, Platform::Systemd] {
+        let (home, data) = installed(p);
+        write_config(data.path(), OK_CFG);
+        let s = ServiceSpec::new("/b/batonly".into(), data.path().to_owned(), vec![]).unwrap();
+        let old = old_098_unit(&s, p);
+        let unit = unit_path(p, home.path(), None);
+        let run = |_unit: &std::path::Path, p: Platform| {
+            let mut fake = match p {
+                Platform::Launchd => Fake {
+                    failing: vec![GUI_T.into(), USER_T.into()],
+                    ..Fake::default()
+                },
+                Platform::Systemd => Fake {
+                    outputs: vec![(
+                        "systemctl --user show".into(),
+                        "LoadState=loaded\nActiveState=inactive\nSubState=dead\n".into(),
+                    )],
+                    ..Fake::default()
+                },
+                Platform::Windows => unreachable!(),
+            };
+            let mut e = env(p, home.path(), &mut fake);
+            state(&mut e, data.path()).unwrap()
+        };
+
+        // The exact 0.9.8 shape is upgraded in place, not reported changed.
+        std::fs::write(&unit, &old).unwrap();
+        assert_eq!(
+            run(&unit, p),
+            SetupState::Installed {
+                running: false,
+                unit_problem: None
+            },
+            "{p:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), s.render(p));
+
+        // Near-misses (a whitespace change; a BATONLY_DATA_DIR value that
+        // disagrees with the marker) are still reported changed and left
+        // untouched.
+        let dd = data.path().to_string_lossy().into_owned();
+        let near_misses: Vec<String> = match p {
+            Platform::Launchd => vec![
+                old.replace("  <key>RunAtLoad</key>", "   <key>RunAtLoad</key>"),
+                old.replace(
+                    &format!("<key>BATONLY_DATA_DIR</key>\n    <string>{dd}</string>"),
+                    "<key>BATONLY_DATA_DIR</key>\n    <string>/elsewhere</string>",
+                ),
+            ],
+            Platform::Systemd => vec![
+                old.replace("Type=simple\n", "Type=simple \n"),
+                old.replace(
+                    &format!("Environment=\"BATONLY_DATA_DIR={dd}\"\n"),
+                    "Environment=\"BATONLY_DATA_DIR=/elsewhere\"\n",
+                ),
+            ],
+            Platform::Windows => unreachable!(),
+        };
+        for near in near_misses {
+            assert_ne!(near, old);
+            std::fs::write(&unit, &near).unwrap();
+            assert_eq!(
+                run(&unit, p),
+                SetupState::Installed {
+                    running: false,
+                    unit_problem: Some(UnitProblem::Changed)
+                },
+                "{p:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&unit).unwrap(), near);
+        }
+    }
+}
+
 #[test]
 fn systemd_unit_text() {
     let u = spec().systemd_unit();

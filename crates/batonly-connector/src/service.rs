@@ -2940,6 +2940,11 @@ fn setup_state_with<R: Runner>(
 /// that carries the marker but that [`start`] would refuse (changed, or
 /// not safe to load) is `Installed` with its `unit_problem`.
 ///
+/// A unit in the one known 0.9.8 format is upgraded in place first (as
+/// [`start`] and [`restart`] do), so the desktop app's status/startable
+/// check and its Start and Restart do not refuse it as changed after an
+/// in-app update. Any other difference still reports `changed`.
+///
 /// # Errors
 ///
 /// Root ([`ServiceErrorCode::RootRefused`], before anything is read), a
@@ -2967,6 +2972,7 @@ pub fn state<R: Runner>(env: &mut Env<'_, R>, data_dir: &Path) -> Result<SetupSt
     if let Some(reason) = reason {
         return Ok(SetupState::NotInstalled { reason });
     }
+    upgrade_098_unit(env, &abs)?;
     let unit_problem = match loadable_unit(env, &abs) {
         Ok(_) => None,
         Err(e) if e.code == Code::UnitChanged => Some(UnitProblem::Changed),
