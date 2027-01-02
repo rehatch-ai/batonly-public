@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use batonly_claude_runner::{
-    AgentSpec, BoxContext, BoxLimits, ClaudeRunner, RunStatus, TaskFile, TaskRequest, now_unix_ms,
+    AgentSpec, BoxContext, BoxLimits, ClaudeRunner, RunStatus, RunnerError, RunningTask, TaskFile,
+    TaskRequest, now_unix_ms,
 };
 use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn};
 
@@ -135,6 +136,22 @@ impl Fixture {
             timeout: Some(timeout),
         }
     }
+}
+
+/// Start the boxed fake CLI, retrying while its freshly written script is
+/// briefly held open for writing by a fork in a parallel test (`Text file
+/// busy`, ETXTBSY on Linux and macOS), mirroring the bounded spawn retry the
+/// Hermes version check uses: up to 20 tries, 25 ms apart.
+fn start_retrying(runner: &ClaudeRunner, request: &TaskRequest) -> RunningTask {
+    for _ in 0..20 {
+        match runner.start_task(request) {
+            Err(RunnerError::Spawn(why)) if why.contains("Text file busy") => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => return other.expect("start task"),
+        }
+    }
+    panic!("the fake cli stayed busy");
 }
 
 struct Unrelated(std::process::Child);
@@ -322,7 +339,7 @@ async fn stop_graceful_kills_setsid_descendants() {
     let unrelated = Unrelated::spawn();
     let runner = Fixture::runner();
     let request = fixture.request(Duration::from_secs(30));
-    let running = runner.start_task(&request).expect("start task");
+    let running = start_retrying(&runner, &request);
     let control = running.control();
     assert!(wait_for_file(&fixture.capture.join("child.pid")).await);
     assert!(wait_for_file(&fixture.capture.join("grandchild.pid")).await);
