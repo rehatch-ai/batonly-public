@@ -1691,7 +1691,7 @@ mod tests {
         assert_eq!(mine, listed);
     }
 
-    /// Item 2532 (fix 2): `app_opened` is recorded at launch when the person
+    /// `app_opened` is recorded at launch when the person
     /// had already said yes. A first yes given later in the same session must
     /// send it too — once — so that first session still counts.
     mod first_session_accept_sends_app_opened {
