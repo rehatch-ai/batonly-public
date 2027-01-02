@@ -417,6 +417,8 @@ export const api = {
     invoke<BoxSetupView>("box_setup_accept", { accepted, wordsVersion }),
   /** Phase 3 setup once: finish setup and save the completion record (only switched-on skills are copied). */
   boxSetupContinue: () => invoke<BoxSetupView>("box_setup_continue"),
+  /** Phase 3 setup once: re-run the one-time sign-in for a completed setup whose sign-in is unusable. */
+  boxSetupReSignIn: () => invoke<BoxSetupView>("box_setup_re_sign_in"),
   /** Phase 3 setup once: the saved completion summary only (no finder, skills or sign-in calls). */
   boxSetupRecord: () => invoke<BoxSetupRecord>("box_setup_record"),
   /** Phase 3 setup once: start the one-time sign-in through the sharing folder/box interface. */

@@ -312,6 +312,10 @@
     }
     await refreshActivity();
   }
+  async function signInAgain() {
+    await api.boxSetupReSignIn();
+    await refreshActivity();
+  }
   // A pairing link opened from outside, numbered so the dialog handles
   // each one once.
   let pairLink = $state<{ link: string; seq: number } | null>(null);
@@ -868,6 +872,7 @@
         onOffers={offers}
         handUnreadable={handLine}
         onCheckAgain={checkHandAgain}
+        onSignIn={signInAgain}
       />
     {:else if view.startsWith("person:")}
       {@const row = ownerPeers.find((x) => `person:${x.peer}` === view)}

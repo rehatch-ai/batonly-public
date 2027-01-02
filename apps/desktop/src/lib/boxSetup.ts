@@ -84,6 +84,7 @@ export const SIGN_IN_BUTTON = "Sign in";
 export const SIGN_IN_TRY_AGAIN = "Try again";
 export const SIGN_IN_STARTING = "Waiting for you to finish signing in…";
 export const SIGN_IN_NEEDS_ATTENTION = "Finish signing in to continue.";
+export const SIGN_IN_AGAIN = "Your agent needs you to sign in again.";
 export const SIGN_IN_READY = "Signed in.";
 export const SIGN_IN_FAILED = "Sign-in couldn't start. Try again.";
 export const SIGN_IN_UNAVAILABLE = "Sign-in isn't available in this build yet.";

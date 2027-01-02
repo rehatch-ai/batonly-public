@@ -535,6 +535,10 @@ fn map_status(status: &SignInStatus) -> SignInState {
 
 impl SignIn for DesktopSignIn {
     fn state(&self) -> Result<SignInState, SignInError> {
+        self.state_for(self.kind())
+    }
+
+    fn state_for(&self, kind: AgentKind) -> Result<SignInState, SignInError> {
         #[cfg(test)]
         if matches!(
             self.launcher,
@@ -546,7 +550,6 @@ impl SignIn for DesktopSignIn {
         if !batonly_sandbox::boxed::HAS_REAL_BOX {
             return Err(SignInError::NoRealBox);
         }
-        let kind = self.kind();
         let manager = self
             .open_manager(kind, Arc::new(NoRealBoxLauncher))
             .map_err(map_box_sign_in_error)?;
@@ -555,7 +558,10 @@ impl SignIn for DesktopSignIn {
     }
 
     fn start(&self) -> Result<SignInState, SignInError> {
-        let kind = self.kind();
+        self.start_for(self.kind())
+    }
+
+    fn start_for(&self, kind: AgentKind) -> Result<SignInState, SignInError> {
         let launcher = self.launcher(kind).map_err(map_box_sign_in_error)?;
         let manager = self
             .open_manager(kind, launcher)
@@ -742,6 +748,14 @@ pub async fn box_setup_skill(
 #[tauri::command]
 pub async fn box_setup_sign_in(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
     off_main(&state, |setup| setup.start_sign_in().map_err(|e| coded(&e))).await?
+}
+
+/// Re-run the one-time sign-in for a completed setup whose sign-in has
+/// become unusable. Only the sharing sign-in is cleared and restarted; the
+/// completion record and the setup flow are never touched.
+#[tauri::command]
+pub async fn box_setup_re_sign_in(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
+    off_main(&state, |setup| setup.re_sign_in().map_err(|e| coded(&e))).await?
 }
 
 /// Finish setup once: check every step, copy only the switched-on skills and

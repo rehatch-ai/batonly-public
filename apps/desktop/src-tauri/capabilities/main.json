@@ -137,6 +137,7 @@
     "allow-background-settings",
     "allow-box-setup-accept",
     "allow-box-setup-continue",
+    "allow-box-setup-re-sign-in",
     "allow-box-setup-record",
     "allow-box-setup-sign-in",
     "allow-box-setup-skill",

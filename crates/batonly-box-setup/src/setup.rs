@@ -231,6 +231,30 @@ pub trait SignIn: Send + Sync {
     ///
     /// [`SignInError`] when the sign-in cannot start.
     fn start(&self) -> Result<SignInState, SignInError>;
+
+    /// Reads the sign-in state for a specific agent. The re-sign-in action
+    /// uses this because it knows the agent from the completion record, not
+    /// from a finder run in this process. The default calls [`Self::state`]
+    /// (test fakes hold one state whatever the agent); the desktop adapter
+    /// overrides it to read the named agent's sharing sign-in folder.
+    ///
+    /// # Errors
+    ///
+    /// [`SignInError`] when the state cannot be read.
+    fn state_for(&self, _kind: AgentKind) -> Result<SignInState, SignInError> {
+        self.state()
+    }
+
+    /// Starts the one-time sign-in for a specific agent. The default calls
+    /// [`Self::start`]; the desktop adapter overrides it to sign the named
+    /// agent in rather than the finder's last selection.
+    ///
+    /// # Errors
+    ///
+    /// [`SignInError`] when the sign-in cannot start.
+    fn start_for(&self, _kind: AgentKind) -> Result<SignInState, SignInError> {
+        self.start()
+    }
 }
 
 /// A stable code crossing to the web view, as `{code}`.
@@ -669,6 +693,39 @@ impl SetupOnce {
         Ok(self.view())
     }
 
+    /// Re-runs the one-time sign-in for a completed setup whose sign-in has
+    /// become unusable (the sharing sign-in ran out). Only the sign-in is
+    /// cleared and restarted through the [`SignIn`] interface; the
+    /// completion record is never touched and the other completion guards
+    /// stay intact. A setup that is not complete falls through to
+    /// [`Self::start_sign_in`], the normal one-time path.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::RecordUnreadable`], [`SetupError::NoAgent`],
+    /// [`SetupError::AgentNotSupported`], [`SetupError::FindFailed`],
+    /// [`SetupError::SignInFailed`] or [`SetupError::NoRealBox`].
+    pub fn re_sign_in(&self) -> Result<SetupView, SetupError> {
+        let record = self.strict_completed_record()?;
+        let Some(record) = record else {
+            return self.start_sign_in();
+        };
+        let kind = record.agent;
+        let state = self
+            .sign_in
+            .state_for(kind)
+            .map_err(|e| Self::map_sign_in(&e))?;
+        match state {
+            SignInState::SignedIn | SignInState::SigningIn => {}
+            SignInState::SignedOut | SignInState::NeedsAttention => {
+                self.sign_in
+                    .start_for(kind)
+                    .map_err(|e| Self::map_sign_in(&e))?;
+            }
+        }
+        Ok(self.view())
+    }
+
     /// Checks every step again, builds the folder holding only the
     /// switched-on skills, saves the completion record and returns the
     /// completed view. Once complete it does no work and returns the saved
@@ -875,3 +932,6 @@ fn new_private_file(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod re_sign_in_tests;

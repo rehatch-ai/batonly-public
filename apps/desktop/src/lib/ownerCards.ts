@@ -10,7 +10,7 @@
  * - The person is `personName` (the one place), from `requester_typed_name` and `requester_kind`.
  */
 
-import { SIGN_IN_NEEDS_ATTENTION } from "./boxSetup";
+import { SIGN_IN_AGAIN } from "./boxSetup";
 import { personName, type PersonName } from "./personName";
 
 export const IN_YOUR_HAND = "In your hand";
@@ -91,6 +91,8 @@ export interface FinishedRow {
   took: string | null;
   /** Under a stopped card's name, only where the code knows the cause. */
   cause: string | null;
+  /** The card stopped because the sharing sign-in is unusable: show "Sign in". */
+  signInRequired: boolean;
 }
 
 export interface OwnerGroups {
@@ -196,7 +198,7 @@ export function causeLine(t: ActivityTaskLike): string | null {
     case "interrupted":
       return "Your agent stopped before it finished.";
     case "sign_in_required":
-      return SIGN_IN_NEEDS_ATTENTION;
+      return SIGN_IN_AGAIN;
     // "Stopped because your AI key didn't work.", "Stopped because Batonly couldn't check what AI models cost.",
     // "Stopped because your agent couldn't look things up online.", "Stopped when you removed …" and "Stopped when
     // … left." have no code of their own yet: `key_*` are mostly the friend's key (Mode 2), and `peer_unpaired` is
@@ -272,6 +274,7 @@ export function ownerGroups(
       mark: done ? DONE : STOPPED,
       took: done && start !== null ? tookShort((end - start) / 1000) : null,
       cause: done ? null : causeLine(t),
+      signInRequired: !done && t.reason === "sign_in_required",
     });
   }
   return { hand, agent, finished };

@@ -389,6 +389,7 @@ AP-5's commands, as registered in `apps/desktop/src-tauri/src/lib.rs` (`generate
 - `background_settings`
 - `box_setup_accept`
 - `box_setup_continue`
+- `box_setup_re_sign_in`
 - `box_setup_record`
 - `box_setup_sign_in`
 - `box_setup_skill`
