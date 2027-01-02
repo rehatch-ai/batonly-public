@@ -1076,7 +1076,7 @@ fn boxed_restart_loads_replacement_path_and_rechecks_eligibility() {
         fs::write(record, serde_json::to_vec(&setup).unwrap()).unwrap();
         assert!(version(&running.program).is_err());
         let restarted = paths.load_setup().unwrap();
-        assert_eq!(restarted.program, fs::canonicalize(replacement).unwrap());
+        assert_eq!(restarted.program, replacement);
         assert_eq!(version(&restarted.program).unwrap(), expected);
     }
 }
