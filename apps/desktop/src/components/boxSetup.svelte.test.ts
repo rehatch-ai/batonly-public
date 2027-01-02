@@ -357,6 +357,30 @@ describe("setup once screen", () => {
     expect(q("box-setup-skills-retry")).not.toBeNull();
   });
 
+  it("rechecks an untested update without signing in again or changing the owner’s choices", async () => {
+    const f = await open(fake(base({
+      agent: { kind: "codex", version: "0.181.0", supported: false },
+      accepted: true,
+    })));
+    expect(text("box-setup-agent-unsupported")).toContain("Codex 0.180.0");
+    expect(text("box-setup-agent-unsupported")).toContain("update Batonly");
+    expect(q("box-setup-sign-in-button")).toBeNull();
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(true);
+    f.read.mockResolvedValueOnce({
+      ...ready(),
+      recovery_agent: "codex",
+      agent: { kind: "codex", version: "0.180.0", supported: true },
+    });
+    press(q("box-setup-agent-retry"));
+    await settle();
+    expect(text("box-setup-agent-found")).toBe("Codex 0.180.0");
+    expect(text("box-setup-recheck")).toContain("Choose Continue");
+    expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(false);
+    expect(f.signIn).not.toHaveBeenCalled();
+    expect(f.finish).not.toHaveBeenCalled();
+  });
+
   it("shows a read failure and retries", async () => {
     const f = fake();
     f.read.mockRejectedValueOnce(new Error("no state"));

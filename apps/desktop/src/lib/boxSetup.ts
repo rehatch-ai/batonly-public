@@ -39,17 +39,18 @@ export type BoxSetupCompleted = {
   words_version: number;
 };
 
-/** The saved completion summary (`box_setup_record`): read only, no finder or sign-in calls. */
+/** The saved completion summary (`box_setup_record`): checks the saved program without signing in. */
 export type BoxSetupRecord = {
   complete: boolean;
   agent: "claude-code" | "codex" | null;
   version: string | null;
-  /** A readable legacy/incomplete completed record that needs finishing first. */
+  /** The saved program is missing, untested or needs setup again. */
   needs_finish: boolean;
 };
 
 export type BoxSetupView = {
   complete: boolean;
+  recovery_agent?: BoxSetupAgentKind | null;
   agent: BoxSetupAgent | null;
   find_error: BoxSetupCoded | null;
   skills: BoxSetupSkill[];
@@ -89,6 +90,7 @@ export const SIGN_IN_FAILED = "Sign-in couldn't start. Try again.";
 export const SIGN_IN_UNAVAILABLE = "Sign-in isn't available in this build yet.";
 export const CONTINUE = "Continue";
 export const CHECK_AGAIN = "Try again";
+export const RECHECK_LINE = "Your saved setup needs a new check. Choose Continue to use this installation with your existing sharing settings.";
 export const READ_FAILED = "Batonly couldn't read the setup. Try again.";
 export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try again.";
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
@@ -108,10 +110,8 @@ export function agentFoundLine(agent: BoxSetupAgent): string {
 }
 
 export function agentNotSupportedLine(agent: BoxSetupAgent): string {
-  const name = agentTitle(agent.kind);
-  return agent.version
-    ? `This version of ${name} (${agent.version}) isn't supported yet. Install a supported version, then try again.`
-    : `${name} on this computer isn't supported yet.`;
+  const tested = agent.kind === "claude-code" ? "Claude Code 2.1.358" : "Codex 0.180.0";
+  return `Batonly couldn't verify ${agentFoundLine(agent)} for sharing. Sharing is paused. Install ${tested} and try again, or update Batonly.`;
 }
 
 /** The app's own sentence for a backend code. */
@@ -120,7 +120,8 @@ export function errorLine(code: string | null | undefined): string {
     case "no_agent":
       return NO_AGENT;
     case "agent_not_supported":
-      return "This agent isn't supported yet.";
+    case "program_missing":
+      return "Sharing is paused. Restore a tested install and retry setup, or update Batonly.";
     case "find_failed":
       return FIND_FAILED;
     case "skills_failed":

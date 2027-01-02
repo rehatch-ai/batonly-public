@@ -39,14 +39,14 @@
 //! settings or install is written or read. For Codex, `CODEX_HOME` is the
 //! throwaway folder, never the owner's `~/.codex`.
 //!
-//! Any Claude Code version at or above [`MIN_VERSION`] and any Codex version
-//! at or above [`MIN_CODEX_VERSION`] is supported; an older or unreadable one
-//! is not.
+//! Generic discovery uses [`MIN_VERSION`] and [`MIN_CODEX_VERSION`]. Boxed
+//! sharing separately requires a tested CLI banner and version.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use batonly_sandbox::boxed::{boxed_version_from_output, supports_boxed_version};
 use serde::Serialize;
 
 /// The lowest Claude Code version Batonly serves (2.1.358 was the version
@@ -142,8 +142,11 @@ pub struct Found {
     pub program: PathBuf,
     /// The version read from `<program> --version`, when readable.
     pub version: Option<String>,
-    /// Whether Batonly serves this install.
+    /// The generic minimum-version verdict.
     pub verdict: Verdict,
+    /// Whether the same version check also matched the boxed launcher policy.
+    #[serde(skip)]
+    pub boxed_supported: bool,
 }
 
 /// The usual folders a person's Claude Code can be in, besides `PATH`:
@@ -452,15 +455,15 @@ fn judge_places(
     let mut out = Vec::with_capacity(places.len());
     for program in places {
         let left = budget.saturating_sub(started.elapsed());
-        let (version, verdict) = if left < Duration::from_secs(1) {
-            (None, Verdict::NotChecked)
+        let (version, verdict, boxed_supported) = if left < Duration::from_secs(1) {
+            (None, Verdict::NotChecked, false)
         } else {
             match read_version_for(agent, &program, scratch, wait.min(left)) {
-                Ok(version) => {
+                Ok((version, boxed_supported)) => {
                     let verdict = standing_for(agent, Some(&version));
-                    (Some(version), verdict)
+                    (Some(version), verdict, boxed_supported)
                 }
-                Err(_) => (None, Verdict::Unknown),
+                Err(_) => (None, Verdict::Unknown, false),
             }
         };
         let folder = program
@@ -477,6 +480,7 @@ fn judge_places(
             program,
             version,
             verdict,
+            boxed_supported,
         });
     }
     out
@@ -494,7 +498,7 @@ fn judge_places(
 /// times out, or prints no readable version. The message names no path of
 /// the owner's.
 pub fn read_version(program: &Path, scratch: &Path, wait: Duration) -> Result<String, String> {
-    read_version_for(Agent::ClaudeCode, program, scratch, wait)
+    read_version_for(Agent::ClaudeCode, program, scratch, wait).map(|(version, _)| version)
 }
 
 /// Read `program --version` for Codex without reading or writing anything of
@@ -513,15 +517,16 @@ pub fn read_codex_version(
     scratch: &Path,
     wait: Duration,
 ) -> Result<String, String> {
-    read_version_for(Agent::Codex, program, scratch, wait)
+    read_version_for(Agent::Codex, program, scratch, wait).map(|(version, _)| version)
 }
 
-fn read_version_for(
+/// Read once so generic discovery and boxed eligibility see the same output.
+pub(crate) fn read_version_for(
     agent: Agent,
     program: &Path,
     scratch: &Path,
     wait: Duration,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let name = agent.program_name();
     let dir = scratch.join(format!(
         "{name}-version-{}",
@@ -577,7 +582,11 @@ fn read_version_for(
         set_path(&mut c, program);
         let out =
             crate::runtime::hermes::version::run_within(c, &format!("{name} --version"), wait)?;
-        parse_output(&out).ok_or_else(|| format!("{name} --version gave no version"))
+        let version =
+            parse_output(&out).ok_or_else(|| format!("{name} --version gave no version"))?;
+        let boxed_supported = boxed_version_from_output(agent.id(), &out)
+            .is_some_and(|v| v == version && supports_boxed_version(agent.id(), v));
+        Ok((version, boxed_supported))
     };
     let out = run();
     let _ = std::fs::remove_dir_all(&dir);
@@ -866,6 +875,10 @@ mod tests {
             Duration::from_secs(10),
         );
         assert_eq!(found.len(), 4, "{found:?}");
+        assert_eq!(
+            found.iter().map(|f| f.boxed_supported).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
         assert_eq!(found[0].program, path_program);
         assert_eq!(found[0].version.as_deref(), Some("2.1.359"));
         assert_eq!(found[0].verdict, Verdict::Supported);
@@ -1449,8 +1462,12 @@ mod tests {
             Duration::from_secs(10),
         );
         assert_eq!(
-            (found[0].version.as_deref(), found[0].verdict),
-            (None, Verdict::NotChecked)
+            (
+                found[0].version.as_deref(),
+                found[0].verdict,
+                found[0].boxed_supported
+            ),
+            (None, Verdict::NotChecked, false)
         );
         assert!(!marker.exists());
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
@@ -1533,8 +1550,12 @@ mod tests {
             Duration::from_secs(10),
         );
         assert_eq!(
-            (found[0].version.as_deref(), found[0].verdict),
-            (None, Verdict::NotChecked)
+            (
+                found[0].version.as_deref(),
+                found[0].verdict,
+                found[0].boxed_supported
+            ),
+            (None, Verdict::NotChecked, false)
         );
         assert!(!marker.exists());
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);

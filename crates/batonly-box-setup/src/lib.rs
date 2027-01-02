@@ -4,8 +4,8 @@
 //! the owner ticks one box accepting the approved sharing-step words, turns
 //! on the skills friends may use (off by default; only switched-on skills are
 //! copied), and completes the one-time sign-in. After that there is no work
-//! per task: the completion record is read once and `state` asks the finder,
-//! skills and sign-in nothing.
+//! per task: setup rechecks the recorded program without
+//! reopening skills or sign-in while it remains eligible.
 //!
 //! **Sign-in stays in the sharing folder and box interfaces.** This crate
 //! only reads the sign-in state and starts a sign-in through [`SignIn`]; it

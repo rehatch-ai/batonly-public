@@ -2,8 +2,8 @@
 //! interfaces in `batonly-box-setup`.
 //!
 //! The completion record lives in `<data dir>/box-setup.json`; the flow never
-//! reads or stores a sign-in value, and after completion its state reads do
-//! no work and ask the finder, skills and sign-in nothing.
+//! reads or stores a sign-in value, and rechecks the saved program
+//! without reopening skills or sign-in while it remains eligible.
 //!
 //! The adapters wrap the merged slices: the installed-agent finder uses
 //! `batonly_connector::runtime::acp::find`, skills use the owner's skills
@@ -25,6 +25,7 @@ use batonly_box_signin::{
     BoxSignIn, BoxSignInConfig, BoxedUpstream, FileSignInProvider, SharingSignInHome,
     SignInError as BoxSignInError, SignInStatus, SystemClock,
 };
+use batonly_connector::box_paths::boxed_version;
 use batonly_connector::box_skills::{
     AgentHome, AgentKind as SkillsAgentKind, AgentSkills, BoxSkills, SkillRow as SkillsSkillRow,
 };
@@ -162,7 +163,7 @@ impl DesktopAgentFinder {
             let mut installs = found.iter().filter(|install| install.kind == agent);
             let chosen = installs
                 .clone()
-                .find(|install| install.verdict == find::Verdict::Supported)
+                .find(|install| install.boxed_supported)
                 .or_else(|| installs.next());
             if let Some(install) = chosen {
                 let kind = match agent {
@@ -173,7 +174,7 @@ impl DesktopAgentFinder {
                 out.push(FoundAgent {
                     kind,
                     version: install.version.clone(),
-                    supported: install.verdict == find::Verdict::Supported,
+                    supported: install.boxed_supported,
                 });
             }
         }
@@ -207,6 +208,18 @@ impl AgentFinder for DesktopAgentFinder {
 
     fn find_all(&self) -> Result<Vec<FoundAgent>, FindError> {
         self.found_agents()
+    }
+
+    fn saved_version(&self, kind: AgentKind, program: &Path) -> Option<String> {
+        let agent = match kind {
+            AgentKind::ClaudeCode => find::Agent::ClaudeCode,
+            AgentKind::Codex => find::Agent::Codex,
+        };
+        boxed_version(agent, program, &self.scratch).ok()
+    }
+
+    fn select(&self, kind: AgentKind) {
+        self.programs.select(kind);
     }
 
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
@@ -566,10 +579,8 @@ impl SignIn for DesktopSignIn {
     }
 }
 
-/// The saved completion summary, read without running the finder, skills or
-/// sign-in again. `complete` is true only for a valid completed record for
-/// a supported boxed agent with an absolute program path. A valid older
-/// record without a program is readable as legacy (`needs_finish`).
+/// Check only the saved program without opening skills or sign-in. A missing
+/// or untested program returns the saved agent with `needs_finish` set.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoxSetupRecord {
     /// Whether setup is complete for boxed sharing (including `program`).
@@ -582,77 +593,31 @@ pub struct BoxSetupRecord {
     pub needs_finish: bool,
 }
 
-/// The completion record at `state_dir/box-setup.json`, read only. A missing,
-/// unreadable, oversized or invalid record reads as not complete.
-#[must_use]
-pub fn record_at(state_dir: &Path) -> BoxSetupRecord {
-    let none = BoxSetupRecord {
-        complete: false,
-        agent: None,
-        version: None,
-        needs_finish: false,
-    };
-    let path = state_dir.join(batonly_box_setup::SETUP_RECORD_FILE);
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return none;
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
-        return none;
+fn summary(setup: &SetupOnce) -> BoxSetupRecord {
+    match setup.saved_status() {
+        Some((agent, version, complete)) => BoxSetupRecord {
+            complete,
+            agent: Some(agent.id()),
+            version,
+            needs_finish: !complete,
+        },
+        None => BoxSetupRecord {
+            complete: false,
+            agent: None,
+            version: None,
+            needs_finish: false,
+        },
     }
-    let Ok(text) = fs::read_to_string(&path) else {
-        return none;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return none;
-    };
-    if value.get("completed").and_then(serde_json::Value::as_bool) != Some(true) {
-        return none;
-    }
-    if value.get("version").and_then(serde_json::Value::as_u64)
-        != Some(u64::from(batonly_box_setup::SETUP_RECORD_VERSION))
-    {
-        return none;
-    }
-    if value
-        .get("words_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(batonly_box_setup::SHARING_STEP_WORDS_VERSION))
-        || value.get("words").and_then(serde_json::Value::as_str)
-            != Some(batonly_box_setup::SHARING_STEP_WORDS)
-        || value.get("tick").and_then(serde_json::Value::as_str)
-            != Some(batonly_box_setup::SHARING_STEP_TICK)
-    {
-        return none;
-    }
-    let agent = match value.get("agent").and_then(serde_json::Value::as_str) {
-        Some("claude-code") => "claude-code",
-        Some("codex") => "codex",
-        _ => return none,
-    };
-    let version = value
-        .get("agent_version")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && v.len() <= 64)
-        .map(str::to_owned);
-    let program = value
-        .get("program")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control))
-        .is_some_and(|p| Path::new(p).is_absolute());
-    BoxSetupRecord {
-        complete: program,
-        agent: Some(agent),
-        version,
-        needs_finish: !program,
-    }
+}
+
+#[cfg(all(test, unix))]
+fn record_at(state_dir: &Path) -> BoxSetupRecord {
+    summary(&BoxSetupState::new(state_dir).setup)
 }
 
 /// The app's setup flow, managed in Tauri's state.
 pub struct BoxSetupState {
     setup: Arc<SetupOnce>,
-    data_dir: PathBuf,
 }
 
 impl BoxSetupState {
@@ -669,14 +634,7 @@ impl BoxSetupState {
                 Arc::new(DesktopSkills::new(&data_dir)),
                 Arc::new(DesktopSignIn::new(&data_dir, real_home(), programs)),
             )),
-            data_dir,
         }
-    }
-
-    /// The saved completion summary (read only; no finder, skills or sign-in).
-    #[must_use]
-    pub fn record(&self) -> BoxSetupRecord {
-        record_at(&self.data_dir)
     }
 }
 
@@ -701,13 +659,10 @@ pub async fn box_setup_state(state: State<'_, BoxSetupState>) -> Result<SetupVie
     off_main(&state, SetupOnce::view).await
 }
 
-/// The saved completion summary only (no finder, skills or sign-in calls):
-/// lets "My agent" know setup is complete without the OpenClaw/Hermes check.
-// Tauri commands receive owned arguments by design.
-#[allow(clippy::needless_pass_by_value)]
+/// Check the recorded program off the UI thread, without signing in.
 #[tauri::command]
-pub fn box_setup_record(state: State<'_, BoxSetupState>) -> BoxSetupRecord {
-    state.record()
+pub async fn box_setup_record(state: State<'_, BoxSetupState>) -> Result<BoxSetupRecord, IpcError> {
+    off_main(&state, summary).await
 }
 
 /// Tick or clear the one box accepting the approved sharing-step words.
@@ -794,7 +749,7 @@ mod tests {
     // tests use Unix absolute program paths and Unix owner/mode checks.
     #[cfg(unix)]
     #[test]
-    fn completion_record_reads_without_finder_and_rejects_incomplete_or_invalid() {
+    fn completion_record_rechecks_the_saved_program_and_rejects_incomplete_or_invalid() {
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let absent = record_at(&root);
@@ -813,8 +768,10 @@ mod tests {
                 batonly_box_setup::SHARING_STEP_TICK
             )
         };
+        let program = root.join("bin/codex");
+        write_fake_agent_program(&program, "codex-cli 0.180.0");
         let record = |completed: bool, agent: &str, words: &str| {
-            record_with_program(completed, agent, words, Some("/opt/agents/codex"))
+            record_with_program(completed, agent, words, program.to_str())
         };
         write_file(
             &root.join(SETUP_RECORD_FILE),
@@ -834,6 +791,12 @@ mod tests {
                 needs_finish: false,
             }
         );
+        let original = fs::read(root.join(SETUP_RECORD_FILE)).unwrap();
+        write_fake_agent_program(&program, "codex-cli 0.181.0");
+        assert!(record_at(&root).needs_finish);
+        fs::remove_file(&program).unwrap();
+        assert!(record_at(&root).needs_finish);
+        assert_eq!(fs::read(root.join(SETUP_RECORD_FILE)).unwrap(), original);
         // A completed record from before `program` is readable as legacy,
         // but not complete for boxed sharing.
         write_file(
@@ -1430,6 +1393,62 @@ mod tests {
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.version.as_deref(), Some("2.1.357"));
         assert!(!found.supported);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tested_install_wins_and_saved_codex_recovers_without_switching_to_claude() {
+        use batonly_box_setup::fake::FakeSignIn;
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let first = root.join("first");
+        let second = root.join("second");
+        let codex = second.join("codex");
+        write_fake_agent_program(&first.join("codex"), "codex-cli 0.181.0");
+        write_fake_agent_program(&codex, "codex-cli 0.180.0");
+        write_fake_agent_program(&first.join("claude"), "2.1.359 (Claude Code)");
+        let programs = Arc::new(AgentPrograms::default());
+        let finder = Arc::new(DesktopAgentFinder::with_dirs_and_programs(
+            root.join("scratch"),
+            None,
+            vec![first.clone(), second.clone()],
+            programs.clone(),
+        ));
+        assert_eq!(finder.find().unwrap().unwrap().kind, AgentKind::Codex);
+        assert_eq!(finder.program(AgentKind::Codex), Some(codex.clone()));
+        let sign_in = Arc::new(FakeSignIn::new(SignInState::SignedIn));
+        let setup = SetupOnce::new(
+            &root,
+            finder,
+            Arc::new(FakeSkills::off(&["notes"], root.join("skills"))),
+            sign_in.clone(),
+        );
+        setup
+            .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+            .unwrap();
+        setup.set_skill("notes", true).unwrap();
+        assert!(setup.continue_setup().unwrap().complete);
+        let record = root.join(SETUP_RECORD_FILE);
+        let before = fs::read(&record).unwrap();
+        write_fake_agent_program(&first.join("claude"), "2.1.358 (Claude Code)");
+        write_fake_agent_program(&codex, "codex-cli 0.182.0");
+        let blocked = setup.view();
+        assert_eq!(blocked.blockers, [Blocker::AgentNotSupported]);
+        assert_eq!(
+            setup.continue_setup().unwrap_err().code(),
+            "agent_not_supported"
+        );
+        fs::remove_file(&codex).unwrap();
+        let replacement = first.join("codex");
+        write_fake_agent_program(&replacement, "codex-cli 0.180.0");
+        let recovered = setup.view();
+        assert_eq!(programs.selected(), Some(AgentKind::Codex));
+        assert!(recovered.can_continue && recovered.accepted && recovered.skills[0].enabled);
+        assert_eq!(fs::read(&record).unwrap(), before);
+        assert!(setup.continue_setup().unwrap().complete);
+        assert_eq!(sign_in.starts(), 0);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        assert_eq!(saved["program"], replacement.to_str().unwrap());
     }
 
     #[cfg(unix)]

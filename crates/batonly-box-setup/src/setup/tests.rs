@@ -399,7 +399,7 @@ fn skill_switch_errors_are_reported_and_change_nothing() {
 }
 
 #[test]
-fn completed_setup_persists_and_does_no_work_after() {
+fn completed_setup_only_rechecks_its_saved_program() {
     let h = Harness::new(
         Some(found_claude("2.1.358")),
         &["notes"],
@@ -410,7 +410,7 @@ fn completed_setup_persists_and_does_no_work_after() {
     assert!(done.complete);
 
     // A new service over the same folder returns the completed view without
-    // calling the finder, skills or sign-in.
+    // searching PATH or opening skills or sign-in.
     let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
     let skills = Arc::new(FakeSkills::off(&["notes"], h.dir.path().join("other")));
     let sign_in = Arc::new(FakeSignIn::new(SignInState::SignedOut));
@@ -530,4 +530,59 @@ fn skills_folder_failure_blocks_continue_and_writes_no_record() {
         "skills_failed"
     );
     assert!(!h.dir.path().join(SETUP_RECORD_FILE).exists());
+}
+
+#[test]
+fn recovery_preserves_the_record_and_owner_choices_until_continue() {
+    let h = Harness::new(
+        Some(found_claude("2.1.358")),
+        &["notes"],
+        SignInState::SignedIn,
+    );
+    h.ready();
+    h.setup.set_skill("notes", true).unwrap();
+    h.setup.continue_setup().unwrap();
+    let path = h.dir.path().join(SETUP_RECORD_FILE);
+    let before = fs::read(&path).unwrap();
+    let mut updated = found_claude("2.1.359");
+    updated.supported = false;
+    h.finder.set(Ok(Some(updated)));
+    let view = h.setup.view();
+    assert!(!view.complete && !view.can_continue && view.accepted);
+    assert_eq!(view.blockers, [Blocker::AgentNotSupported]);
+    assert_eq!(
+        h.setup.continue_setup().unwrap_err().code(),
+        "agent_not_supported"
+    );
+    h.finder.set(Ok(Some(FoundAgent {
+        kind: AgentKind::Codex,
+        version: Some("0.180.0".into()),
+        supported: true,
+    })));
+    let missing = h.setup.view();
+    assert_eq!(missing.agent.unwrap().kind, AgentKind::ClaudeCode);
+    assert_eq!(missing.blockers, [Blocker::NoAgent]);
+    assert_eq!(h.setup.start_sign_in().unwrap_err().code(), "no_agent");
+    assert_eq!(
+        h.setup.set_skill("notes", false).unwrap_err().code(),
+        "no_agent"
+    );
+    assert_eq!(h.setup.continue_setup().unwrap_err().code(), "no_agent");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let replacement = h.dir.path().join("other/claude");
+    let finder = FakeFinder::new(Some(found_claude("2.1.358")))
+        .with_program(AgentKind::ClaudeCode, &replacement);
+    let reopened = SetupOnce::new(
+        h.dir.path(),
+        Arc::new(finder),
+        h.skills.clone(),
+        h.sign_in.clone(),
+    );
+    let view = reopened.view();
+    assert!(view.can_continue && view.accepted && view.skills[0].enabled);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(reopened.continue_setup().unwrap().complete);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["program"], replacement.to_str().unwrap());
+    assert_eq!(h.sign_in.starts(), 0);
 }

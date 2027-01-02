@@ -25,6 +25,32 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::box_skills::{AgentKind, BoxSkills};
+use crate::runtime::acp::find;
+
+/// Check the actual selected program in an isolated version-check home.
+///
+/// # Errors
+///
+/// Refuses missing, disallowed, unreadable and untested installations.
+pub fn boxed_version(agent: find::Agent, program: &Path, scratch: &Path) -> Result<String, String> {
+    let unavailable = || {
+        format!(
+            "Sharing paused. Restore a tested {} install and retry sharing setup, or update Batonly.",
+            agent.id()
+        )
+    };
+    if !program.is_absolute()
+        || !program.is_file()
+        || (agent == find::Agent::Codex && !find::codex_program_path_allowed(program))
+    {
+        return Err(unavailable());
+    }
+    batonly_relay_client::device_dir::private_dir(scratch).map_err(|_| unavailable())?;
+    find::read_version_for(agent, program, scratch, find::VERSION_WAIT)
+        .ok()
+        .and_then(|(version, eligible)| eligible.then_some(version))
+        .ok_or_else(unavailable)
+}
 
 /// The setup completion record under the box data folder.
 pub const BOX_SETUP_FILE: &str = "box-setup.json";
@@ -244,19 +270,13 @@ impl BoxPaths {
             .map(str::trim)
             .filter(|v| !v.is_empty() && v.len() <= 64)
             .map(str::to_owned);
-        let program = record
-            .program
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control))
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()));
+        // load_setup already rejected this program. Never recover an invalid
+        // or disallowed path with a weaker metadata-only check.
         SetupRecordInfo {
             complete: true,
             agent: Some(agent),
             version,
-            program,
+            program: None,
         }
     }
 
@@ -312,13 +332,8 @@ impl BoxPaths {
         }
         #[cfg(not(unix))]
         let _ = &program_meta;
-        if agent == AgentKind::Codex {
-            let under_codex = |p: &Path| p.components().any(|c| c.as_os_str() == ".codex");
-            if (under_codex(&program) || under_codex(&program_real))
-                && crate::runtime::acp::find::codex_program_dir(&program).is_none()
-            {
-                return Err(BoxSetupError::ProgramMissing);
-            }
+        if agent == AgentKind::Codex && !find::codex_program_path_allowed(&program) {
+            return Err(BoxSetupError::ProgramMissing);
         }
         let version = record
             .agent_version
@@ -561,11 +576,23 @@ pub fn resolve_box_root(connector_data_dir: &Path) -> Result<PathBuf, BoxSetupEr
     box_data_dir(connector_data_dir)
 }
 
-/// Reads `box-setup.json` under the canonical box data root in a
-/// UI-friendly shape: `{complete, agent, version, program}`.
+/// Check the recorded installation for the desktop sharing picker. Keep the
+/// saved agent and consent visible, but withhold the program when setup must
+/// be finished again. Unlike the structural reader this runs `--version`.
 #[must_use]
 pub fn read_setup_record(box_root: &Path) -> SetupRecordInfo {
-    BoxPaths::new(box_root).read_setup_record()
+    let mut info = BoxPaths::new(box_root).read_setup_record();
+    if let (Some(kind), Some(program)) = (info.agent, info.program.as_ref()) {
+        let agent = match kind {
+            AgentKind::ClaudeCode => find::Agent::ClaudeCode,
+            AgentKind::Codex => find::Agent::Codex,
+        };
+        let scratch = box_root.join("agent-version-check");
+        if !boxed_version(agent, program, &scratch).is_ok_and(|v| Some(v) == info.version) {
+            info.program = None;
+        }
+    }
+    info
 }
 
 /// Resolves the box data folder from the current process environment.
@@ -625,6 +652,61 @@ mod tests {
             "{{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\",\"program\":{}}}",
             serde_json::Value::String(program.to_owned())
         )
+    }
+
+    #[test]
+    fn live_version_check_refuses_an_update_or_wrong_banner_and_recovers_in_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let scratch = root.join("scratch");
+        let program = root.join("codex");
+        let install = |banner: &str| {
+            fs::write(&program, format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && [ -n \"$CODEX_HOME\" ] && [ -z \"$CLAUDE_CONFIG_DIR\" ] || exit 1\necho '{banner}'\n"
+            )).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let check = || boxed_version(find::Agent::Codex, &program, &scratch);
+        install("codex-cli 0.180.0");
+        assert_eq!(check().unwrap(), "0.180.0");
+        for banner in [
+            "codex-cli 0.181.0",
+            "codex-cli 0.180.0-beta",
+            "other 0.180.0",
+            "unknown",
+        ] {
+            install(banner);
+            let reason = check().unwrap_err();
+            assert!(reason.contains("update Batonly"));
+            assert!(!reason.contains(root.to_str().unwrap()));
+        }
+        fs::remove_file(&program).unwrap();
+        assert!(check().is_err());
+        install("codex-cli 0.180.0");
+        assert_eq!(check().unwrap(), "0.180.0");
+    }
+
+    #[test]
+    fn sharing_picker_keeps_saved_agent_but_withholds_an_ineligible_program() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let program = root.join("claude");
+        let record = root.join(BOX_SETUP_FILE);
+        let original = setup_json(program.to_str().unwrap());
+        fs::write(&record, &original).unwrap();
+        fs::write(&program, "#!/bin/sh\necho '2.1.358 (Claude Code)'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(read_setup_record(&root).program.as_ref(), Some(&program));
+        fs::write(&program, "#!/bin/sh\necho '2.1.359 (Claude Code)'\n").unwrap();
+        let updated = read_setup_record(&root);
+        assert!(updated.complete);
+        assert_eq!(updated.agent, Some(AgentKind::ClaudeCode));
+        assert!(updated.program.is_none());
+        fs::remove_file(program).unwrap();
+        assert_eq!(read_setup_record(&root), updated);
+        assert_eq!(fs::read_to_string(record).unwrap(), original);
     }
 
     #[test]

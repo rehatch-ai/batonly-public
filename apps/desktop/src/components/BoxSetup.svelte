@@ -15,6 +15,7 @@
     CONTINUE,
     NO_AGENT,
     READ_FAILED,
+    RECHECK_LINE,
     SHARING_STEP_TICK,
     SHARING_STEP_WORDS,
     SHARING_TITLE,
@@ -184,6 +185,9 @@
       {#if view.agent}
         {#if view.agent.supported}
           <p data-testid="box-setup-agent-found">{agentFoundLine(view.agent)}</p>
+          {#if view.recovery_agent}
+            <p data-testid="box-setup-recheck">{RECHECK_LINE}</p>
+          {/if}
         {:else}
           <p class="attention" role="alert" data-testid="box-setup-agent-unsupported">{agentNotSupportedLine(view.agent)}</p>
         {/if}
@@ -191,6 +195,8 @@
         <p class="attention" role="alert" data-testid="box-setup-agent-error">
           {view.find_error ? errorLine(view.find_error.code) : NO_AGENT}
         </p>
+      {/if}
+      {#if !view.agent?.supported || view.recovery_agent || continueError}
         <button onclick={() => void load()} disabled={busy !== null} data-testid="box-setup-agent-retry">{CHECK_AGAIN}</button>
       {/if}
     </section>
@@ -212,63 +218,65 @@
       {/if}
     </section>
 
-    <section class="part" aria-labelledby="box-setup-skills-title" data-testid="box-setup-skills">
-      <h3 id="box-setup-skills-title">{SKILLS_TITLE}</h3>
-      <p class="muted" data-testid="box-setup-skills-line">{SKILLS_LINE}</p>
-      {#if view.skills_error}
-        <p class="attention" role="alert" data-testid="box-setup-skills-error">
-          {errorLine(view.skills_error.code) || SKILLS_FAILED}
-        </p>
-        <button onclick={() => void load()} disabled={busy !== null} data-testid="box-setup-skills-retry">{CHECK_AGAIN}</button>
-      {:else if view.skills.length === 0}
-        <p data-testid="box-setup-skills-none">{SKILLS_NONE}</p>
-      {:else}
-        <ul class="skills" data-testid="box-setup-skill-list">
-          {#each view.skills as skill (skill.name)}
-            <li data-testid="box-setup-skill-row" data-skill={skill.name}>
-              <label class="skill">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={skill.enabled}
-                  disabled={busy !== null || !skill.available}
-                  onchange={(e) => void toggleSkill(e.currentTarget, skill, e.currentTarget.checked)}
-                  data-testid="box-setup-skill"
-                  data-skill={skill.name} />
-                <span data-testid="box-setup-skill-name">{skill.label || skill.name}</span>
-              </label>
-              {#if !skill.available}
-                <p class="muted" data-testid="box-setup-skill-unavailable">{SKILL_UNAVAILABLE}</p>
-              {/if}
-              {#if skillFailed === skill.name}
-                <p class="attention" role="alert" data-testid="box-setup-skill-failed">{SWITCH_FAILED}</p>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-
-    <section class="part" aria-labelledby="box-setup-sign-in-title" data-testid="box-setup-sign-in">
-      <h3 id="box-setup-sign-in-title">{SIGN_IN_TITLE}</h3>
-      {#if view.sign_in.error}
-        <p class="attention" role="alert" data-testid="box-setup-sign-in-error">{errorLine(view.sign_in.error.code)}</p>
-        <button onclick={() => void startSignIn()} disabled={busy !== null} data-testid="box-setup-sign-in-button">{SIGN_IN_TRY_AGAIN}</button>
-      {:else if view.sign_in.state === "signed_in"}
-        <p data-testid="box-setup-sign-in-ready">{SIGN_IN_READY}</p>
-      {:else if view.sign_in.state === "signing_in"}
-        <p data-testid="box-setup-sign-in-starting">{SIGN_IN_STARTING}</p>
-      {:else}
-        <p data-testid="box-setup-sign-in-line">{SIGN_IN_LINE}</p>
-        {#if view.sign_in.state === "needs_attention"}
-          <p class="muted" data-testid="box-setup-sign-in-attention">{SIGN_IN_NEEDS_ATTENTION}</p>
+    {#if view.agent?.supported}
+      <section class="part" aria-labelledby="box-setup-skills-title" data-testid="box-setup-skills">
+        <h3 id="box-setup-skills-title">{SKILLS_TITLE}</h3>
+        <p class="muted" data-testid="box-setup-skills-line">{SKILLS_LINE}</p>
+        {#if view.skills_error}
+          <p class="attention" role="alert" data-testid="box-setup-skills-error">
+            {errorLine(view.skills_error.code) || SKILLS_FAILED}
+          </p>
+          <button onclick={() => void load()} disabled={busy !== null} data-testid="box-setup-skills-retry">{CHECK_AGAIN}</button>
+        {:else if view.skills.length === 0}
+          <p data-testid="box-setup-skills-none">{SKILLS_NONE}</p>
+        {:else}
+          <ul class="skills" data-testid="box-setup-skill-list">
+            {#each view.skills as skill (skill.name)}
+              <li data-testid="box-setup-skill-row" data-skill={skill.name}>
+                <label class="skill">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={skill.enabled}
+                    disabled={busy !== null || !skill.available}
+                    onchange={(e) => void toggleSkill(e.currentTarget, skill, e.currentTarget.checked)}
+                    data-testid="box-setup-skill"
+                    data-skill={skill.name} />
+                  <span data-testid="box-setup-skill-name">{skill.label || skill.name}</span>
+                </label>
+                {#if !skill.available}
+                  <p class="muted" data-testid="box-setup-skill-unavailable">{SKILL_UNAVAILABLE}</p>
+                {/if}
+                {#if skillFailed === skill.name}
+                  <p class="attention" role="alert" data-testid="box-setup-skill-failed">{SWITCH_FAILED}</p>
+                {/if}
+              </li>
+            {/each}
+          </ul>
         {/if}
-        <button class="primary" onclick={() => void startSignIn()} disabled={busy !== null} data-testid="box-setup-sign-in-button">{SIGN_IN_BUTTON}</button>
-      {/if}
-      {#if signInError}
-        <p class="attention" role="alert" data-testid="box-setup-sign-in-failed">{signInError}</p>
-      {/if}
-    </section>
+      </section>
+
+      <section class="part" aria-labelledby="box-setup-sign-in-title" data-testid="box-setup-sign-in">
+        <h3 id="box-setup-sign-in-title">{SIGN_IN_TITLE}</h3>
+        {#if view.sign_in.error}
+          <p class="attention" role="alert" data-testid="box-setup-sign-in-error">{errorLine(view.sign_in.error.code)}</p>
+          <button onclick={() => void startSignIn()} disabled={busy !== null} data-testid="box-setup-sign-in-button">{SIGN_IN_TRY_AGAIN}</button>
+        {:else if view.sign_in.state === "signed_in"}
+          <p data-testid="box-setup-sign-in-ready">{SIGN_IN_READY}</p>
+        {:else if view.sign_in.state === "signing_in"}
+          <p data-testid="box-setup-sign-in-starting">{SIGN_IN_STARTING}</p>
+        {:else}
+          <p data-testid="box-setup-sign-in-line">{SIGN_IN_LINE}</p>
+          {#if view.sign_in.state === "needs_attention"}
+            <p class="muted" data-testid="box-setup-sign-in-attention">{SIGN_IN_NEEDS_ATTENTION}</p>
+          {/if}
+          <button class="primary" onclick={() => void startSignIn()} disabled={busy !== null} data-testid="box-setup-sign-in-button">{SIGN_IN_BUTTON}</button>
+        {/if}
+        {#if signInError}
+          <p class="attention" role="alert" data-testid="box-setup-sign-in-failed">{signInError}</p>
+        {/if}
+      </section>
+    {/if}
 
     {#if continueError}
       <p class="attention" role="alert" data-testid="box-setup-continue-failed">{continueError}</p>
