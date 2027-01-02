@@ -160,7 +160,7 @@ it("only identifies a startup refusal on a failed card with the connector's expl
   ];
   const { finished } = ownerGroups([], { recent }, NOW);
   expect(finished.filter((r) => r.startCheckFailed).map((r) => r.taskId)).toEqual(["one"]);
-  expect(finished[0].cause).toContain("didn’t start");
-  expect(finished[1].cause).toBeNull();
-  expect(finished[2].cause).toBe(SIGN_IN_NEEDS_ATTENTION);
+  expect(finished[0]?.cause).toContain("didn’t start");
+  expect(finished[1]?.cause).toBeNull();
+  expect(finished[2]?.cause).toBe(SIGN_IN_NEEDS_ATTENTION);
 });
