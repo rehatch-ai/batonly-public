@@ -363,6 +363,15 @@ mod tests {
         };
         let version = "codex-cli 0.180.0";
         assert!(run(&task, version, "[]").is_ok());
+        for missing in
+            FEATURES
+                .into_iter()
+                .chain(["--no-subagents", "--strict-config", "mcp_servers={}"])
+        {
+            let mut incomplete = task.clone();
+            incomplete.args.retain(|a| a != missing);
+            assert!(run(&incomplete, version, "[]").is_err());
+        }
         assert!(run(&task, "codex-cli 0.180.1", "[]").is_err());
         assert!(run(&task, version, "[{}]").is_err());
         assert!(run(&task, version, "").is_err());

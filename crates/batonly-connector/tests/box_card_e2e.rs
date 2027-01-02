@@ -1044,3 +1044,97 @@ async fn box_card_e2e_switched_on_box_skill_takes_a_file_and_returns_its_report(
     assert_eq!(h.tasks.usage(&friend).unwrap().used, 1);
     assert_eq!(h.tasks.usage(&"A".repeat(43)).unwrap().used, 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn boxed_restart_loads_replacement_path_and_rechecks_eligibility() {
+    use batonly_connector::box_paths::{BoxPaths, boxed_version};
+    use batonly_connector::runtime::acp::find::Agent;
+
+    for (agent, kind, banner) in [
+        (
+            BoxAgent::ClaudeCode,
+            Agent::ClaudeCode,
+            "2.1.358 (Claude Code)",
+        ),
+        (BoxAgent::Codex, Agent::Codex, "codex-cli 0.180.0"),
+    ] {
+        let fixture = BoxFixture::new(agent);
+        let root = &fixture.box_data;
+        let paths = BoxPaths::new(root);
+        let version = |path: &Path| boxed_version(kind, path, &root.join("version"));
+        let record = root.join("box-setup.json");
+        let mut setup: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        fs::write(&fixture.program, format!("#!/bin/sh\necho '{banner}'\n")).unwrap();
+        // The live gate holds the program it loaded at connector start.
+        let running = paths.load_setup().unwrap();
+        let expected = version(&running.program).unwrap();
+        let replacement = fixture.home.join("bin/replacement");
+        fs::rename(&running.program, &replacement).unwrap();
+        setup["program"] = json!(replacement);
+        setup["agent_version"] = json!(expected);
+        fs::write(record, serde_json::to_vec(&setup).unwrap()).unwrap();
+        assert!(version(&running.program).is_err());
+        let restarted = paths.load_setup().unwrap();
+        assert_eq!(restarted.program, fs::canonicalize(replacement).unwrap());
+        assert_eq!(version(&restarted.program).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn boxed_restart_withdraws_disabled_card_and_omits_skill_for_new_friend() {
+    use batonly_connector::box_skills::{AgentHome, AgentKind, AgentSkills, BoxSkills};
+    use batonly_sandbox::boxed::Skills as _;
+
+    let h = harness_box_skill(vec![], TaskPolicy::default());
+    let root = &h.fixture.box_data;
+    let cdir = h.fixture.connector_data.join("connector");
+    let owner = h.fixture.home.join(".claude");
+    let source = owner.join("skills").join(SKILL_BOX);
+    fs::create_dir_all(&source).unwrap();
+    fs::copy(
+        root.join("switched-on/claude-code")
+            .join(SKILL_BOX)
+            .join("SKILL.md"),
+        source.join("SKILL.md"),
+    )
+    .unwrap();
+    let reopen = || {
+        AgentSkills::new(
+            BoxSkills::new(root),
+            AgentHome::new(AgentKind::ClaudeCode, &owner),
+        )
+    };
+    let enabled = reopen();
+    assert!(
+        enabled
+            .install_into(&root.join("friend-a"))
+            .unwrap()
+            .join(SKILL_BOX)
+            .join("SKILL.md")
+            .is_file()
+    );
+    assert!(o::view(&cdir, AGENT).unwrap().on.contains(SKILL_BOX));
+    // Simulate a changed setup selection while retaining the old card store.
+    assert!(enabled.set_enabled(SKILL_BOX, false).unwrap());
+    for friend in ["friend-b", "friend-c"] {
+        if friend == "friend-c" {
+            fs::remove_file(source.join("SKILL.md")).unwrap();
+        }
+        let text = fs::read_to_string(cdir.join("connector.toml")).unwrap();
+        let mut cfg = ConnectorConfig::parse(&text).unwrap();
+        batonly_connector::daemon::owner_skills_at_start_with_box(&mut cfg, &cdir, Some(root))
+            .unwrap();
+        assert!(!cfg.agents[0].skills.iter().any(|s| s.id == SKILL_BOX));
+        assert!(!o::view(&cdir, AGENT).unwrap().on.contains(SKILL_BOX));
+        let skills = reopen();
+        assert!(skills.switched_on_folder().unwrap().is_none());
+        assert!(
+            !skills
+                .install_into(&root.join(friend))
+                .unwrap()
+                .join(SKILL_BOX)
+                .exists()
+        );
+    }
+}

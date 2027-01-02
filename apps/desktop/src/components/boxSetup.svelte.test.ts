@@ -375,6 +375,7 @@ describe("setup once screen", () => {
     await settle();
     expect(text("box-setup-agent-found")).toBe("Codex 0.180.0");
     expect(text("box-setup-recheck")).toContain("Choose Continue");
+    expect(text("box-setup-recheck")).toContain("turn it off in Settings under Sharing, then turn it back on in My agent");
     expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
     expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(false);
     expect(f.signIn).not.toHaveBeenCalled();
