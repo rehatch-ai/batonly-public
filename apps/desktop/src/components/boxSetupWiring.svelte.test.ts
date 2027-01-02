@@ -51,7 +51,7 @@ function view(over: Partial<BoxSetupView> = {}): BoxSetupView {
     skills_error: null,
     sign_in: { state: "signed_out", error: null },
     accepted: false,
-    words_version: 1,
+    words_version: 2,
     blockers: ["not_accepted", "sign_in_required"],
     can_continue: false,
     completed: null,
@@ -127,7 +127,7 @@ describe("setup once in the app's navigation", () => {
         complete: true,
         can_continue: false,
         blockers: [],
-        completed: { agent: "claude-code", version: "2.1.358", words_version: 1 },
+        completed: { agent: "claude-code", version: "2.1.358", words_version: 2 },
       };
       return structuredClone(now);
     });
@@ -154,7 +154,7 @@ describe("setup once in the app's navigation", () => {
     (q("box-setup-tick") as HTMLInputElement).click();
     flushSync();
     await settle();
-    expect(api.boxSetupAccept).toHaveBeenCalledWith(true, 1);
+    expect(api.boxSetupAccept).toHaveBeenCalledWith(true, 2);
 
     (q("box-setup-skill") as HTMLInputElement).click();
     flushSync();
@@ -198,7 +198,7 @@ describe("setup once in the app's navigation", () => {
         complete: true,
         can_continue: false,
         blockers: [],
-        completed: { agent: "claude-code", version: "2.1.358", words_version: 1 },
+        completed: { agent: "claude-code", version: "2.1.358", words_version: 2 },
       };
     });
     api.connectorState.mockResolvedValue({ state: "not_set_up", setup: null, source: null, notes: [] });

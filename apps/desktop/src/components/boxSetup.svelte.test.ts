@@ -24,7 +24,6 @@ import {
   SKILLS_LINE,
   SWITCH_FAILED,
   TICK_FAILED,
-  agentNotSupportedLine,
   errorLine,
   type BoxSetupBlocker,
   type BoxSetupView,
@@ -60,7 +59,7 @@ function base(over: Partial<BoxSetupView> = {}): BoxSetupView {
     skills_error: null,
     sign_in: { state: "signed_out", error: null },
     accepted: false,
-    words_version: 1,
+    words_version: 2,
     blockers: ["not_accepted", "sign_in_required"],
     can_continue: false,
     completed: null,
@@ -172,14 +171,14 @@ function ready(): BoxSetupView {
 describe("setup once screen", () => {
   it("shows the exact approved sharing-step words and tick, with skills off by default", async () => {
     expect(SHARING_STEP_WORDS).toBe(
-      "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.",
+      "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.",
     );
     expect(SHARING_STEP_TICK).toBe("I understand, and I choose to share.");
     await open();
     expect(text("box-setup-words")).toBe(SHARING_STEP_WORDS);
     expect(text("box-setup-tick-text")).toBe(SHARING_STEP_TICK);
     expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(false);
-    expect(text("box-setup-agent-found")).toBe("Claude Code 2.1.358");
+    expect(text("box-setup-agent-found")).toBe("Claude Code");
     expect(text("box-setup-skills-line")).toBe(SKILLS_LINE);
     const switches = all("box-setup-skill") as HTMLInputElement[];
     expect(switches.map((s) => s.checked)).toEqual([false, false]);
@@ -215,7 +214,7 @@ describe("setup once screen", () => {
     const f = await open();
     press(q("box-setup-tick"));
     await settle();
-    expect(f.accept).toHaveBeenCalledWith(true, 1);
+    expect(f.accept).toHaveBeenCalledWith(true, 2);
     expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
     expect(q("box-setup-tick-failed")).toBeNull();
 
@@ -325,6 +324,8 @@ describe("setup once screen", () => {
     expect(f.finish).toHaveBeenCalledTimes(1);
     expect(document.getElementById("box-setup-title")?.textContent).toBe(COMPLETE_TITLE);
     expect(text("box-setup-complete-line")).toBe(COMPLETE_LINE);
+    expect(text("box-setup-complete-line")).toBe("Sharing is set up.");
+    expect(text("box-setup-complete-agent")).toBe("Claude Code");
     expect(q("box-setup-tick")).toBeNull();
     expect(q("box-setup-continue")).toBeNull();
     expect(q("box-setup-skill")).toBeNull();
@@ -350,11 +351,43 @@ describe("setup once screen", () => {
 
     const unsupported = { kind: "claude-code" as const, version: "2.1.357", supported: false };
     await open(fake(base({ agent: unsupported })));
-    expect(text("box-setup-agent-unsupported")).toBe(agentNotSupportedLine(unsupported));
+    expect(text("box-setup-agent-unsupported")).toBe("Batonly couldn't check your agent. Check it and try again.");
 
     await open(fake(base({ skills: [], skills_error: { code: "skills_failed" } })));
     expect(text("box-setup-skills-error")).toBe(errorLine("skills_failed"));
     expect(q("box-setup-skills-retry")).not.toBeNull();
+  });
+
+  it("rechecks an unreadable installation without signing in again or changing the owner’s choices", async () => {
+    const f = await open(fake(base({
+      recovery_agent: "codex",
+      agent: { kind: "codex", version: "0.181.0", supported: false },
+      accepted: true,
+    })));
+    expect(text("box-setup-agent-unsupported")).toBe("Batonly couldn't check your agent. Check it and try again.");
+    expect(text("box-setup-agent-retry")).toBe("Try again");
+    const tick = q("box-setup-tick") as HTMLInputElement;
+    expect(tick.checked && tick.disabled).toBe(true);
+    press(tick);
+    await settle();
+    expect(f.accept).not.toHaveBeenCalled();
+    expect(tick.checked).toBe(true);
+    expect(q("box-setup-sign-in-button")).toBeNull();
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(true);
+    f.read.mockResolvedValueOnce({
+      ...ready(),
+      recovery_agent: "codex",
+      agent: { kind: "codex", version: "0.180.0", supported: true },
+    });
+    press(q("box-setup-agent-retry"));
+    await settle();
+    expect(text("box-setup-agent-found")).toBe("Codex");
+    expect(text("box-setup-recheck")).toBe("Press Continue. If sharing is on, turn it off and on again.");
+    expect((q("box-setup-tick") as HTMLInputElement).disabled).toBe(true);
+    expect((q("box-setup-tick") as HTMLInputElement).checked).toBe(true);
+    expect((q("box-setup-continue") as HTMLButtonElement).disabled).toBe(false);
+    expect(f.signIn).not.toHaveBeenCalled();
+    expect(f.finish).not.toHaveBeenCalled();
   });
 
   it("shows a read failure and retries", async () => {

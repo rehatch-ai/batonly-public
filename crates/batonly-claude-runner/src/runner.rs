@@ -10,9 +10,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use batonly_sandbox::boxed::TaskControl;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -34,13 +35,21 @@ use batonly_sandbox::process_tree::{
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
-/// off. Tools stay on (the default); the box confines them.
+/// off. Only the isolated task home supplies skills. Ignore project settings,
+/// disable hooks and connectors, and exclude built-in account operations.
 pub const CLAUDE_ARGS: &[&str] = &[
     "-p",
     "--output-format",
     "stream-json",
     "--verbose",
     "--dangerously-skip-permissions",
+    "--setting-sources",
+    "user",
+    "--settings",
+    r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
+    "--strict-mcp-config",
+    "--tools",
+    "Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write",
 ];
 
 /// How long `stop` waits after SIGTERM before SIGKILL.
@@ -153,6 +162,17 @@ pub struct TaskResult {
     pub files: Vec<TaskFile>,
     /// Run metadata.
     pub record: RunRecord,
+    file_calls: crate::parse::FileCalls,
+    cwd: PathBuf,
+}
+
+impl TaskResult {
+    /// Whether a successful Read of the source completed before a successful
+    /// Write to the target started. Relative paths resolve against the task folder.
+    #[must_use]
+    pub fn read_then_write(&self, source: &Path, target: &Path) -> bool {
+        self.file_calls.read_then_write(&self.cwd, source, target)
+    }
 }
 
 /// Why a task did not complete.
@@ -239,21 +259,24 @@ pub enum StopReason {
 #[derive(Debug, Clone)]
 pub struct RunControl {
     tx: watch::Sender<Option<StopReason>>,
+    startup: TaskControl,
 }
 
 impl RunControl {
-    fn new() -> (Self, watch::Receiver<Option<StopReason>>) {
+    fn new(startup: TaskControl) -> (Self, watch::Receiver<Option<StopReason>>) {
         let (tx, rx) = watch::channel(None);
-        (Self { tx }, rx)
+        (Self { tx, startup }, rx)
     }
 
     /// Kill the process group now.
     pub fn cancel(&self) {
+        self.startup.cancel();
         self.request(StopReason::Cancel);
     }
 
     /// Ask the CLI to stop, then kill its process group after a short grace.
     pub fn stop(&self) {
+        self.startup.stop();
         self.request(StopReason::Stop);
     }
 
@@ -555,8 +578,16 @@ impl ClaudeRunner {
     ///
     /// Validation, box readiness, CLI presence, sign-in, gate or spawn
     /// failures; nothing is started on any of them.
-    #[allow(clippy::too_many_lines)]
     pub fn start_task(&self, request: &TaskRequest) -> Result<RunningTask, RunnerError> {
+        self.start_controlled(request, &TaskControl::new())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn start_controlled(
+        &self,
+        request: &TaskRequest,
+        startup: &TaskControl,
+    ) -> Result<RunningTask, RunnerError> {
         validate_request(request, &self.limits)?;
         self.launcher
             .check_ready(&request.agent)
@@ -576,7 +607,7 @@ impl ClaudeRunner {
         let context = resolve_box_context(&request.context)?;
         let context = &context;
         prepare_folders(context)?;
-        write_input_files(context, &request.files)?;
+        check_input_files(context, &request.files, false)?;
         let skills_folder = self.prepare_skills(&context.settings_home)?;
 
         let shared = prepare_credentials(&context.settings_home, &context.sign_in_folder)
@@ -647,7 +678,7 @@ impl ClaudeRunner {
                 return Err(RunnerError::Gate(error.to_string()));
             }
         };
-        let prepared = match self.launcher.prepare(
+        let prepared = match self.launcher.prepare_task(
             BoxRequest {
                 agent: request.agent.clone(),
                 friend_folder: context.friend_folder.clone(),
@@ -658,6 +689,7 @@ impl ClaudeRunner {
                 skills_folder: Some(skills_folder),
             },
             command,
+            startup,
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -677,7 +709,14 @@ impl ClaudeRunner {
         }
 
         let started = Instant::now();
-        let mut child = match spawn_boxed(&prepared) {
+        startup
+            .while_running(|| ())
+            .map_err(|e| RunnerError::BoxFailed(e.to_string()))?;
+        check_input_files(context, &request.files, true)?;
+        let mut child = match startup
+            .while_running(|| spawn_boxed(&prepared))
+            .map_err(|e| RunnerError::BoxFailed(e.to_string()))?
+        {
             Ok(child) => child,
             Err(error) => {
                 let _ = gate_lease.release();
@@ -694,11 +733,11 @@ impl ClaudeRunner {
             .stderr
             .take()
             .map(|pipe| tokio::spawn(read_capped(pipe, output_cap)));
-        let writer = child.stdin.take().map(|mut stdin| {
+        let writer = child.stdin.take().map(|stdin| {
+            let writer = startup.clone();
             let text = request.text.clone().into_bytes();
             tokio::spawn(async move {
-                let _ = stdin.write_all(&text).await;
-                let _ = stdin.shutdown().await;
+                writer.write_prompt(stdin, &text).await;
             })
         });
 
@@ -717,7 +756,7 @@ impl ClaudeRunner {
                 .map(|file| (file.name.clone(), file.bytes.clone()))
                 .collect(),
         };
-        let (control, stop_rx) = RunControl::new();
+        let (control, stop_rx) = RunControl::new(startup.clone());
         let inner = RunningInner {
             child: Some(child),
             guard: Some(guard),
@@ -737,11 +776,12 @@ impl ClaudeRunner {
 
     fn prepare_skills(&self, settings_home: &Path) -> Result<PathBuf, RunnerError> {
         let target = settings_home.join("skills");
-        let Some(skills) = &self.skills else {
-            return Ok(target);
-        };
-        let folder = skills
-            .switched_on_folder()
+        let folder = self
+            .skills
+            .as_ref()
+            .map(|skills| skills.switched_on_folder())
+            .transpose()
+            .map(Option::flatten)
             .map_err(|e: BoxError| RunnerError::Skills(e.to_string()))?;
         if let Ok(existing) = fs::symlink_metadata(&target) {
             if existing.is_dir() {
@@ -806,8 +846,11 @@ impl batonly_sandbox::boxed::TaskRunner for ClaudeRunner {
                 .collect(),
             timeout: request.timeout,
         };
-        let running = self
-            .start_task(&task)
+        let runner = self.clone();
+        let startup = control.clone();
+        let running = tokio::task::spawn_blocking(move || runner.start_controlled(&task, &startup))
+            .await
+            .map_err(|error| BoxError::Task(error.to_string()))?
             .map_err(|error| BoxError::Task(error.to_string()))?;
         let run_control = running.control();
         let shared_control = control.clone();
@@ -1038,6 +1081,15 @@ fn validate_relative_name(name: &str) -> Result<(), RunnerError> {
             "input file name {name:?} must be relative"
         )));
     }
+    // Attachments staged after inspection must not add a project skill or connector.
+    if name
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case(".claude") || part.eq_ignore_ascii_case(".mcp.json"))
+    {
+        return Err(RunnerError::InvalidRequest(
+            "reserved project settings path".into(),
+        ));
+    }
     let mut has_normal = false;
     for component in path.components() {
         match component {
@@ -1157,6 +1209,11 @@ fn build_command(
     let mut env = BTreeMap::new();
     let settings = &context.settings_home;
     env.insert(OsString::from("HOME"), settings.as_os_str().to_owned());
+    env.insert("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS".into(), "1".into());
+    env.insert(
+        OsString::from("ENABLE_CLAUDEAI_MCP_SERVERS"),
+        OsString::from("false"),
+    );
     env.insert(
         OsString::from("CLAUDE_CONFIG_DIR"),
         settings.as_os_str().to_owned(),
@@ -1372,6 +1429,8 @@ async fn wait_inner(
                 return Err(RunnerError::Credentials(error.to_string()));
             }
             Ok(TaskResult {
+                file_calls: parsed.file_calls,
+                cwd: inner.context.friend_folder.clone(),
                 answer: parsed.answer,
                 files,
                 record,
@@ -1737,7 +1796,11 @@ impl Drop for ChildGuard {
     }
 }
 
-fn write_input_files(context: &BoxContext, files: &[TaskFile]) -> Result<(), RunnerError> {
+fn check_input_files(
+    context: &BoxContext,
+    files: &[TaskFile],
+    stage: bool,
+) -> Result<(), RunnerError> {
     for file in files {
         let mut current = context.friend_folder.clone();
         let parts: Vec<&str> = file.name.split('/').collect();
@@ -1767,6 +1830,9 @@ fn write_input_files(context: &BoxContext, files: &[TaskFile]) -> Result<(), Run
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if !stage {
+                        continue;
+                    }
                     let to_create = if last {
                         current.parent().unwrap_or(&context.friend_folder)
                     } else {
@@ -1780,6 +1846,9 @@ fn write_input_files(context: &BoxContext, files: &[TaskFile]) -> Result<(), Run
                     return Err(RunnerError::Io(format!("{}: {error}", current.display())));
                 }
             }
+        }
+        if !stage {
+            continue;
         }
         fs::write(&current, &file.bytes)
             .map_err(|e| RunnerError::Io(format!("write {}: {e}", current.display())))?;

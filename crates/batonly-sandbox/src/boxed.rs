@@ -40,6 +40,32 @@ use tokio::sync::watch;
 /// Whether a real box backend is compiled into this build.
 pub const HAS_REAL_BOX: bool = cfg!(target_os = "macos");
 
+/// Entire settings file written and checked for each Codex task.
+pub const BOXED_CODEX_CONFIG: &str = "# Per-friend Codex settings for Batonly. The outer box is the\n\
+# boundary; Codex's own sandbox and approval prompts are off inside it.\n\
+approval_policy = \"never\"\n\
+sandbox_mode = \"danger-full-access\"\n\
+project_doc_max_bytes = 0\n";
+
+/// Parse the CLI banner for probe invalidation without a version floor or pin.
+#[must_use]
+pub fn boxed_version_from_output<'a>(agent: &str, output: &'a str) -> Option<&'a str> {
+    let version = match agent {
+        "claude" | "claude-code" => output.trim().strip_suffix(" (Claude Code)")?,
+        "codex" => output.trim().strip_prefix("codex-cli ")?,
+        _ => return None,
+    };
+    let mut parts = version.split('.');
+    (parts
+        .by_ref()
+        .take(3)
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .count()
+        == 3
+        && parts.next().is_none())
+    .then_some(version)
+}
+
 /// Provider hosts Claude Code may reach through the gate.
 ///
 /// The exact hosts from the box allowlist; no wildcards. Add a host only
@@ -389,6 +415,22 @@ pub trait BoxLauncher: Send + Sync {
     fn prepare(&self, request: BoxRequest, command: CommandSpec) -> Result<PreparedBox, BoxError> {
         let _ = (request, command);
         Err(BoxError::NoRealBox)
+    }
+
+    /// Prepare an agent turn, checking policy inside the same sandbox before
+    /// sending any task text. The low-level prepare API also serves non-task probes.
+    ///
+    /// # Errors
+    /// Refuses unsupported CLIs, ambiguous policy or a failed sandbox check.
+    fn prepare_task(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+        control: &TaskControl,
+    ) -> Result<PreparedBox, BoxError> {
+        let prepared = self.prepare(request.clone(), command.clone())?;
+        policy::verify(&request, &command, &prepared, control)?;
+        Ok(prepared)
     }
 
     /// Wrap a built-in product probe shell command or the probe's hidden
@@ -796,6 +838,40 @@ impl TaskControl {
         *self.tx.borrow()
     }
 
+    /// Serialize one launch or input operation with acceptance of a stop.
+    /// Never hold the guard across a wait for the child.
+    ///
+    /// # Errors
+    /// Refuses the operation after a stop or cancellation.
+    pub fn while_running<T>(&self, operation: impl FnOnce() -> T) -> Result<T, BoxError> {
+        let state = self.tx.borrow();
+        if state.is_some() {
+            return Err(BoxError::Task("task stopped during startup".into()));
+        }
+        let result = operation();
+        drop(state);
+        Ok(result)
+    }
+
+    /// Close stdin on cancellation, including when a write is pending.
+    pub async fn write_prompt(&self, mut stdin: tokio::process::ChildStdin, mut data: &[u8]) {
+        use tokio::io::AsyncWrite as _;
+        while !data.is_empty() {
+            let write = std::future::poll_fn(|cx| {
+                self.while_running(|| std::pin::Pin::new(&mut stdin).poll_write(cx, data))
+                    .unwrap_or(std::task::Poll::Ready(Ok(0)))
+            });
+            tokio::select! {
+                biased;
+                _ = self.wait_stop() => return,
+                result = write => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => data = &data[n..],
+                }
+            }
+        }
+    }
+
     /// Wait until a stop or cancel is requested.
     pub async fn wait_stop(&self) -> TaskStop {
         let mut rx = self.tx.subscribe();
@@ -894,6 +970,7 @@ impl Skills for NoRealBoxSkills {
     }
 }
 
+mod policy;
 pub mod probe;
 
 #[cfg(any(test, target_os = "macos"))]

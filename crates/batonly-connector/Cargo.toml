@@ -35,6 +35,7 @@ batonly-core = { workspace = true, features = ["os-key-store", "sqlite"] }
 batonly-proxy.workspace = true
 batonly-relay-client.workspace = true
 batonly-sandbox.workspace = true
+batonly-box-setup.workspace = true
 # Phase 3 box probes (slice X13) run their command and agent-task checks
 # through the merged Claude Code and Codex runner interfaces.
 batonly-claude-runner = { path = "../batonly-claude-runner" }

@@ -886,7 +886,7 @@ async fn runtime(out: &mut Vec<Check>, cfg: &ConnectorConfig, o: &DoctorOptions)
         )),
         RuntimeConfig::Boxed {} => {
             let checked = crate::box_paths::resolve_box_root(&o.data_dir)
-                .and_then(|root| crate::box_paths::BoxPaths::new(root).load_setup());
+                .and_then(|root| crate::box_paths::BoxPaths::new(root).load_ready_setup());
             out.push(boxed_setup_check(checked));
         }
         RuntimeConfig::Openclaw {
@@ -1010,7 +1010,7 @@ fn boxed_setup_check(
         Err(e) => Check::fail(
             "Box setup",
             e.code(),
-            "finish the box setup once in the app, then turn sharing on again",
+            "finish sharing setup in the app. If sharing is on, turn it off and on again.",
         ),
     }
 }
@@ -2808,6 +2808,9 @@ mod tests {
             assert!(c.code.as_ref().is_some_and(|k| k.params.is_empty()));
             let _ = version;
         }
+        let stale = boxed_setup_check(Err(BoxSetupError::ConsentRequired));
+        assert_eq!(stale.status, Status::Fail);
+        assert!(stale.fix.contains("turn it off and on again"));
         let c = boxed_setup_check(Err(BoxSetupError::Missing));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(c.code, None);

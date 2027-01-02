@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use batonly_sandbox::boxed::TaskControl;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -556,6 +557,14 @@ impl BoxTaskControl {
     /// runner starts; an ambiguous I/O or record error keeps the reserved
     /// slot and records a failed task (fail closed).
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskControlError> {
+        self.run_controlled(request, TaskControl::new()).await
+    }
+
+    pub(crate) async fn run_controlled(
+        &self,
+        request: TaskRequest,
+        control: TaskControl,
+    ) -> Result<TaskRecord, TaskControlError> {
         validate_ids(&request.friend_id, &request.task_id)?;
         let friend_id = request.friend_id.clone();
         let friend_lock = self.friend_lock(&friend_id);
@@ -568,7 +577,7 @@ impl BoxTaskControl {
         let now_ms = self.inner.clock.now().unix_millis();
         let placeholder = self.reserve(&friend_id, &task_id, now_ms)?;
 
-        match self.inner.task_run.run(request).await {
+        match self.inner.task_run.run_controlled(request, control).await {
             Ok(record) => {
                 let completed_at_ms = self.inner.clock.now().unix_millis();
                 let entry = TaskHistoryEntry {
