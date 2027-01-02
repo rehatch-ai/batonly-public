@@ -82,6 +82,10 @@ fn default_program(kind: AgentKind) -> PathBuf {
 }
 
 impl AgentFinder for FakeFinder {
+    fn saved_program(&self, _kind: AgentKind, path: &Path) -> Option<PathBuf> {
+        Some(path.to_owned())
+    }
+
     fn find(&self) -> Result<Option<FoundAgent>, FindError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.reply
@@ -257,6 +261,8 @@ pub struct FakeSignIn {
     state_error: Mutex<Option<SignInError>>,
     state_calls: AtomicUsize,
     starts: AtomicUsize,
+    state_for_calls: Mutex<Vec<AgentKind>>,
+    start_for_calls: Mutex<Vec<(AgentKind, Option<PathBuf>)>>,
 }
 
 impl FakeSignIn {
@@ -271,6 +277,8 @@ impl FakeSignIn {
             state_error: Mutex::new(None),
             state_calls: AtomicUsize::new(0),
             starts: AtomicUsize::new(0),
+            state_for_calls: Mutex::new(Vec::new()),
+            start_for_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -315,6 +323,25 @@ impl FakeSignIn {
     pub fn starts(&self) -> usize {
         self.starts.load(Ordering::SeqCst)
     }
+
+    /// The agent kinds passed to [`SignIn::state_for`], in call order.
+    #[must_use]
+    pub fn state_for_kinds(&self) -> Vec<AgentKind> {
+        self.state_for_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The (kind, recorded program) pairs passed to [`SignIn::start_for`],
+    /// in call order.
+    #[must_use]
+    pub fn start_for_calls(&self) -> Vec<(AgentKind, Option<PathBuf>)> {
+        self.start_for_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl SignIn for FakeSignIn {
@@ -347,6 +374,26 @@ impl SignIn for FakeSignIn {
         }
         result
     }
+
+    fn state_for(&self, kind: AgentKind) -> Result<SignInState, SignInError> {
+        self.state_for_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(kind);
+        self.state()
+    }
+
+    fn start_for(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<SignInState, SignInError> {
+        self.start_for_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((kind, program));
+        self.start()
+    }
 }
 
 /// A simple supported Claude Code agent for tests.
@@ -354,6 +401,16 @@ impl SignIn for FakeSignIn {
 pub fn found_claude(version: &str) -> FoundAgent {
     FoundAgent {
         kind: AgentKind::ClaudeCode,
+        version: Some(version.to_owned()),
+        supported: true,
+    }
+}
+
+/// A simple supported Codex agent for tests.
+#[must_use]
+pub fn found_codex(version: &str) -> FoundAgent {
+    FoundAgent {
+        kind: AgentKind::Codex,
         version: Some(version.to_owned()),
         supported: true,
     }

@@ -116,6 +116,39 @@ struct Record {
     program: Option<String>,
 }
 
+/// Check the saved executable and return its canonical path without running it.
+///
+/// # Errors
+///
+/// Returns `ProgramMissing` for an unusable file or a denied Codex path.
+pub fn validate_setup_program(agent: AgentKind, program: &Path) -> Result<PathBuf, BoxSetupError> {
+    if !program.is_absolute() {
+        return Err(BoxSetupError::ProgramMissing);
+    }
+    let program_real = std::fs::canonicalize(program).map_err(|_| BoxSetupError::ProgramMissing)?;
+    let program_meta =
+        std::fs::metadata(&program_real).map_err(|_| BoxSetupError::ProgramMissing)?;
+    if !program_meta.is_file() {
+        return Err(BoxSetupError::ProgramMissing);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if program_meta.permissions().mode() & 0o111 == 0 {
+            return Err(BoxSetupError::ProgramMissing);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = &program_meta;
+    if agent == AgentKind::Codex
+        && (!crate::runtime::acp::find::codex_program_path_allowed(program)
+            || !crate::runtime::acp::find::codex_program_path_allowed(&program_real))
+    {
+        return Err(BoxSetupError::ProgramMissing);
+    }
+    Ok(program_real)
+}
+
 /// Resolved box data folders for one connector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxPaths {
@@ -296,30 +329,7 @@ impl BoxPaths {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(BoxSetupError::ProgramMissing)?;
-        let program_real =
-            std::fs::canonicalize(&program).map_err(|_| BoxSetupError::ProgramMissing)?;
-        let program_meta =
-            std::fs::metadata(&program_real).map_err(|_| BoxSetupError::ProgramMissing)?;
-        if !program_meta.is_file() {
-            return Err(BoxSetupError::ProgramMissing);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if program_meta.permissions().mode() & 0o111 == 0 {
-                return Err(BoxSetupError::ProgramMissing);
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = &program_meta;
-        if agent == AgentKind::Codex {
-            let under_codex = |p: &Path| p.components().any(|c| c.as_os_str() == ".codex");
-            if (under_codex(&program) || under_codex(&program_real))
-                && crate::runtime::acp::find::codex_program_dir(&program).is_none()
-            {
-                return Err(BoxSetupError::ProgramMissing);
-            }
-        }
+        validate_setup_program(agent, &program)?;
         let version = record
             .agent_version
             .as_deref()

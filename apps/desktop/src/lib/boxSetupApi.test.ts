@@ -30,9 +30,11 @@ describe("box setup IPC commands", () => {
     expect(invoke).toHaveBeenCalledWith("box_setup_skill", { name: "notes", on: true });
   });
 
-  it("sign-in and continue send nothing", async () => {
+  it("sign-in, re-sign-in and continue send nothing", async () => {
     await api.boxSetupSignIn();
     expect(invoke).toHaveBeenCalledWith("box_setup_sign_in");
+    await api.boxSetupReSignIn();
+    expect(invoke).toHaveBeenCalledWith("box_setup_re_sign_in");
     await api.boxSetupContinue();
     expect(invoke).toHaveBeenCalledWith("box_setup_continue");
   });

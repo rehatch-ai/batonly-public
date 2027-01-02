@@ -209,6 +209,41 @@ impl AgentFinder for DesktopAgentFinder {
         self.found_agents()
     }
 
+    fn saved_program(&self, kind: AgentKind, path: &Path) -> Option<PathBuf> {
+        let agent = match kind {
+            AgentKind::ClaudeCode => SkillsAgentKind::ClaudeCode,
+            AgentKind::Codex => SkillsAgentKind::Codex,
+        };
+        let canonical = batonly_connector::box_paths::validate_setup_program(agent, path).ok()?;
+        // Only compare paths. Never run a saved program to discover its identity.
+        let search = self.path_env.as_deref();
+        let candidates = match kind {
+            AgentKind::ClaudeCode => find::locate(search, &self.dirs, find::MAX_INSTALLS),
+            AgentKind::Codex => find::locate_codex(search, &self.codex_dirs, find::MAX_INSTALLS),
+        };
+        if !candidates
+            .iter()
+            .any(|candidate| fs::canonicalize(candidate).is_ok_and(|p| p == canonical))
+        {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use batonly_sandbox::boxed::profile::{ProfileAgent, validate_sign_in_program};
+            let profile = match kind {
+                AgentKind::ClaudeCode => ProfileAgent::ClaudeCode,
+                AgentKind::Codex => ProfileAgent::Codex,
+            };
+            let dir = if kind == AgentKind::Codex {
+                find::codex_program_dir(&canonical)
+            } else {
+                None
+            };
+            validate_sign_in_program(&real_home()?, profile, &canonical, dir.as_deref()).ok()?;
+        }
+        Some(canonical)
+    }
+
     fn program(&self, kind: AgentKind) -> Option<PathBuf> {
         self.programs.program(kind)
     }
@@ -389,7 +424,11 @@ impl DesktopSignIn {
 
     #[cfg(test)]
     #[allow(clippy::unnecessary_wraps)]
-    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn launcher(
+        &self,
+        kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         let _ = kind;
         match &self.launcher {
             TestLauncher::Fixed(launcher) => Ok(Arc::clone(launcher)),
@@ -399,18 +438,30 @@ impl DesktopSignIn {
 
     #[cfg(all(not(test), not(target_os = "macos")))]
     #[allow(clippy::unnecessary_wraps)]
-    fn launcher(&self, _kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn launcher(
+        &self,
+        _kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         let _ = self;
         Ok(Arc::new(NoRealBoxLauncher))
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
-    fn launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
-        self.mac_launcher(kind)
+    fn launcher(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+        self.mac_launcher(kind, program)
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
-    fn mac_launcher(&self, kind: AgentKind) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
+    fn mac_launcher(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<Arc<dyn BoxLauncher>, BoxSignInError> {
         use batonly_network_gate::NetworkGate as _;
         use batonly_sandbox::boxed::GatePort;
         use batonly_sandbox::{MacBoxLauncher, ProfileAgent, ProfileRequest};
@@ -419,9 +470,11 @@ impl DesktopSignIn {
             .real_home
             .as_deref()
             .ok_or_else(|| BoxSignInError::Invalid("the user home folder is unavailable".into()))?;
-        let program = self.programs.program(kind).ok_or_else(|| {
-            BoxSignInError::Invalid("the installed agent program was not found".into())
-        })?;
+        let program = program
+            .or_else(|| self.programs.program(kind))
+            .ok_or_else(|| {
+                BoxSignInError::Invalid("the installed agent program was not found".into())
+            })?;
         let provider = provider_for(kind, real_home)?;
         let sharing = SharingSignInHome::new(self.resolved_data_dir().join(SHARING_ROOT_DIR))?;
         let folder = sharing.folder(&provider, OWNER_FRIEND_ID)?;
@@ -446,10 +499,14 @@ impl DesktopSignIn {
             settings_home: folder.home().to_path_buf(),
             signin_folder: folder.signin().to_path_buf(),
             real_home: real_home.to_path_buf(),
+            codex_program_dir: if kind == AgentKind::Codex {
+                find::codex_program_dir(&program)
+            } else {
+                None
+            },
             agent_program: program,
             skills_folder: container.join("skills"),
             probe_helper_program: None,
-            codex_program_dir: None,
             sign_in_flow: true,
         };
         let inner = MacBoxLauncher::new(template)
@@ -520,6 +577,8 @@ fn provider_for(kind: AgentKind, real_home: &Path) -> Result<FileSignInProvider,
 fn map_box_sign_in_error(error: BoxSignInError) -> SignInError {
     match error {
         BoxSignInError::Box(BoxError::NoRealBox) => SignInError::NoRealBox,
+        BoxSignInError::Canceled => SignInError::Canceled,
+        BoxSignInError::TimedOut => SignInError::TimedOut,
         BoxSignInError::Invalid(message) => SignInError::Unavailable(message),
         other => SignInError::Failed(other.to_string()),
     }
@@ -535,6 +594,10 @@ fn map_status(status: &SignInStatus) -> SignInState {
 
 impl SignIn for DesktopSignIn {
     fn state(&self) -> Result<SignInState, SignInError> {
+        self.state_for(self.kind())
+    }
+
+    fn state_for(&self, kind: AgentKind) -> Result<SignInState, SignInError> {
         #[cfg(test)]
         if matches!(
             self.launcher,
@@ -546,7 +609,6 @@ impl SignIn for DesktopSignIn {
         if !batonly_sandbox::boxed::HAS_REAL_BOX {
             return Err(SignInError::NoRealBox);
         }
-        let kind = self.kind();
         let manager = self
             .open_manager(kind, Arc::new(NoRealBoxLauncher))
             .map_err(map_box_sign_in_error)?;
@@ -555,8 +617,17 @@ impl SignIn for DesktopSignIn {
     }
 
     fn start(&self) -> Result<SignInState, SignInError> {
-        let kind = self.kind();
-        let launcher = self.launcher(kind).map_err(map_box_sign_in_error)?;
+        self.start_for(self.kind(), self.programs.program(self.kind()))
+    }
+
+    fn start_for(
+        &self,
+        kind: AgentKind,
+        program: Option<PathBuf>,
+    ) -> Result<SignInState, SignInError> {
+        let launcher = self
+            .launcher(kind, program)
+            .map_err(map_box_sign_in_error)?;
         let manager = self
             .open_manager(kind, launcher)
             .map_err(map_box_sign_in_error)?;
@@ -698,7 +769,7 @@ fn coded(error: &SetupError) -> IpcError {
 /// The current setup screen state and what still blocks "Continue".
 #[tauri::command]
 pub async fn box_setup_state(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
-    off_main(&state, SetupOnce::view).await
+    off_main(&state, SetupOnce::view_with_sign_in).await
 }
 
 /// The saved completion summary only (no finder, skills or sign-in calls):
@@ -742,6 +813,14 @@ pub async fn box_setup_skill(
 #[tauri::command]
 pub async fn box_setup_sign_in(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
     off_main(&state, |setup| setup.start_sign_in().map_err(|e| coded(&e))).await?
+}
+
+/// Re-run the one-time sign-in for a completed setup whose sign-in has
+/// become unusable. Only the sharing sign-in is cleared and restarted; the
+/// completion record and the setup flow are never touched.
+#[tauri::command]
+pub async fn box_setup_re_sign_in(state: State<'_, BoxSetupState>) -> Result<SetupView, IpcError> {
+    off_main(&state, |setup| setup.re_sign_in().map_err(|e| coded(&e))).await?
 }
 
 /// Finish setup once: check every step, copy only the switched-on skills and
@@ -1430,6 +1509,127 @@ mod tests {
         let found = finder.find().unwrap().unwrap();
         assert_eq!(found.version.as_deref(), Some("2.1.357"));
         assert!(!found.supported);
+    }
+
+    #[cfg(unix)]
+    fn save_restart_record(record: &Path, kind: AgentKind, path: &Path) {
+        write_file(
+            record,
+            &serde_json::json!({
+                "version": batonly_box_setup::SETUP_RECORD_VERSION,
+                "completed": true, "agent": kind.id(), "program": path,
+                "words_version": SHARING_STEP_WORDS_VERSION,
+                "words": batonly_box_setup::SHARING_STEP_WORDS,
+                "tick": batonly_box_setup::SHARING_STEP_TICK,
+            })
+            .to_string(),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_checks_the_saved_install_before_opening_the_sharing_folder() {
+        use std::os::unix::fs::symlink;
+
+        for (kind, name, marker, credentials) in [
+            (
+                AgentKind::ClaudeCode,
+                "claude",
+                ".credentials.json",
+                r#"{"claudeAiOauth":{"accessToken":"access","refreshToken":"refresh"}}"#,
+            ),
+            (
+                AgentKind::Codex,
+                "codex",
+                "codex/auth.json",
+                r#"{"tokens":{"access_token":"access","refresh_token":"refresh"}}"#,
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let root = fs::canonicalize(dir.path()).unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let bin = home.join(".local/bin");
+            let program = bin.join(name);
+            let folder = data
+                .join(SHARING_ROOT_DIR)
+                .join(kind.id())
+                .join(OWNER_FRIEND_ID);
+            let sentinel = folder.join("signin/keep");
+            write_file(&sentinel, "preserve");
+            let launcher = Arc::new(
+                FakeBoxLauncher::new()
+                    .with_sign_in_marker(folder.join("signin").join(marker), credentials),
+            );
+            let programs = Arc::new(AgentPrograms::default());
+            if kind == AgentKind::Codex {
+                programs.record(AgentKind::ClaudeCode, bin.join("claude"));
+            }
+            let finder = Arc::new(DesktopAgentFinder::with_dirs_and_programs(
+                root.join("scratch"),
+                None,
+                vec![bin.clone()],
+                Arc::clone(&programs),
+            ));
+            let setup = SetupOnce::new(
+                &data,
+                finder.clone(),
+                Arc::new(FakeSkills::off(&[], root.join("skills"))),
+                Arc::new(DesktopSignIn::with_launcher(
+                    &data,
+                    Some(home.clone()),
+                    programs,
+                    launcher.clone(),
+                )),
+            );
+            let record = data.join(SETUP_RECORD_FILE);
+            let save = |path: &Path| save_restart_record(&record, kind, path);
+            let rejected = |path: &Path| {
+                save(path);
+                assert_eq!(setup.view_with_sign_in().sign_in.state, None);
+                assert_eq!(setup.re_sign_in().unwrap_err().code(), "program_missing");
+                assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+                assert_eq!(launcher.calls().len(), 0);
+            };
+            rejected(Path::new("relative"));
+            rejected(&program);
+            write_file(&program, "not executable");
+            rejected(&program);
+            fs::remove_file(&program).unwrap();
+            let other = bin.join(if name == "claude" { "codex" } else { "claude" });
+            write_fake_agent_program(&other, "other agent");
+            rejected(&other);
+            if kind == AgentKind::Codex {
+                let denied = home.join(".codex/settings/codex");
+                write_fake_agent_program(&denied, "denied");
+                symlink(&denied, &program).unwrap();
+                rejected(&program);
+                fs::remove_file(&program).unwrap();
+            }
+
+            let target = home.join("versions").join(name);
+            write_fake_agent_program(&target, "installed");
+            symlink(&target, &program).unwrap();
+            save(&program);
+            let before = fs::read(&record).unwrap();
+            assert_eq!(finder.saved_program(kind, &program), Some(target));
+            assert_eq!(
+                setup.view_with_sign_in().sign_in.state,
+                Some(SignInState::SignedOut)
+            );
+            assert_eq!(
+                setup.re_sign_in().unwrap().sign_in.state,
+                Some(SignInState::SignedIn)
+            );
+            assert_eq!(
+                setup.view_with_sign_in().sign_in.state,
+                Some(SignInState::SignedIn)
+            );
+            assert_eq!(launcher.calls().len(), 1);
+            assert_eq!(launcher.calls()[0].agent, kind.id());
+            assert_eq!(fs::read(record).unwrap(), before);
+        }
     }
 
     #[cfg(unix)]

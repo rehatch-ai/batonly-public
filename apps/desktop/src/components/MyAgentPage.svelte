@@ -28,6 +28,7 @@
     type OwnerGroups,
   } from "../lib/ownerCards";
   import type { PersonName } from "../lib/personName";
+  import { SIGN_IN_BUTTON, errorLine } from "../lib/boxSetup";
   import OwnerGloves from "./OwnerGloves.svelte";
 
   let {
@@ -40,6 +41,7 @@
     handUnreadable = false,
     onCheckAgain,
     openLines = {},
+    onSignIn,
   }: {
     groups: OwnerGroups;
     /** Someone has access (a paired friend). */
@@ -55,6 +57,8 @@
     onCheckAgain?: () => Promise<void>;
     /** Per card: why its last Open could not open the box (`lib/openCardLine.ts`); gone at the next press. */
     openLines?: Record<string, string>;
+    /** Re-run the one-time sign-in for a card stopped by an unusable sign-in. Resolves when it started. */
+    onSignIn?: (taskId: string) => Promise<void>;
   } = $props();
 
   let checking = $state(false);
@@ -78,6 +82,23 @@
       const next = new Set(stopping);
       next.delete(taskId);
       stopping = next;
+    }
+  }
+
+  // All stopped cards share one sign-in and one Terminal session.
+  let signingIn = $state(false);
+  let signInFailed = $state<{ taskId: string; line: string } | null>(null);
+  async function signIn(taskId: string) {
+    if (signingIn || !onSignIn) return;
+    signingIn = true;
+    signInFailed = null;
+    try {
+      await onSignIn(taskId);
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      signInFailed = { taskId, line: errorLine(typeof code === "string" ? code : "sign_in_failed") };
+    } finally {
+      signingIn = false;
     }
   }
 
@@ -152,6 +173,16 @@
             <div class="main">
               {@render title(r.person, r.cardName)}
               {#if r.cause}<p class="cause">{r.cause}</p>{/if}
+              {#if r.signInRequired}
+                {#if signInFailed?.taskId === r.taskId}
+                  <p class="cause" role="status" data-testid="finished-sign-in-failed">{signInFailed.line}</p>
+                {/if}
+                <button
+                  class="quiet sign-in"
+                  disabled={signingIn || !onSignIn}
+                  onclick={() => void signIn(r.taskId)}
+                  data-testid="finished-sign-in">{SIGN_IN_BUTTON}</button>
+              {/if}
             </div>
             <span class="when"><span class="mark">{r.mark}</span>{#if r.took}{" "}{r.took}{/if}</span>
           </li>
@@ -237,6 +268,9 @@
   .quiet {
     border: 1px solid var(--line);
     background: transparent;
+  }
+  .sign-in {
+    margin-top: 8px;
   }
   .none,
   .no-cards p {

@@ -651,6 +651,23 @@ fn validate_write_roots(real_home: &Path, a: &Path, b: &Path) -> Result<(), BoxE
     Ok(())
 }
 
+/// Check a canonical sign-in executable before preparing the sharing folder.
+///
+/// # Errors
+///
+/// Returns a box error for a denied location or unusable executable.
+pub fn validate_sign_in_program(
+    home: &Path,
+    agent: ProfileAgent,
+    program: &Path,
+    codex_dir: Option<&Path>,
+) -> Result<(), BoxError> {
+    if let Some(dir) = codex_dir {
+        validate_codex_program_dir(home, dir)?;
+    }
+    launcher::validate_agent_program(home, agent, program, codex_dir)
+}
+
 fn reject_inside_sensitive(real_home: &Path, path: &Path, label: &str) -> Result<(), BoxError> {
     for rel in [
         ".claude",

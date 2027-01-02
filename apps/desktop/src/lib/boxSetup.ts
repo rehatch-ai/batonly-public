@@ -84,6 +84,7 @@ export const SIGN_IN_BUTTON = "Sign in";
 export const SIGN_IN_TRY_AGAIN = "Try again";
 export const SIGN_IN_STARTING = "Waiting for you to finish signing in…";
 export const SIGN_IN_NEEDS_ATTENTION = "Finish signing in to continue.";
+export const SIGN_IN_AGAIN = "Your agent needs you to sign in again.";
 export const SIGN_IN_READY = "Signed in.";
 export const SIGN_IN_FAILED = "Sign-in couldn't start. Try again.";
 export const SIGN_IN_UNAVAILABLE = "Sign-in isn't available in this build yet.";
@@ -132,6 +133,12 @@ export function errorLine(code: string | null | undefined): string {
       return "Tick the box above to continue.";
     case "sign_in_required":
       return SIGN_IN_NEEDS_ATTENTION;
+    case "sign_in_canceled":
+      return "Sign-in was canceled. Try again.";
+    case "sign_in_timed_out":
+      return "Sign-in timed out. Try again.";
+    case "program_missing":
+      return "Batonly couldn't find the installed agent. Check the installation and try again.";
     case "sign_in_failed":
       return SIGN_IN_FAILED;
     case "no_real_box":

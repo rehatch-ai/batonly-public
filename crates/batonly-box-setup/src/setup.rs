@@ -104,6 +104,12 @@ pub trait AgentFinder: Send + Sync {
         Ok(self.find()?.into_iter().collect())
     }
 
+    /// Resolve a recorded program to an installed executable for this agent
+    /// without launching it or changing the current selection.
+    fn saved_program(&self, _kind: AgentKind, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// The absolute installed program path selected for `kind`, when the
     /// finder keeps it. Written into the completion record so the connector
     /// runs the same program the owner set up; the default (test fakes) is
@@ -190,6 +196,12 @@ pub enum SignInState {
 /// Why a sign-in operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SignInError {
+    /// The interactive sign-in ended without credentials.
+    #[error("sign-in was canceled")]
+    Canceled,
+    /// The interactive sign-in exceeded its time limit.
+    #[error("sign-in timed out")]
+    TimedOut,
     /// No real box backend exists in this build, so no sign-in box runs.
     #[error("no real box is available in this build")]
     NoRealBox,
@@ -208,6 +220,8 @@ impl SignInError {
         match self {
             Self::NoRealBox => "no_real_box",
             Self::Unavailable(_) | Self::Failed(_) => "sign_in_failed",
+            Self::Canceled => "sign_in_canceled",
+            Self::TimedOut => "sign_in_timed_out",
         }
     }
 }
@@ -231,6 +245,35 @@ pub trait SignIn: Send + Sync {
     ///
     /// [`SignInError`] when the sign-in cannot start.
     fn start(&self) -> Result<SignInState, SignInError>;
+
+    /// Reads the sign-in state for a specific agent. The re-sign-in action
+    /// uses this because it knows the agent from the completion record, not
+    /// from a finder run in this process. The default calls [`Self::state`]
+    /// (test fakes hold one state whatever the agent); the desktop adapter
+    /// overrides it to read the named agent's sharing sign-in folder.
+    ///
+    /// # Errors
+    ///
+    /// [`SignInError`] when the state cannot be read.
+    fn state_for(&self, _kind: AgentKind) -> Result<SignInState, SignInError> {
+        self.state()
+    }
+
+    /// Starts the one-time sign-in for a specific agent, using the recorded
+    /// program path from the completion record rather than the finder's
+    /// in-memory cache. The default calls [`Self::start`]; the desktop
+    /// adapter overrides it to sign the named agent in.
+    ///
+    /// # Errors
+    ///
+    /// [`SignInError`] when the sign-in cannot start.
+    fn start_for(
+        &self,
+        _kind: AgentKind,
+        _program: Option<PathBuf>,
+    ) -> Result<SignInState, SignInError> {
+        self.start()
+    }
 }
 
 /// A stable code crossing to the web view, as `{code}`.
@@ -271,6 +314,12 @@ pub enum Blocker {
 /// Why a setup action was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SetupError {
+    /// The interactive sign-in ended without credentials.
+    #[error("sign-in was canceled")]
+    Canceled,
+    /// The interactive sign-in exceeded its time limit.
+    #[error("sign-in timed out")]
+    TimedOut,
     /// The saved completion record cannot be read.
     #[error("the setup record cannot be read")]
     RecordUnreadable,
@@ -330,6 +379,8 @@ impl SetupError {
             Self::WordsChanged => "words_changed",
             Self::SignInRequired => "sign_in_required",
             Self::SignInFailed => "sign_in_failed",
+            Self::Canceled => "sign_in_canceled",
+            Self::TimedOut => "sign_in_timed_out",
             Self::NoRealBox => "no_real_box",
             Self::ProgramMissing => "program_missing",
             Self::AlreadyComplete => "already_complete",
@@ -597,6 +648,8 @@ impl SetupOnce {
     fn map_sign_in(error: &SignInError) -> SetupError {
         match error {
             SignInError::NoRealBox => SetupError::NoRealBox,
+            SignInError::Canceled => SetupError::Canceled,
+            SignInError::TimedOut => SetupError::TimedOut,
             SignInError::Unavailable(_) | SignInError::Failed(_) => SetupError::SignInFailed,
         }
     }
@@ -667,6 +720,77 @@ impl SetupOnce {
             }
         }
         Ok(self.view())
+    }
+
+    fn saved_program(&self, record: &SetupRecord) -> Result<PathBuf, SetupError> {
+        record
+            .program
+            .as_deref()
+            .and_then(validate_program)
+            .and_then(|path| self.finder.saved_program(record.agent, Path::new(&path)))
+            .ok_or(SetupError::ProgramMissing)
+    }
+
+    /// Include current sharing status for completed setups without rerunning setup.
+    #[must_use]
+    pub fn view_with_sign_in(&self) -> SetupView {
+        let record = match self.completed_record() {
+            Err(error) => return self.blocked_by_record(&error),
+            Ok(None) => return self.partial_view(None),
+            Ok(Some(record)) if record.program.is_none() => {
+                return self.partial_view(Some(&record));
+            }
+            Ok(Some(record)) if !is_strict_record(&record) => {
+                return self.blocked_by_record(&SetupError::ProgramMissing);
+            }
+            Ok(Some(record)) => record,
+        };
+        let mut view = Self::completed_view(&record);
+        match self.saved_program(&record).and_then(|_| {
+            self.sign_in
+                .state_for(record.agent)
+                .map_err(|e| Self::map_sign_in(&e))
+        }) {
+            Ok(state) => view.sign_in.state = Some(state),
+            Err(error) => view.sign_in.error = Some(Coded::of(error.code())),
+        }
+        view
+    }
+
+    /// Re-runs the one-time sign-in for a completed setup whose sign-in has
+    /// become unusable (the sharing sign-in ran out). Only the sign-in is
+    /// cleared and restarted through the [`SignIn`] interface; the
+    /// completion record is never touched and the other completion guards
+    /// stay intact. A setup that is not complete falls through to
+    /// [`Self::start_sign_in`], the normal one-time path.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::RecordUnreadable`], [`SetupError::NoAgent`],
+    /// [`SetupError::AgentNotSupported`], [`SetupError::FindFailed`],
+    /// [`SetupError::ProgramMissing`], [`SetupError::Canceled`],
+    /// [`SetupError::TimedOut`], [`SetupError::SignInFailed`] or [`SetupError::NoRealBox`].
+    pub fn re_sign_in(&self) -> Result<SetupView, SetupError> {
+        let record = self.completed_record()?;
+        let Some(record) = record.filter(|record| record.program.is_some()) else {
+            return self.start_sign_in();
+        };
+        let kind = record.agent;
+        let program = self.saved_program(&record)?;
+        let state = self
+            .sign_in
+            .state_for(kind)
+            .map_err(|e| Self::map_sign_in(&e))?;
+        let current = match state {
+            SignInState::SignedIn | SignInState::SigningIn => state,
+            SignInState::SignedOut | SignInState::NeedsAttention => self
+                .sign_in
+                .start_for(kind, Some(program))
+                .map_err(|e| Self::map_sign_in(&e))?,
+        };
+        let mut view = Self::completed_view(&record);
+        view.sign_in.state = Some(current);
+        Ok(view)
     }
 
     /// Checks every step again, builds the folder holding only the
@@ -875,3 +999,6 @@ fn new_private_file(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod re_sign_in_tests;

@@ -431,7 +431,7 @@ impl MacBoxLauncher {
         profile.settings_home = request.settings_home.to_path_buf();
         profile.signin_folder = request.signin_folder.to_path_buf();
         profile.sign_in_flow = true;
-        if requested == ProfileAgent::Codex {
+        if requested == ProfileAgent::Codex && profile.codex_program_dir.is_none() {
             let codex_root = profile.real_home.join(".codex");
             if profile.agent_program.starts_with(&codex_root) {
                 let parent = profile.agent_program.parent().ok_or_else(|| {
@@ -560,9 +560,11 @@ impl MacBoxLauncher {
                 stop_written = true;
             }
             if stop_written && started.elapsed() >= request.timeout + Duration::from_secs(5) {
-                return Err(BoxError::Unavailable(
-                    "the sign-in terminal did not stop after the timeout".into(),
-                ));
+                return Ok(SignInBoxResult {
+                    exit_code: None,
+                    signed_in: false,
+                    timed_out: true,
+                });
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1218,7 +1220,7 @@ fn resolve_agent_program(
     resolve_box_path(program).map_err(BoxError::Io)
 }
 
-fn validate_agent_program(
+pub(super) fn validate_agent_program(
     real_home: &Path,
     agent: ProfileAgent,
     program: &Path,
@@ -2238,6 +2240,41 @@ env | sort > '{}'\n\
         assert!(!profile_path.exists());
         // The sharing-only folder is kept; the real home was untouched.
         assert!(fixture.signin.is_dir());
+    }
+
+    #[test]
+    fn sign_in_preflight_checks_sensitive_paths_and_keeps_the_approved_directory() {
+        use crate::boxed::profile::validate_sign_in_program;
+
+        let fixture = make_fixture(ProfileAgent::Codex);
+        let home = &fixture.real_home;
+        let dir = home.join(".codex/packages/standalone");
+        let program = dir.join("current/bin/codex");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        write_executable(&program, "#!/bin/sh\nexit 0\n");
+        assert!(validate_sign_in_program(home, ProfileAgent::Codex, &program, None).is_err());
+        assert!(validate_sign_in_program(home, ProfileAgent::ClaudeCode, &program, None).is_err());
+        validate_sign_in_program(home, ProfileAgent::Codex, &program, Some(&dir)).unwrap();
+
+        let mut profile = template(&fixture, ProfileAgent::Codex);
+        profile.agent_program = program;
+        profile.codex_program_dir = Some(dir.clone());
+        let launcher = MacBoxLauncher::new(profile);
+        let marker = fixture.signin.join("codex/auth.json");
+        let request = sign_in_request(
+            &fixture,
+            "codex",
+            &marker,
+            &|| false,
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            launcher
+                .sign_in_profile(&request)
+                .unwrap()
+                .codex_program_dir,
+            Some(dir)
+        );
     }
 
     #[test]

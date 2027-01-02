@@ -132,17 +132,11 @@ impl BoxedUpstream {
                 }
             }
         }
-        if outcome.timed_out {
-            return Err(SignInError::Upstream(
-                "the sign-in box timed out before sign-in finished".into(),
-            ));
-        }
-        Err(SignInError::Upstream(match outcome.exit_code {
-            Some(code) => {
-                format!("the sign-in box exited without a signed-in marker (code {code})")
-            }
-            None => "the sign-in box exited without a signed-in marker".into(),
-        }))
+        Err(if outcome.timed_out {
+            SignInError::TimedOut
+        } else {
+            SignInError::Canceled
+        })
     }
 }
 

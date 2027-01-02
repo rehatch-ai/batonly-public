@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // The friend's page's own line (C24, C37): the owner's short form must give the same figure.
 import { tookText } from "../../../friend-page/src/card/piece-strings.mjs";
-import { SIGN_IN_NEEDS_ATTENTION } from "./boxSetup";
+import { SIGN_IN_AGAIN } from "./boxSetup";
 import { allEmpty, causeLine, ownerGroups, sinceText, tookShort, type ActivityTaskLike } from "./ownerCards";
 
 const NOW = Date.parse("2026-12-15T15:00:00");
@@ -38,7 +38,7 @@ describe("causeLine (C46): only causes the code knows", () => {
     reason,
     ...more,
   });
-  it("words each known cause, Dee's words", () => {
+  it("explains each known cause", () => {
     expect(causeLine(t("canceled_by_provider"))).toBe("You stopped it.");
     expect(causeLine(t("cap_spend", { spend_cap_usd: "0.50" }))).toBe("Stopped at the US$0.50 limit for one card.");
     expect(causeLine(t("cap_wall_clock", { wall_clock_cap_s: 3600 }))).toBe(
@@ -49,7 +49,7 @@ describe("causeLine (C46): only causes the code knows", () => {
     expect(causeLine(t("sharing_paused"))).toBe("Your agent stopped before it finished.");
   });
   it("tells the owner a stopped card needs sign-in, using the existing sign-in words", () => {
-    expect(causeLine(t("sign_in_required"))).toBe(SIGN_IN_NEEDS_ATTENTION);
+    expect(causeLine(t("sign_in_required"))).toBe(SIGN_IN_AGAIN);
   });
   it("names the person through personName, with the fallback", () => {
     expect(causeLine(t("approval_timeout", { requester_typed_name: "Maya" }))).toBe("Went back to Maya after a day.");

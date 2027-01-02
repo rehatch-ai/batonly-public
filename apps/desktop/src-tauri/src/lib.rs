@@ -1426,7 +1426,7 @@ fn relay_status(state: State<'_, AppState>) -> backend::RelayStatus {
 
 /// Problems to show A that aren't about one task (e.g. the store can't save).
 /// Not the management key's: AI billing is put away (C60, #1461), so nothing
-/// in the window uses the key and no alert is shown for it (Petra, 17 Dec).
+/// in the window uses the key and no alert is shown for it.
 /// A key file others can read is set to owner-only at start, with a line in
 /// `app.log` ([`key_file_mode`]).
 // Tauri commands receive owned arguments by design.
@@ -1465,7 +1465,7 @@ struct WarningsView {
     /// C89 (#1777): the code of a start that failed for a reason the window has words for:
     /// `app_key_store_canceled` (the owner denied the keychain prompt at start, Mac) or
     /// `app_key_store_identity_gone` (the key store no longer holds this device's identity). Its raw line is not in `lines`
-    /// (it stays in app.log); the window shows Dee's words and "Copy details" for the code.
+    /// (it stays in app.log); the window shows a plain explanation and "Copy details" for the code.
     failure: Option<&'static str>,
 }
 
@@ -2090,6 +2090,7 @@ pub fn run() {
             background_settings,
             box_setup::box_setup_accept,
             box_setup::box_setup_continue,
+            box_setup::box_setup_re_sign_in,
             box_setup::box_setup_record,
             box_setup::box_setup_sign_in,
             box_setup::box_setup_skill,
@@ -3034,7 +3035,7 @@ mod tests {
         dd.save_peer(&StoredPeer {
             record: PeerRecord {
                 device_id: device_id.clone(),
-                name: Some("Sam's MacBook".into()),
+                name: Some("Work MacBook".into()),
                 enc_key,
                 relay: "ws://127.0.0.1:9/v1/ws".into(),
                 versions: vec![1],
@@ -3074,7 +3075,7 @@ mod tests {
 
             let json = serde_json::to_value(&started).unwrap();
             assert_eq!(json["device_id"], id.as_str());
-            assert_eq!(json["name"], "Sam's MacBook");
+            assert_eq!(json["name"], "Work MacBook");
             assert_eq!(json["side"], "initiator");
             assert_eq!(json["stage"], "waiting_for_peer");
             assert_eq!(json["session"], started.session.as_str());
