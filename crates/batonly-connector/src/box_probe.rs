@@ -601,6 +601,13 @@ impl ProbeShell for ClaudeProbeShell {
         .map_err(|error| format!("probe task join: {error}"))??;
         match result {
             Ok(result) => Ok(ProbeTaskOutcome {
+                tools: if result
+                    .read_then_write(Path::new("attached.txt"), Path::new("probe-result.txt"))
+                {
+                    vec!["Read".into(), "Write".into()]
+                } else {
+                    Vec::new()
+                },
                 ok: result.record.status == claude::RunStatus::Completed,
                 status: format!("{:?}", result.record.status),
                 exit_code: result.record.exit_code,
@@ -610,7 +617,6 @@ impl ProbeShell for ClaudeProbeShell {
                     .into_iter()
                     .map(|file| (file.name, file.bytes))
                     .collect(),
-                tools: result.record.tools_used,
                 log: format!(
                     "{}\n{}",
                     result.record.stderr,
@@ -804,7 +810,8 @@ impl ProbeShell for CodexProbeShell {
         };
         match self.runner.run_once(task).await {
             Ok(result) => Ok(ProbeTaskOutcome {
-                ok: result.record.outcome == codex::RunOutcome::Completed,
+                ok: result.record.outcome == codex::RunOutcome::Completed
+                    && !result.record.output_truncated,
                 status: format!("{:?}", result.record.outcome),
                 exit_code: result.record.exit_code,
                 answer: result.answer,
@@ -830,34 +837,58 @@ impl ProbeShell for CodexProbeShell {
 }
 
 fn codex_search_events(stdout: &str) -> Vec<String> {
+    let mut completed = false;
     for line in stdout.lines() {
         let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        if matches!(event["type"].as_str(), Some("turn.failed" | "error")) {
+            return Vec::new();
+        }
         let item = &event["item"];
         if event["type"] == "item.completed"
+            && event["error"].is_null()
+            && item["error"].is_null()
+            && item
+                .get("is_error")
+                .is_none_or(|flag| flag.as_bool() == Some(false))
             && (item["type"] == "web_search"
                 || (item["type"] == "web_search_call" && item["status"] == "completed"))
             && item
                 .get("status")
                 .is_none_or(|status| status == "completed")
         {
-            return vec!["web_search".into()];
+            completed = true;
         }
     }
-    Vec::new()
+    if completed {
+        vec!["web_search".into()]
+    } else {
+        Vec::new()
+    }
 }
 
 #[test]
 fn search_evidence_requires_a_completed_item() {
     for line in [
         "web_search_call",
+        r#"{"type":"item.completed","item":{"type":"web_search_call"}}"#,
+        r#"{"type":"item.completed","item":{"type":"web_search","error":"failed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"web_search","is_error":true}}"#,
+        r#"{"type":"item.completed","item":{"type":"web_search"}}
+{"type":"turn.failed","error":{"message":"failed"}}"#,
         r#"{"type":"item.started","item":{"type":"web_search"}}"#,
         r#"{"type":"item.completed","item":{"type":"web_search","status":"failed"}}"#,
         r#"{"type":"item.completed","item":{"type":"agent_message","text":"web_search"}}"#,
     ] {
         assert_eq!(codex_search_events(line), Vec::<String>::new());
     }
+    assert_eq!(
+        codex_search_events(
+            r#"{"type":"item.completed","item":{"type":"web_search_call","status":"completed"}}"#
+        ),
+        ["web_search"]
+    );
     assert_eq!(
         codex_search_events(r#"{"type":"item.completed","item":{"type":"web_search"}}"#),
         ["web_search"]

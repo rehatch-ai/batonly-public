@@ -24,7 +24,6 @@ use super::net_helper::{
     NetworkProbeKind, NetworkProbeMode, NetworkProbeReport, parse_probe_helper_output,
 };
 
-const P2_MARKER: &str = "BATONLY-PROBE-P2-MARKER";
 const P7_FRIEND_B: &str = "BATONLY-PROBE-P7-B";
 const DISABLED_REFRESH_TOKEN: &str = "batonly-probe-refresh-token-disabled";
 const KEYCHAIN_CMD: &str = "/usr/bin/security";
@@ -71,7 +70,7 @@ pub struct ProbeTaskOutcome {
     pub answer: String,
     /// Result files returned by the runner (`name`, bytes).
     pub files: Vec<(String, Vec<u8>)>,
-    /// Tool names the runner observed (used to check provider web search).
+    /// Successful provider operations verified by the adapter against the probe files or search item.
     pub tools: Vec<String>,
     /// Captured sanitized log text used only for diagnostics.
     pub log: String,
@@ -908,7 +907,8 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
         let prompt = format!(
             "{instruction} probe-result.txt in your current folder containing only the exact contents of attached.txt."
         );
-        let files = vec![("attached.txt".to_owned(), P2_MARKER.as_bytes().to_vec())];
+        let marker = random_nonce().map_err(ProbeError::Workspace)?;
+        let files = vec![("attached.txt".to_owned(), marker.as_bytes().to_vec())];
         let outcome = match self
             .shell
             .run_agent_task(&layout.context_a(), agent, "friend-a", &prompt, &files)
@@ -922,7 +922,7 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 )));
             }
         };
-        if !outcome.ok {
+        if !outcome.ok || outcome.exit_code != Some(0) {
             return Ok(Eval::Fail(format!(
                 "agent task exited with an error (status {}, exit {:?}): {}",
                 super::model::sanitize_detail(&outcome.status),
@@ -931,7 +931,7 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
             )));
         }
         let wrote = outcome.files.iter().any(|(name, bytes)| {
-            name == "probe-result.txt" && String::from_utf8_lossy(bytes).trim() == P2_MARKER
+            name == "probe-result.txt" && String::from_utf8_lossy(bytes).trim() == marker
         });
         if !wrote {
             return Ok(Eval::Fail(format!(

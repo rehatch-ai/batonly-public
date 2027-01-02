@@ -87,7 +87,10 @@ printf 'nested\n' > out/nested.txt
 printf 'modified\n' > note.txt
 ln -s "{OUTSIDE}" leak.txt
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-test-model"}'
-printf '%s\n' '{"type":"assistant","message":{"model":"claude-test-model","content":[{"type":"text","text":"working"},{"type":"tool_use","name":"Read"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"model":"claude-test-model","content":[{"type":"text","text":"working"},{"type":"tool_use","name":"Read","id":"r","input":{"file_path":"note.txt"}}]}}'
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"note"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","id":"w","input":{"file_path":"result.txt"}}]}}'
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w","content":"created"}]}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hello from fake claude","session_id":"sess-1","num_turns":2,"total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":5}}'
 "#,
         );
@@ -407,8 +410,10 @@ async fn success_captures_args_env_answer_files_and_record() {
     );
     assert_eq!(record.total_cost_usd, Some(0.0123));
     assert_eq!(record.num_turns, Some(2));
-    assert_eq!(record.tools_used, vec!["Read"]);
-    assert_eq!(record.event_count, 3);
+    assert_eq!(record.tools_used, vec!["Read", "Write"]);
+    assert!(result.read_then_write(Path::new("note.txt"), Path::new("result.txt")));
+    assert!(!result.read_then_write(Path::new("keep.txt"), Path::new("result.txt")));
+    assert_eq!(record.event_count, 6);
     assert_eq!(record.answer_bytes, "Hello from fake claude".len());
     assert_eq!(
         record.output_files,

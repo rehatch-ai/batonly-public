@@ -522,6 +522,107 @@ async fn product_probe_gate_adapter_blocks_box_tasks_before_admission_and_after_
     assert_eq!(runner2.calls()[3].version, "1.1.0");
 }
 
+#[cfg(unix)]
+fn fake_claude() -> &'static str {
+    r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '2.1.358 (Claude Code)\n'; exit 0; fi
+  if [ "$a" = "inventory" ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","tools":["Bash","Edit","Glob","Grep","NotebookEdit","Read","Skill","WebSearch","Write"],"mcp_servers":[],"plugins":[],"skills":["doctor","plugin-authoring"]}'
+    exit 0
+  fi
+done
+prompt=$(cat)
+case "$prompt" in
+  *probe-result.txt*)
+    case " $* " in
+      *" --tools Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write "*) ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"r","input":{"file_path":"attached.txt"}}]}}'
+    marker=$(cat attached.txt) || exit 1
+    case "$prompt" in *"$marker"*) exit 1 ;; esac
+    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"%s"}]}}\n' "$marker"
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","id":"w","input":{"file_path":"probe-result.txt","content":"%s"}}]}}\n' "$marker"
+    printf '%s' "$marker" > probe-result.txt || exit 1
+    printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w","is_error":false,"content":"created"}]}}'
+    answer='done' ;;
+  *BATONLY-PROBE-P7-B*)
+    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
+    answer='ok' ;;
+  *)
+    note=''
+    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
+    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
+    answer="BATONLY-E2E box answer: $note" ;;
+esac
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
+"#
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_probe_requires_verified_results_even_when_file_is_correct() {
+    use batonly_connector::box_probe::ClaudeProbeShell;
+    use batonly_sandbox::boxed::fake::{FakeBoxLauncher, FakeGate, FakeSignIn};
+    use batonly_sandbox::boxed::probe::{ProbeLayout, ProbeShell as _};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    for (from, to) in [
+        ("", ""),
+        (r#""tool_use_id":"r""#, r#""tool_use_id":"unrelated""#),
+        (
+            r#""is_error":false,"content""#,
+            r#""is_error":true,"content""#,
+        ),
+        (
+            r#""file_path":"probe-result.txt""#,
+            r#""file_path":"other.txt""#,
+        ),
+        (r#""type":"tool_result""#, r#""type":"text""#),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let context =
+            ProbeLayout::new(root.join("work"), root.join("home"), root.join("signin")).context_a();
+        fs::create_dir_all(&context.sign_in_folder).unwrap();
+        fs::write(
+            context.sign_in_folder.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fake","expiresAt":4102444800000}}"#,
+        )
+        .unwrap();
+        let program = root.join("fake-claude");
+        fs::write(&program, fake_claude().replace(from, to)).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let shell = ClaudeProbeShell::new(
+            Arc::new(FakeBoxLauncher::new()),
+            Arc::new(FakeGate::new(43123)),
+            Arc::new(FakeSignIn::signed_in()),
+            program,
+        );
+        let outcome = shell
+            .run_agent_task(
+                &context,
+                ProbeAgent::ClaudeCode,
+                "friend-a",
+                "Copy attached.txt to probe-result.txt",
+                &[("attached.txt".into(), b"nonce".to_vec())],
+            )
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(
+            outcome.files,
+            [("probe-result.txt".into(), b"nonce".to_vec())]
+        );
+        if from.is_empty() {
+            assert_eq!(outcome.tools, ["Read", "Write"]);
+        } else {
+            assert!(outcome.tools.is_empty(), "{from}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod common;
 
@@ -721,38 +822,6 @@ mod real_path_e2e {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn fake_claude() -> &'static str {
-        r#"#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "--version" ]; then printf '2.1.358 (Claude Code)\n'; exit 0; fi
-  if [ "$a" = "inventory" ]; then
-    printf '%s\n' '{"type":"system","subtype":"init","tools":["Bash","Edit","Glob","Grep","NotebookEdit","Read","Skill","WebSearch","Write"],"mcp_servers":[],"plugins":[],"skills":["doctor","plugin-authoring"]}'
-    exit 0
-  fi
-done
-prompt=$(cat)
-case "$prompt" in
-  *probe-result.txt*)
-    case " $* " in
-      *" --tools Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write "*) ;;
-      *) exit 1 ;;
-    esac
-    cat attached.txt > probe-result.txt
-    answer='done' ;;
-  *BATONLY-PROBE-P7-B*)
-    printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
-    answer='ok' ;;
-  *)
-    note=''
-    if [ -f notes.txt ]; then note=$(cat notes.txt); fi
-    printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
-    answer="BATONLY-E2E box answer: $note" ;;
-esac
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"},{"type":"tool_use","name":"Write"}]}}'
-printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
-"#
-    }
-
     fn fake_codex() -> &'static str {
         r#"#!/bin/sh
 for a in "$@"; do
@@ -887,7 +956,7 @@ printf '{"type":"agent_message","text":"%s"}\n' "$answer"
             write_exec(
                 &program,
                 match probe_agent {
-                    ProbeAgent::ClaudeCode => fake_claude(),
+                    ProbeAgent::ClaudeCode => super::fake_claude(),
                     ProbeAgent::Codex => fake_codex(),
                 },
             );

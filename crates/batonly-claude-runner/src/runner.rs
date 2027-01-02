@@ -161,6 +161,17 @@ pub struct TaskResult {
     pub files: Vec<TaskFile>,
     /// Run metadata.
     pub record: RunRecord,
+    file_calls: crate::parse::FileCalls,
+    cwd: PathBuf,
+}
+
+impl TaskResult {
+    /// Whether a successful Read of the source completed before a successful
+    /// Write to the target started. Relative paths resolve against the task folder.
+    #[must_use]
+    pub fn read_then_write(&self, source: &Path, target: &Path) -> bool {
+        self.file_calls.read_then_write(&self.cwd, source, target)
+    }
 }
 
 /// Why a task did not complete.
@@ -1386,6 +1397,8 @@ async fn wait_inner(
                 return Err(RunnerError::Credentials(error.to_string()));
             }
             Ok(TaskResult {
+                file_calls: parsed.file_calls,
+                cwd: inner.context.friend_folder.clone(),
                 answer: parsed.answer,
                 files,
                 record,

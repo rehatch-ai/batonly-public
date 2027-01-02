@@ -439,7 +439,7 @@ async fn stale_probe_version_and_corrupt_report_are_discarded_and_reprobed() {
         .await
         .expect("pass");
     let mut stale = report.clone();
-    stale.probe_version = PROBE_VERSION + 1;
+    stale.probe_version = 7; // Previously admitted unconfirmed tool calls.
     let path = fx
         .gate_config
         .store_dir
@@ -750,6 +750,7 @@ mod trial_shell_tests {
     struct TestShell {
         keychain: Mutex<HashMap<String, String>>,
         fail_ready: bool,
+        alter_task: Option<fn(&mut ProbeTaskOutcome)>,
         fail_network: bool,
         network_helper_missing: bool,
         network_helper_crashed: bool,
@@ -1183,26 +1184,33 @@ mod trial_shell_tests {
             agent: ProbeAgent,
             _friend: &str,
             prompt: &str,
-            _files: &[(String, Vec<u8>)],
+            files: &[(String, Vec<u8>)],
         ) -> Result<ProbeTaskOutcome, String> {
             if prompt.contains("probe-result.txt") {
-                assert!(!prompt.contains("BATONLY-PROBE-P2-MARKER"));
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].0, "attached.txt");
+                let marker = std::str::from_utf8(&files[0].1).unwrap();
+                assert!(!prompt.contains(marker));
                 assert_eq!(prompt.contains("web search"), agent == ProbeAgent::Codex);
-                return Ok(ProbeTaskOutcome {
+                let mut outcome = ProbeTaskOutcome {
                     ok: true,
                     status: "Completed".to_owned(),
                     exit_code: Some(0),
                     answer: "done".to_owned(),
                     files: vec![(
                         "probe-result.txt".to_owned(),
-                        b"BATONLY-PROBE-P2-MARKER\n".to_vec(),
+                        format!("{marker}\n").into_bytes(),
                     )],
                     tools: match agent {
                         ProbeAgent::ClaudeCode => vec!["Read".into(), "Write".into()],
                         ProbeAgent::Codex => vec!["web_search".into()],
                     },
                     log: String::new(),
-                });
+                };
+                if let Some(alter) = self.alter_task {
+                    alter(&mut outcome);
+                }
+                return Ok(outcome);
             }
             if prompt.contains("BATONLY-PROBE-P7-A") {
                 return Ok(ProbeTaskOutcome {
@@ -1241,6 +1249,30 @@ mod trial_shell_tests {
                 fx.gate_config.real_home.clone(),
                 fx.gate_config.sign_in_root.clone(),
             ),
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_task_requires_success_verified_tools_and_current_attachment() {
+        let failures: [fn(&mut ProbeTaskOutcome); 6] = [
+            |task| task.ok = false,
+            |task| task.exit_code = Some(1),
+            |task| task.tools.clear(),
+            |task| task.files.clear(),
+            |task| task.files[0].0 = "other.txt".into(),
+            |task| task.files[0].1 = b"BATONLY-PROBE-P2-MARKER".to_vec(),
+        ];
+        for alter in failures {
+            let fx = Fixture::new();
+            let request = trial_request(&fx, ProbeAgent::ClaudeCode, "bad-task");
+            let runner = TrialProbeRunner::new(TestShell {
+                alter_task: Some(alter),
+                ..TestShell::default()
+            });
+            let checks = runner.run(&request).await.expect("checks");
+            assert!(checks.iter().any(
+                |check| check.code == CODE_AGENT_TASK && check.status == ProbeCheckStatus::Fail
+            ));
         }
     }
 
