@@ -355,6 +355,9 @@ pub(crate) struct Vitals {
     /// A no or a reset could not be written down: nothing is sent until a
     /// later change is saved (the file may still say yes).
     blocked: AtomicBool,
+    /// `app_opened` was already handed to the network this session (at
+    /// launch, or on the first yes): a later yes does not send it again.
+    app_opened_sent: AtomicBool,
     /// Where events go; `ENDPOINT` unless a test says otherwise.
     url: String,
     client: Option<reqwest::Client>,
@@ -374,6 +377,7 @@ impl Vitals {
             next_key: AtomicU64::new(0),
             handles: Mutex::default(),
             blocked: AtomicBool::new(false),
+            app_opened_sent: AtomicBool::new(false),
             url: ENDPOINT.to_owned(),
             client: vitals_client(true).ok(),
         }
@@ -558,6 +562,9 @@ impl Vitals {
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
             return;
         }
+        if matches!(event, Event::AppOpened) {
+            self.app_opened_sent.store(true, Ordering::SeqCst);
+        }
         self.note_tried(&b);
         let key = self.next_key.fetch_add(1, Ordering::SeqCst);
         let guard = InFlight {
@@ -575,6 +582,17 @@ impl Vitals {
             me.note_outcome(&b, outcome);
         });
         handles.insert(key, h);
+    }
+
+    /// `app_opened` once per session. At launch, `at_start` records it when
+    /// the person had already said yes; the first yes given later in this
+    /// session records it here instead, so that first session still counts.
+    /// The guard skips it when launch (or an earlier yes) already recorded it.
+    fn record_app_opened_once(self: &Arc<Self>) {
+        if self.app_opened_sent.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.record(&Event::AppOpened);
     }
 
     async fn post(&self, b: &Value) -> Outcome {
@@ -715,6 +733,9 @@ pub async fn vitals_set<R: Runtime>(
     state
         .set_enabled(enabled)
         .map_err(|_| IpcError::new("vitals_not_saved"))?;
+    if enabled {
+        state.record_app_opened_once();
+    }
     Ok(state.status())
 }
 
@@ -1668,5 +1689,92 @@ mod tests {
         listed.sort_unstable();
         mine.sort_unstable();
         assert_eq!(mine, listed);
+    }
+
+    /// `app_opened` is recorded at launch when the person
+    /// had already said yes. A first yes given later in the same session must
+    /// send it too — once — so that first session still counts.
+    mod first_session_accept_sends_app_opened {
+        use super::{Fake, fake, rows, vitals_at, wait_for};
+        use crate::vitals::{Vitals, vitals_set};
+        use serde_json::Value;
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tauri::Manager;
+
+        /// A mock app whose beta terms are accepted and which holds `v`.
+        /// The terms gate a yes; a no never needs them. The settings folder
+        /// is returned too so it lives as long as the app needs it.
+        fn accepted_app(
+            v: Arc<Vitals>,
+        ) -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+            let app = tauri::test::mock_app();
+            let settings = tempfile::tempdir().unwrap();
+            let bg =
+                crate::background::Background::new(crate::settings::Store::open(settings.path()));
+            crate::terms::accept(&bg.settings, crate::terms::VERSION).unwrap();
+            app.manage(bg);
+            app.manage(v);
+            (app, settings)
+        }
+
+        fn events(f: &Fake) -> Vec<String> {
+            f.got
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    serde_json::from_str::<Value>(r.split_once("\r\n\r\n").unwrap().1)
+                        .unwrap()["event"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn the_first_yes_sends_app_opened_exactly_once() {
+            let d = tempfile::tempdir().unwrap();
+            let f = fake(204);
+            let v = vitals_at(d.path(), &f.url);
+            // First launch: no yes yet, so nothing leaves.
+            v.at_start(false);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(f.got.lock().unwrap().is_empty());
+            // The person accepts usage counts in this same session.
+            let (app, _settings) = accepted_app(v.clone());
+            let st = app.state::<Arc<Vitals>>();
+            tauri::async_runtime::block_on(vitals_set(app.handle().clone(), st.clone(), true))
+                .unwrap();
+            wait_for(|| f.got.lock().unwrap().len() == 1);
+            assert_eq!(events(&f), ["app_opened"]);
+            assert_eq!(rows(&v).len(), 1);
+            // Once only: the same yes again in the session adds nothing.
+            tauri::async_runtime::block_on(vitals_set(app.handle().clone(), st.clone(), true))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(f.got.lock().unwrap().len(), 1);
+            assert_eq!(rows(&v).len(), 1);
+        }
+
+        #[test]
+        fn a_yes_after_a_launch_that_recorded_it_adds_nothing() {
+            let d = tempfile::tempdir().unwrap();
+            let f = fake(204);
+            let v = vitals_at(d.path(), &f.url);
+            v.set_enabled(true).unwrap(); // said yes in an earlier session
+            let (app, _settings) = accepted_app(v.clone());
+            let st = app.state::<Arc<Vitals>>();
+            v.at_start(false); // this launch records app_opened
+            wait_for(|| f.got.lock().unwrap().len() == 1);
+            assert_eq!(events(&f), ["app_opened"]);
+            // A same-session accept (the command) must not send a second one.
+            tauri::async_runtime::block_on(vitals_set(app.handle().clone(), st.clone(), true))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(f.got.lock().unwrap().len(), 1);
+            assert_eq!(rows(&v).len(), 1);
+        }
     }
 }
