@@ -813,7 +813,7 @@ impl ProbeShell for CodexProbeShell {
                     .into_iter()
                     .map(|file| (file.name, file.bytes))
                     .collect(),
-                tools: Vec::new(),
+                tools: codex_search_events(&result.record.stdout),
                 log: format!("{}\n{}", result.record.stdout, result.record.stderr),
             }),
             Err(error) => Ok(ProbeTaskOutcome {
@@ -827,6 +827,41 @@ impl ProbeShell for CodexProbeShell {
             }),
         }
     }
+}
+
+fn codex_search_events(stdout: &str) -> Vec<String> {
+    for line in stdout.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let item = &event["item"];
+        if event["type"] == "item.completed"
+            && (item["type"] == "web_search"
+                || (item["type"] == "web_search_call" && item["status"] == "completed"))
+            && item
+                .get("status")
+                .is_none_or(|status| status == "completed")
+        {
+            return vec!["web_search".into()];
+        }
+    }
+    Vec::new()
+}
+
+#[test]
+fn search_evidence_requires_a_completed_item() {
+    for line in [
+        "web_search_call",
+        r#"{"type":"item.started","item":{"type":"web_search"}}"#,
+        r#"{"type":"item.completed","item":{"type":"web_search","status":"failed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"web_search"}}"#,
+    ] {
+        assert!(codex_search_events(line).is_empty());
+    }
+    assert_eq!(
+        codex_search_events(r#"{"type":"item.completed","item":{"type":"web_search"}}"#),
+        ["web_search"]
+    );
 }
 
 #[cfg(all(test, unix))]
@@ -888,6 +923,14 @@ mod tests {
                 ));
             }
             self.inner.prepare(request, command)
+        }
+
+        fn prepare_task(
+            &self,
+            request: BoxRequest,
+            command: CommandSpec,
+        ) -> Result<PreparedBox, BoxError> {
+            self.prepare(request, command)
         }
 
         fn prepare_probe(

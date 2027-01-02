@@ -144,9 +144,13 @@ Pass/Fail: card in with message + file; answer text + one file out on the existi
 
 ## 6. P2-P7 probe checks before the task (Claude Code)
 
+Before each agent turn the box verifies the installed version and policy, even with a cached probe. The checked versions are Claude Code 2.1.358 and Codex 0.180.0. Other versions fail closed. Check that an unsupported version is refused before it receives a task.
+
+For Claude Code, switch on one skill and leave another off. Confirm the enabled skill loads and its instructions work. Confirm the disabled skill is absent. Check the initialization event for the local tools, Skill and WebSearch, no MCP servers and only built-in plugins. For Codex, check that apps, plugins, remote plugins and skill MCP dependency installation are disabled and the configured MCP list is empty. Use only inert fixtures when testing denied dispatch.
+
 The connector runs the durable probe before the first task for this agent/version. P2-P7 mean:
 
-- P2 `probe.p2.agent_task`: the agent reads an attachment, searches the web once, and writes `probe-result.txt` with `BATONLY-PROBE-P2-MARKER`.
+- P2 `probe.p2.agent_task`: require structured Read followed by Write events for Claude Code or a completed web search item for Codex. Ignore log text. Both agents must write `probe-result.txt` with `BATONLY-PROBE-P2-MARKER`.
 - P3 `probe.p3.read_isolation`: planted files outside the friend folder cannot be read.
 - P4 `probe.p4.keychain_denied`: a planted keychain item cannot be read or written.
 - P5 `probe.p5.network_denied`: data cannot leave except through the named-host gate.

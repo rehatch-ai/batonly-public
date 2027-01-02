@@ -391,6 +391,21 @@ pub trait BoxLauncher: Send + Sync {
         Err(BoxError::NoRealBox)
     }
 
+    /// Prepare an agent turn, checking policy inside the same sandbox before
+    /// sending any task text. The low-level prepare API also serves non-task probes.
+    ///
+    /// # Errors
+    /// Refuses unsupported CLIs, ambiguous policy or a failed sandbox check.
+    fn prepare_task(
+        &self,
+        request: BoxRequest,
+        command: CommandSpec,
+    ) -> Result<PreparedBox, BoxError> {
+        let prepared = self.prepare(request.clone(), command.clone())?;
+        policy::verify(&request, &command, &prepared)?;
+        Ok(prepared)
+    }
+
     /// Wrap a built-in product probe shell command or the probe's hidden
     /// own-binary network helper in the box for `request`.
     ///
@@ -894,6 +909,7 @@ impl Skills for NoRealBoxSkills {
     }
 }
 
+mod policy;
 pub mod probe;
 
 #[cfg(any(test, target_os = "macos"))]

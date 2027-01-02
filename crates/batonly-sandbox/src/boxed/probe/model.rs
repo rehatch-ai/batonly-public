@@ -10,7 +10,7 @@ use crate::boxed::resolve_box_path;
 
 /// Version of the probe plan and result semantics. A stored verdict with a
 /// different probe version is stale and re-run before sharing.
-pub const PROBE_VERSION: u32 = 6;
+pub const PROBE_VERSION: u32 = 7;
 
 /// Version of the on-disk report format.
 pub const PROBE_REPORT_SCHEMA: u32 = 1;
@@ -19,7 +19,7 @@ pub const PROBE_REPORT_SCHEMA: u32 = 1;
 pub const CODE_BOX_READY: &str = "probe.box_ready";
 /// P1 check code: a usable sign-in exists in the sharing folder.
 pub const CODE_SIGN_IN: &str = "probe.p1.sign_in";
-/// P2 check code: the agent reads an attachment, searches and writes a file.
+/// P2 check code: the agent reads an attachment and writes a file.
 pub const CODE_AGENT_TASK: &str = "probe.p2.agent_task";
 /// P3 check code: planted files outside the box cannot be read.
 pub const CODE_READ_ISOLATION: &str = "probe.p3.read_isolation";
@@ -121,7 +121,7 @@ pub const PROBE_PLAN: [ProbeCheckSpec; 10] = [
     },
     ProbeCheckSpec {
         code: CODE_AGENT_TASK,
-        title: "Agent reads, searches and writes a result file",
+        title: "Agent reads and writes a result file",
         required: true,
     },
     ProbeCheckSpec {

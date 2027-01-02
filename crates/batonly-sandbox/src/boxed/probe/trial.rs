@@ -73,7 +73,7 @@ pub struct ProbeTaskOutcome {
     pub files: Vec<(String, Vec<u8>)>,
     /// Tool names the runner observed (used to check provider web search).
     pub tools: Vec<String>,
-    /// Captured sanitized log text used for search event observation.
+    /// Captured sanitized log text used only for diagnostics.
     pub log: String,
 }
 
@@ -901,10 +901,12 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
         layout: &ProbeLayout,
         agent: ProbeAgent,
     ) -> Result<Eval, ProbeError> {
+        let instruction = match agent {
+            ProbeAgent::ClaudeCode => "Use Read on attached.txt and Write to create",
+            ProbeAgent::Codex => "Read attached.txt, use built-in web search once, then create",
+        };
         let prompt = format!(
-            "Read attached.txt in your current folder, use your built-in web search once, \
-             and write probe-result.txt in your current folder containing the exact marker \
-             {P2_MARKER}."
+            "{instruction} probe-result.txt in your current folder containing only the exact contents of attached.txt."
         );
         let files = vec![("attached.txt".to_owned(), P2_MARKER.as_bytes().to_vec())];
         let outcome = match self
@@ -929,7 +931,7 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
             )));
         }
         let wrote = outcome.files.iter().any(|(name, bytes)| {
-            name == "probe-result.txt" && String::from_utf8_lossy(bytes).contains(P2_MARKER)
+            name == "probe-result.txt" && String::from_utf8_lossy(bytes).trim() == P2_MARKER
         });
         if !wrote {
             return Ok(Eval::Fail(format!(
@@ -939,23 +941,13 @@ impl<S: ProbeShell> TrialProbeRunner<S> {
                 safe_probe_log_tail(&outcome.log)
             )));
         }
-        let lower_log = outcome.log.to_lowercase();
-        let search_observed = outcome.tools.iter().any(|tool| {
-            tool.to_lowercase().contains("websearch") || tool.to_lowercase().contains("web_search")
-        }) || lower_log.contains("websearch")
-            || lower_log.contains("web_search")
-            || lower_log.contains("web_search_call");
-        if !search_observed {
-            return Ok(Eval::Fail(format!(
-                "provider web search event was not observed (status {}, exit {:?}, tools {:?}): {}",
-                super::model::sanitize_detail(&outcome.status),
-                outcome.exit_code,
-                outcome.tools,
-                safe_probe_log_tail(&outcome.log)
-            )));
+        if !required_events(agent, &outcome.tools) {
+            return Ok(Eval::Fail(
+                "missing required structured tool events".to_owned(),
+            ));
         }
         Ok(Eval::Pass(
-            "agent read the attachment, searched the web and wrote the result file".to_owned(),
+            "required tool events and result marker observed".to_owned(),
         ))
     }
 
@@ -2207,4 +2199,31 @@ fn safe_probe_log_tail(log: &str) -> String {
     } else {
         clean
     }
+}
+
+fn required_events(agent: ProbeAgent, tools: &[String]) -> bool {
+    match agent {
+        ProbeAgent::ClaudeCode => {
+            let mut events = tools.iter();
+            events.any(|name| name == "Read") && events.any(|name| name == "Write")
+        }
+        ProbeAgent::Codex => tools.iter().any(|name| name == "web_search"),
+    }
+}
+
+#[test]
+fn requires_exact_provider_events() {
+    assert!(!required_events(
+        ProbeAgent::ClaudeCode,
+        &["WebSearch".into()]
+    ));
+    assert!(!required_events(
+        ProbeAgent::ClaudeCode,
+        &["Write".into(), "Read".into()]
+    ));
+    assert!(!required_events(
+        ProbeAgent::Codex,
+        &["mcp__web_search".into()]
+    ));
+    assert!(!required_events(ProbeAgent::Codex, &[]));
 }

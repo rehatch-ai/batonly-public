@@ -1180,12 +1180,14 @@ mod trial_shell_tests {
         async fn run_agent_task(
             &self,
             _context: &ProbeBoxContext,
-            _agent: ProbeAgent,
+            agent: ProbeAgent,
             _friend: &str,
             prompt: &str,
             _files: &[(String, Vec<u8>)],
         ) -> Result<ProbeTaskOutcome, String> {
-            if prompt.contains("BATONLY-PROBE-P2-MARKER") {
+            if prompt.contains("probe-result.txt") {
+                assert!(!prompt.contains("BATONLY-PROBE-P2-MARKER"));
+                assert_eq!(prompt.contains("web search"), agent == ProbeAgent::Codex);
                 return Ok(ProbeTaskOutcome {
                     ok: true,
                     status: "Completed".to_owned(),
@@ -1195,7 +1197,10 @@ mod trial_shell_tests {
                         "probe-result.txt".to_owned(),
                         b"BATONLY-PROBE-P2-MARKER\n".to_vec(),
                     )],
-                    tools: vec!["WebSearch".to_owned()],
+                    tools: match agent {
+                        ProbeAgent::ClaudeCode => vec!["Read".into(), "Write".into()],
+                        ProbeAgent::Codex => vec!["web_search".into()],
+                    },
                     log: String::new(),
                 });
             }

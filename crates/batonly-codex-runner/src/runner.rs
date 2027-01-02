@@ -570,7 +570,7 @@ impl CodexRunner {
             limits: self.limits,
             skills_folder: Some(layout.settings_home.join("codex").join("skills")),
         };
-        let prepared = self.launcher.prepare(request, command)?;
+        let prepared = self.launcher.prepare_task(request, command)?;
 
         let mut command_builder = tokio::process::Command::new(&prepared.command.program);
         command_builder

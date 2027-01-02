@@ -34,18 +34,21 @@ use batonly_sandbox::process_tree::{
 
 /// Claude Code headless arguments: print mode, stream JSON, verbose (required
 /// with `--output-format stream-json` in print mode), and permission prompts
-/// off. Safe mode skips installed plugins and custom skills. Strict MCP
-/// alone still leaves built-in account tools, so allow only local tools.
+/// off. Only the isolated task home supplies skills. Ignore project settings,
+/// disable hooks and connectors, and exclude built-in account operations.
 pub const CLAUDE_ARGS: &[&str] = &[
     "-p",
     "--output-format",
     "stream-json",
     "--verbose",
     "--dangerously-skip-permissions",
-    "--safe-mode",
+    "--setting-sources",
+    "user",
+    "--settings",
+    r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
     "--strict-mcp-config",
     "--tools",
-    "Bash,Edit,Glob,Grep,NotebookEdit,Read,Write",
+    "Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write",
 ];
 
 /// How long `stop` waits after SIGTERM before SIGKILL.
@@ -652,7 +655,7 @@ impl ClaudeRunner {
                 return Err(RunnerError::Gate(error.to_string()));
             }
         };
-        let prepared = match self.launcher.prepare(
+        let prepared = match self.launcher.prepare_task(
             BoxRequest {
                 agent: request.agent.clone(),
                 friend_folder: context.friend_folder.clone(),
@@ -742,11 +745,12 @@ impl ClaudeRunner {
 
     fn prepare_skills(&self, settings_home: &Path) -> Result<PathBuf, RunnerError> {
         let target = settings_home.join("skills");
-        let Some(skills) = &self.skills else {
-            return Ok(target);
-        };
-        let folder = skills
-            .switched_on_folder()
+        let folder = self
+            .skills
+            .as_ref()
+            .map(|skills| skills.switched_on_folder())
+            .transpose()
+            .map(Option::flatten)
             .map_err(|e: BoxError| RunnerError::Skills(e.to_string()))?;
         if let Ok(existing) = fs::symlink_metadata(&target) {
             if existing.is_dir() {
@@ -1162,6 +1166,7 @@ fn build_command(
     let mut env = BTreeMap::new();
     let settings = &context.settings_home;
     env.insert(OsString::from("HOME"), settings.as_os_str().to_owned());
+    env.insert("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS".into(), "1".into());
     env.insert(
         OsString::from("ENABLE_CLAUDEAI_MCP_SERVERS"),
         OsString::from("false"),

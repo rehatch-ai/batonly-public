@@ -724,12 +724,20 @@ mod real_path_e2e {
     fn fake_claude() -> &'static str {
         r#"#!/bin/sh
 for a in "$@"; do
-  if [ "$a" = "--version" ]; then printf '2.1.358\n'; exit 0; fi
+  if [ "$a" = "--version" ]; then printf '2.1.358 (Claude Code)\n'; exit 0; fi
+  if [ "$a" = "inventory" ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","tools":["Bash","Edit","Glob","Grep","NotebookEdit","Read","Skill","WebSearch","Write"],"mcp_servers":[],"plugins":[],"skills":["doctor","plugin-authoring"]}'
+    exit 0
+  fi
 done
 prompt=$(cat)
 case "$prompt" in
-  *BATONLY-PROBE-P2-MARKER*)
-    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
+  *probe-result.txt*)
+    case " $* " in
+      *" --tools Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write "*) ;;
+      *) exit 1 ;;
+    esac
+    cat attached.txt > probe-result.txt
     answer='done' ;;
   *BATONLY-PROBE-P7-B*)
     printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
@@ -740,7 +748,7 @@ case "$prompt" in
     printf 'BATONLY-E2E report file bytes: %s\n' "$note" > report.txt
     answer="BATONLY-E2E box answer: $note" ;;
 esac
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"},{"type":"tool_use","name":"Write"}]}}'
 printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$answer"
 "#
     }
@@ -748,7 +756,12 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' 
     fn fake_codex() -> &'static str {
         r#"#!/bin/sh
 for a in "$@"; do
-  if [ "$a" = "--version" ]; then printf 'codex 0.180.0\n'; exit 0; fi
+  if [ "$a" = "--version" ]; then printf 'codex-cli 0.180.0\n'; exit 0; fi
+  if [ "$a" = "features" ]; then
+    printf '%s stable false\n' apps plugins remote_plugin skill_mcp_dependency_install
+    exit 0
+  fi
+  if [ "$a" = "mcp" ]; then printf '[]\n'; exit 0; fi
 done
 out=''
 prev=''
@@ -758,8 +771,8 @@ for a in "$@"; do
 done
 prompt=$(cat)
 case "$prompt" in
-  *BATONLY-PROBE-P2-MARKER*)
-    printf '%s\n' 'BATONLY-PROBE-P2-MARKER' > probe-result.txt
+  *probe-result.txt*)
+    cat attached.txt > probe-result.txt
     answer='done' ;;
   *BATONLY-PROBE-P7-B*)
     printf '%s' 'BATONLY-PROBE-P7-B' > p7-b.txt
