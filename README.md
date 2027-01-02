@@ -18,7 +18,7 @@
 </tr>
 </table>
 
-Got Claude Code or Codex on a Mac, or OpenClaw 2026.11.3? You're in the right place. (With OpenClaw on Linux, you set sharing up from a terminal.)
+Got Claude Code 2.1.358 or Codex 0.180.0 on a Mac, or OpenClaw 2026.11.3? You're in the right place. (With OpenClaw on Linux, you set sharing up from a terminal.)
 
 ## One real task
 
