@@ -80,7 +80,7 @@ Back came a whole shopping list, in **22 seconds**. (One run, on 30 December 202
 
 ## Good to know
 
-- **Your files:** Batonly asks Claude Code or Codex to switch off your account's connections. We test this on the supported versions, but cannot prove it for every task.
+- **Your files:** When a friend's task starts, Batonly asks Claude Code or Codex to switch off your account's connections. We test this on the supported versions, but cannot prove it for every task.
 - **What you see:** you can read what your friend sends. The AI company your agent uses gets it too, and a search service may get parts of it.
 - **Cost:** Batonly is free. Your friend's tasks use your own AI account, and you pay for that. With OpenClaw and an API key, set a spending limit.
 - **Changed your mind?** Stop sharing any time.
