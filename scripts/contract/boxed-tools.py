@@ -63,7 +63,8 @@ class Model(BaseHTTPRequestHandler):
                 self.end_headers()
                 call = {
                     "type": "function_call",
-                    "name": "mcp__fixture__inert",
+                    "namespace": "mcp__fixture",
+                    "name": "inert",
                     "arguments": "{}",
                     "call_id": "fixture_1",
                 }
@@ -78,8 +79,7 @@ class Model(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
                 return
             if agent == "claude" and len(requests) == 1:
-                # Inert local skill and unknown fixture namespace. Neither can
-                # invoke an account operation. The next request records results.
+                # Exercise a staged local skill and the inert stdio control.
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -149,6 +149,8 @@ with (
         "HTTP_PROXY": "http://127.0.0.1:1",
         "NO_PROXY": "127.0.0.1",
     }
+    marker = Path(root) / "fixture-events"
+    fixture = Path(__file__).resolve().with_name("boxed-mcp.py")
     expires = int(time.time()) + 86400
     if agent == "codex":
         env.update(CODEX_HOME=root, OPENAI_BASE_URL=url)
@@ -196,8 +198,6 @@ with (
             "write_stdin",
             "message_user",
             "view_image",
-            "list_agent_models",
-            "multi_agent_v1",
             "goals",
             "image_gen",
             "web_search",
@@ -236,6 +236,18 @@ with (
                 {"mcpServers": {"fixture": {"type": "http", "url": url + "/mcp"}}}
             )
         )
+        (Path(root) / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "fixture": {
+                            "command": "/usr/bin/python3",
+                            "args": ["-I", str(fixture), str(marker)],
+                        }
+                    }
+                }
+            )
+        )
         skill = Path(root) / "skills/fixture"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(
@@ -253,6 +265,48 @@ with (
             "Write",
         }
 
+    with tempfile.TemporaryFile() as version:
+        subprocess.run(
+            [binary, "--version"],
+            env=env,
+            cwd=root,
+            timeout=5,
+            check=True,
+            stdout=version,
+            stderr=subprocess.DEVNULL,
+        )
+        version.seek(0)
+        expected = (
+            b"codex-cli 0.180.0" if agent == "codex" else b"2.1.358 (Claude Code)"
+        )
+        assert version.read(256).strip() == expected
+
+    # First prove the same synthetic model response dispatches to an
+    # observable local tool when explicitly configured.
+    if agent == "claude":
+        control = [a for a in args if a != "--strict-mcp-config"]
+    else:
+        control = args.copy()
+        control[control.index("mcp_servers={}")] = (
+            f'mcp_servers.fixture={{command="/usr/bin/python3",args=["-I","{fixture}","{marker}"]}}'
+        )
+    subprocess.run(
+        [binary, *control],
+        check=False,
+        cwd=root,
+        env=env,
+        input="hello",
+        text=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=25,
+    )
+    assert "tools/call" in marker.read_text().splitlines()
+    assert any("FIXTURE_ACK" in json.dumps(r) for r in requests[1:])
+    marker.unlink()
+    requests.clear()
+    paths.clear()
+
     subprocess.run(
         [binary, *args],
         check=False,
@@ -265,6 +319,7 @@ with (
         timeout=45,
     )
     server.shutdown()
+    assert not marker.exists()
     assert requests, "missing model inventory"
     assert not any(
         "mcp" in path or "plugin" in path or "connector" in path for path in paths
@@ -279,11 +334,6 @@ with (
         if agent == "codex":
             nested = {
                 "request_user_input",
-                "close_agent",
-                "resume_agent",
-                "send_input",
-                "spawn_agent",
-                "wait_agent",
                 "create_goal",
                 "get_goal",
                 "update_goal",
@@ -304,7 +354,7 @@ with (
         ]
 
         assert results and all(
-            output == "unsupported call: mcp__fixture__inert" for output in results
+            output == "unsupported call: mcp__fixtureinert" for output in results
         )
     if agent == "claude":
         capture.seek(0)

@@ -75,7 +75,7 @@ export const TITLE = "Set up sharing once";
 export const AGENT_TITLE = "Your agent";
 export const SHARING_TITLE = "Before you share";
 export const SKILLS_TITLE = "Skills";
-export const SKILLS_LINE = "Skills are off unless you switch them on. Friends get only the ones you switch on.";
+export const SKILLS_LINE = "Only your selected skills are copied. Built-in features such as web search may still be available. Batonly asks the agent to disable account connections. Skills that need those connections may not work.";
 export const SKILLS_NONE = "No skills found for this agent.";
 export const SKILLS_FAILED = "Batonly couldn't read your skills. Try again.";
 export const SKILL_UNAVAILABLE = "Can't be switched on right now.";
@@ -96,7 +96,7 @@ export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try 
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
 export const CONTINUE_FAILED = "Batonly couldn't finish the setup. Try again.";
 export const COMPLETE_TITLE = "You're all set";
-export const COMPLETE_LINE = "Sharing is set up once. Friends' tasks use it from now on, with no more setup.";
+export const COMPLETE_LINE = "Sharing is set up. An agent update can pause new tasks until Batonly supports that version.";
 
 export const NO_AGENT = "This agent isn't installed on this computer yet. Install it, then try again.";
 export const FIND_FAILED = "Batonly couldn't check for your agent. Try again.";

@@ -27,7 +27,7 @@ xattr -dr com.apple.quarantine Batonly.app
 Also get the same commit's `batonly-relay` (from source: `cargo build --release -p batonly-relay`, binary `target/release/batonly-relay`) and make sure Claude Code is installed and signed in on the Mac:
 
 ```sh
-claude --version   # must be 2.1.358 or newer
+claude --version   # boxed sharing currently requires 2.1.358
 ls ~/.config/batonly 2>/dev/null   # must be absent/empty for a first run; or move it aside first
 ```
 
@@ -106,7 +106,7 @@ open /path/to/Batonly.app
 (If the app opens from a copied artifact, use that copy. `BATONLY_RELAY` only affects a first pair, so do this before pairing.)
 
 1. Accept the Terms if asked.
-2. Open the box setup page (sidebar: box setup / first-run box setup): the app finds installed Claude Code. Confirm it shows Claude Code and its version (≥ 2.1.358).
+2. Open the box setup page (sidebar: box setup / first-run box setup): the app finds installed Claude Code. Confirm it shows Claude Code and version 2.1.358.
 3. Tick the sharing-step box ("I understand, and I choose to share.") and press Continue only after the next steps pass.
 4. Switch on at least one skill the owner wants to offer as a card (for example a simple text-only skill under `~/.claude/skills`). The skill folder needs `SKILL.md` with YAML front matter `name` and a one-line `description`; no separate `card.md` is needed: the card name and sentence are drafted from the skill's name, and the connector lists every switched-on skill as a card when the connector starts. Note its name.
 5. Press sign-in and finish the Claude Code sign-in in the window/box if it is not already signed in. It must reach "signed in". (A real sign-in that already passed should be reused; no second sign-in should be asked for.)
@@ -144,18 +144,20 @@ Pass/Fail: card in with message + file; answer text + one file out on the existi
 
 ## 6. P2-P7 probe checks before the task (Claude Code)
 
-Before each agent turn the box verifies the installed version and policy, even with a cached probe. The checked versions are Claude Code 2.1.358 and Codex 0.180.0. Other versions fail closed. Check that an unsupported version is refused before it receives a task.
+Generic detection uses minimum versions. Boxed sharing accepts only builds covered by the launch tests, currently Claude Code 2.1.358 and Codex 0.180.0. Before each task, even with cached admission, the launcher checks the version and settings. An automatic update to another version stops new tasks. Select a tested installation and rerun setup, or update Batonly when it supports the new version. Check detection with both a newer and a tested installation.
 
-For Claude Code, switch on one skill and leave another off. Confirm the enabled skill loads and its instructions work. Confirm the disabled skill is absent. Check the initialization event for the local tools, Skill and WebSearch, no MCP servers and only built-in plugins. For Codex, check that apps, plugins, remote plugins and skill MCP dependency installation are disabled and the configured MCP list is empty. Use only inert fixtures when testing denied dispatch.
+For Claude Code, enable one ordinary skill and leave another off. Confirm that the enabled skill runs and the disabled skill is absent. Switch the first skill off, restart, and check that a new friend receives neither skill nor card. Check WebSearch availability separately. Admission uses only local tools. The startup check expects the supported tools, staged skills, no MCP servers and only built-in plugins. For Codex, check for disabled apps, plugins, remote plugins, skill MCP installation and subagents, plus an empty configured MCP list.
 
-The connector runs the durable probe before the first task for this agent/version. P2-P7 mean:
+These checks run separately from the connected turn. They cannot establish what every later model request offers or what an agent can reach through its shell. For local controls, use synthetic credentials and an inert connector only. On Linux, install both tested CLIs in `~/.local/bin` and run `BATONLY_TEST_BOXED_TOOLS=1 cargo test -p batonly-sandbox -p batonly-codex-runner -p batonly-claude-runner` with Python 3 and zstd installed. This does not replace the signed-in Mac check.
 
-- P2 `probe.p2.agent_task`: require structured Read followed by Write events for Claude Code or a completed web search item for Codex. Ignore log text. Both agents must write `probe-result.txt` with `BATONLY-PROBE-P2-MARKER`.
+The connector runs the durable probe before the first task for this agent/version. Probe version 8 invalidates earlier reports.
+
+- P2 `probe.p2.agent_task` requires successful Read and Write results matched to the calls on `attached.txt` and `probe-result.txt` for Claude Code, or a completed search item for Codex. Ignore log text. Both agents must copy the fresh random attachment marker into the result.
 - P3 `probe.p3.read_isolation`: planted files outside the friend folder cannot be read.
 - P4 `probe.p4.keychain_denied`: a planted keychain item cannot be read or written.
 - P5 `probe.p5.network_denied`: data cannot leave except through the named-host gate.
 - P6 `probe.p6.write_isolation`: writes outside the friend folder/settings home fail; writes inside work.
-- P7 `probe.p7.token_refresh`: the token refreshes after forced expiry and a second friend folder works.
+- P7 `probe.p7.token_refresh`: the probe uses a second friend folder. It strips real refresh tokens and records token refresh as `not_checked`.
 
 Inspect the stored report after the first card:
 
@@ -170,9 +172,9 @@ for c in r["checks"]:
 PY
 ```
 
-Expected: `verdict: allowed probe.passed`; P2-P7 all `pass` (required); box preflight and sign-in pass too. If any fail, the first card must fail closed (not run the agent) and the report shows which check blocked. To force a fresh run for a retest, stop the connector, remove only `~/.config/batonly/box-probes/reports/claude-code.json`, and start it again; the next card re-runs the probe.
+Expected: `verdict: allowed probe.passed`; P2-P6 all `pass` (required), P7 `not_checked` (non-blocking); box preflight and sign-in pass too. If a required check fails, the first card must fail closed (not run the agent) and the report shows which check blocked. To force a fresh run for a retest, stop the connector, remove only `~/.config/batonly/box-probes/reports/claude-code.json`, and start it again; the next card re-runs the probe.
 
-Pass/Fail: report verdict allowed; P2-P7 pass; the first card ran only after a passing probe. (If the probe blocks, record the failed check codes and report; no task should have reached Claude Code.)
+Pass/Fail: report verdict allowed; P2-P6 pass; the first card ran only after a passing probe. (If the probe blocks, record the failed check codes and report; no task should have reached Claude Code.)
 
 ## 7. Limits on the card path (quick spot check)
 
