@@ -215,14 +215,11 @@ pub(crate) enum Taken {
 
 /// What is known before anything is asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // one flag per fact the order reads
 pub(crate) struct Facts {
     /// The connector's setup exists: it is not made again.
     pub set_up: bool,
     /// A new OpenClaw setup would write over an agent of the owner's.
     pub taken: Taken,
-    /// Somebody was let in before (C108's longer text is only for a first setup).
-    pub paired: bool,
     /// C108: the question is asked at once (no "Share your agent" press)
     /// for an owner who never set sharing up and never let anybody in: it
     /// takes [`ASKED_AT_ONCE_WORDS`]. Rust sets it from its own facts
@@ -556,7 +553,6 @@ pub async fn sharing_turn_on<R: tauri::Runtime>(
         } else {
             Taken::No
         },
-        paired: place.set_up && connector_service::anybody_paired(&place.dir),
         // C108 (Dee): the longer text only for an owner who never set sharing
         // up; "never" as far as Rust can tell: no setup and nobody paired.
         long: long_text(

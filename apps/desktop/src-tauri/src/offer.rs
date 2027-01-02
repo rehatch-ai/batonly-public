@@ -112,8 +112,6 @@ pub(crate) struct Setup {
     pub agent: String,
     /// An AI key for friends' cards is saved.
     pub key_saved: bool,
-    /// Batonly took the owner's OpenClaw tool profile out (C61).
-    pub tool_profile_removed: bool,
 }
 
 /// The setup of the connector's folder `dir`: `not_set_up` without a
@@ -131,13 +129,10 @@ pub(crate) fn setup_of(dir: &std::path::Path) -> Result<Setup, IpcError> {
         RuntimeConfig::Boxed {} => ("boxed", false),
         RuntimeConfig::Fake { .. } => return Err(not()),
     };
-    let tool_profile_removed =
-        runtime == "openclaw" && daemon::openclaw_defaults::tool_profile_removed(dir);
     Ok(Setup {
         runtime,
         agent,
         key_saved,
-        tool_profile_removed,
     })
 }
 
@@ -259,7 +254,6 @@ pub(crate) fn view_of(
         "name": owner,
         "nameFrom": from,
         "keySaved": setup.key_saved,
-        "toolProfileRemoved": setup.tool_profile_removed,
         "subscriptions": subscriptions,
     })
 }

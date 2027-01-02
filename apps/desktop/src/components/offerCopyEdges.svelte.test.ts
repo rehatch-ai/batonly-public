@@ -60,7 +60,6 @@ function view(): OfferView {
     name: "Sam",
     nameFrom: "computer",
     keySaved: false,
-    toolProfileRemoved: false,
     subscriptions: [],
   };
 }

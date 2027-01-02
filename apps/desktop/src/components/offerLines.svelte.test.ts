@@ -42,7 +42,6 @@ function view(over: Partial<OfferView> = {}): OfferView {
     name: "Sam",
     nameFrom: "computer",
     keySaved: false,
-    toolProfileRemoved: false,
     subscriptions: [],
     ...over,
   };
