@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use batonly_sandbox::boxed::TaskControl;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::sync::watch;
 
 use crate::expiry::codex_credential_path;
 use crate::fsutil::{
@@ -30,9 +30,9 @@ use crate::fsutil::{
     remove_if_exists, set_file_mode_private,
 };
 use batonly_sandbox::boxed::{
-    AgentSpec, BoxError, BoxLauncher, BoxLimits, BoxRequest, CommandSpec, GatePort, NetworkGate,
-    NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn, NoRealBoxSkills, SignIn, SignInContext,
-    SignInState, Skills,
+    AgentSpec, BOXED_CODEX_CONFIG as CODEX_CONFIG, BoxError, BoxLauncher, BoxLimits, BoxRequest,
+    CommandSpec, GatePort, NetworkGate, NoRealBoxGate, NoRealBoxLauncher, NoRealBoxSignIn,
+    NoRealBoxSkills, SignIn, SignInContext, SignInState, Skills,
 };
 #[cfg(unix)]
 use batonly_sandbox::process_tree::{
@@ -46,12 +46,6 @@ enum Wait {
     TimedOut,
     Cancelled,
 }
-
-const CODEX_CONFIG: &str = "# Per-friend Codex settings for Batonly. The outer box is the\n\
-# boundary; Codex's own sandbox and approval prompts are off inside it.\n\
-approval_policy = \"never\"\n\
-sandbox_mode = \"danger-full-access\"\n\
-project_doc_max_bytes = 0\n";
 
 /// One input attachment for a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,30 +151,27 @@ pub struct TaskResult {
 /// A stop handle for one run. Clone it and call [`Self::stop`] to cancel.
 #[derive(Debug, Clone)]
 pub struct RunControl {
-    sender: watch::Sender<bool>,
+    control: TaskControl,
 }
 
 impl RunControl {
     /// A fresh, not-stopped control.
     #[must_use]
     pub fn new() -> Self {
-        let (sender, _receiver) = watch::channel(false);
-        Self { sender }
+        Self {
+            control: TaskControl::new(),
+        }
     }
 
     /// Ask the running task to stop: the runner ends the whole process group.
     pub fn stop(&self) {
-        let _ = self.sender.send(true);
+        self.control.cancel();
     }
 
     /// Whether [`Self::stop`] has been called.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        *self.sender.borrow()
-    }
-
-    fn subscribe(&self) -> watch::Receiver<bool> {
-        self.sender.subscribe()
+        self.control.requested().is_some()
     }
 }
 
@@ -552,7 +543,10 @@ impl CodexRunner {
         control: RunControl,
     ) -> Result<TaskResult, RunnerError> {
         let started = Instant::now();
-        let input_snapshot = stage_inputs(&layout.friend_folder, &task.files)?;
+        for file in &task.files {
+            reject_symlink(&layout.friend_folder.join(&file.name))
+                .map_err(|e| RunnerError::io(format!("checking input file {}", file.name), e))?;
+        }
         let env = build_env(&layout.settings_home, gate_port);
         let args = build_args(&layout.friend_folder, last_message);
         let command = CommandSpec {
@@ -570,7 +564,14 @@ impl CodexRunner {
             limits: self.limits,
             skills_folder: Some(layout.settings_home.join("codex").join("skills")),
         };
-        let prepared = self.launcher.prepare(request, command)?;
+        let launcher = Arc::clone(&self.launcher);
+        let startup = control.control.clone();
+        let prepared =
+            tokio::task::spawn_blocking(move || launcher.prepare_task(request, command, &startup))
+                .await
+                .map_err(|e| RunnerError::Spawn(e.to_string()))??;
+        control.control.while_running(|| ())?;
+        let input_snapshot = stage_inputs(&layout.friend_folder, &task.files)?;
 
         let mut command_builder = tokio::process::Command::new(&prepared.command.program);
         command_builder
@@ -584,19 +585,19 @@ impl CodexRunner {
             .kill_on_drop(true);
         #[cfg(unix)]
         command_builder.process_group(0);
-        let mut child = command_builder.spawn().map_err(|e| {
-            RunnerError::Spawn(format!("{}: {e}", prepared.command.program.display()))
-        })?;
+        let mut child = control
+            .control
+            .while_running(|| command_builder.spawn())?
+            .map_err(|e| {
+                RunnerError::Spawn(format!("{}: {e}", prepared.command.program.display()))
+            })?;
         let pid = child.id();
         let tree = TreeGuard::new(pid);
 
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(stdin) = child.stdin.take() {
             let prompt = task.text.clone().into_bytes();
-            tokio::spawn(async move {
-                use tokio::io::AsyncWriteExt as _;
-                let _ = stdin.write_all(&prompt).await;
-                let _ = stdin.shutdown().await;
-            });
+            let writer = control.control.clone();
+            tokio::spawn(async move { writer.write_prompt(stdin, &prompt).await });
         }
 
         let Some(stdout) = child.stdout.take() else {
@@ -613,7 +614,6 @@ impl CodexRunner {
         let mut out_task = tokio::spawn(drain(stdout, output_cap, Arc::clone(&stdout_state)));
         let mut err_task = tokio::spawn(drain(stderr, output_cap, Arc::clone(&stderr_state)));
 
-        let stop_rx = control.subscribe();
         let deadline = tokio::time::sleep(self.limits.wall_clock);
         tokio::pin!(deadline);
         #[cfg(unix)]
@@ -630,7 +630,7 @@ impl CodexRunner {
                 tokio::select! {
                     status = child.wait() => break Wait::Exited(status),
                     () = &mut deadline => break Wait::TimedOut,
-                    () = wait_for_stop(stop_rx.clone()) => break Wait::Cancelled,
+                    _ = control.control.wait_stop() => break Wait::Cancelled,
                     () = &mut track_sleep => {
                         let _ = tree.track();
                     }
@@ -641,7 +641,7 @@ impl CodexRunner {
         let outcome = tokio::select! {
             status = child.wait() => Wait::Exited(status),
             () = &mut deadline => Wait::TimedOut,
-            () = wait_for_stop(stop_rx) => Wait::Cancelled,
+            _ = control.control.wait_stop() => Wait::Cancelled,
         };
 
         let (status, timed_out, stopped) = match outcome {
@@ -787,15 +787,7 @@ impl batonly_sandbox::boxed::TaskRunner for CodexRunner {
                 })
                 .collect(),
         };
-        let run_control = RunControl::new();
-        let stop_control = run_control.clone();
-        let shared_control = control.clone();
-        let bridge = tokio::spawn(async move {
-            shared_control.wait_stop().await;
-            stop_control.stop();
-        });
-        let result = self.run_task(task, run_control).await;
-        bridge.abort();
+        let result = self.run_task(task, RunControl { control }).await;
         let result = result.map_err(|error| BoxError::Task(error.to_string()))?;
         let record_id = if id.is_empty() {
             result.record.task_id.clone()
@@ -996,6 +988,7 @@ fn validate_input_name(name: &str) -> Result<(), RunnerError> {
         || name.len() > 255
         || name == "."
         || name == ".."
+        || name.eq_ignore_ascii_case(".codex")
         || name.contains(['/', '\\', '\0'])
         || name.chars().any(char::is_control)
     {
@@ -1328,6 +1321,20 @@ fn build_args(friend_folder: &Path, last_message: &Path) -> Vec<OsString> {
         "--skip-git-repo-check",
         "--json",
         "--dangerously-bypass-approvals-and-sandbox",
+        // Explicit flags reject unknown features instead of silently using
+        // the account defaults. Never retry without these restrictions.
+        "--strict-config",
+        "--no-subagents",
+        "--disable",
+        "apps",
+        "--disable",
+        "plugins",
+        "--disable",
+        "remote_plugin",
+        "--disable",
+        "skill_mcp_dependency_install",
+        "-c",
+        "mcp_servers={}",
     ] {
         args.push(OsString::from(arg));
     }
@@ -1389,20 +1396,6 @@ async fn drain_tasks(
     if drained.is_err() {
         out_task.abort();
         err_task.abort();
-    }
-}
-
-async fn wait_for_stop(mut receiver: watch::Receiver<bool>) {
-    if *receiver.borrow() {
-        return;
-    }
-    loop {
-        if receiver.changed().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-        if *receiver.borrow() {
-            return;
-        }
     }
 }
 

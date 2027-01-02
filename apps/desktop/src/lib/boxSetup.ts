@@ -39,17 +39,18 @@ export type BoxSetupCompleted = {
   words_version: number;
 };
 
-/** The saved completion summary (`box_setup_record`): read only, no finder or sign-in calls. */
+/** The saved completion summary (`box_setup_record`): checks the saved program without signing in. */
 export type BoxSetupRecord = {
   complete: boolean;
   agent: "claude-code" | "codex" | null;
   version: string | null;
-  /** A readable legacy/incomplete completed record that needs finishing first. */
+  /** The saved program is missing, unreadable or needs setup again. */
   needs_finish: boolean;
 };
 
 export type BoxSetupView = {
   complete: boolean;
+  recovery_agent?: BoxSetupAgentKind | null;
   agent: BoxSetupAgent | null;
   find_error: BoxSetupCoded | null;
   skills: BoxSetupSkill[];
@@ -65,7 +66,7 @@ export type BoxSetupView = {
 
 /** Owner-approved sharing-step words, word for word (X10). */
 export const SHARING_STEP_WORDS =
-  "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use.";
+  "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use.";
 
 /** Owner-approved tick text, word for word (X10). */
 export const SHARING_STEP_TICK = "I understand, and I choose to share.";
@@ -74,7 +75,7 @@ export const TITLE = "Set up sharing once";
 export const AGENT_TITLE = "Your agent";
 export const SHARING_TITLE = "Before you share";
 export const SKILLS_TITLE = "Skills";
-export const SKILLS_LINE = "Skills are off unless you switch them on. Friends get only the ones you switch on.";
+export const SKILLS_LINE = "Only your selected skills are copied. Built-in features such as web search may still be available.";
 export const SKILLS_NONE = "No skills found for this agent.";
 export const SKILLS_FAILED = "Batonly couldn't read your skills. Try again.";
 export const SKILL_UNAVAILABLE = "Can't be switched on right now.";
@@ -89,29 +90,19 @@ export const SIGN_IN_FAILED = "Sign-in couldn't start. Try again.";
 export const SIGN_IN_UNAVAILABLE = "Sign-in isn't available in this build yet.";
 export const CONTINUE = "Continue";
 export const CHECK_AGAIN = "Try again";
+export const RECHECK_LINE = "Press Continue. If sharing is on, turn it off and on again.";
 export const READ_FAILED = "Batonly couldn't read the setup. Try again.";
 export const TICK_FAILED = "Batonly couldn't save that, so it is as it was. Try again.";
 export const SWITCH_FAILED = "Batonly couldn't change that, so it is as it was. Try again.";
 export const CONTINUE_FAILED = "Batonly couldn't finish the setup. Try again.";
 export const COMPLETE_TITLE = "You're all set";
-export const COMPLETE_LINE = "Sharing is set up once. Friends' tasks use it from now on, with no more setup.";
+export const COMPLETE_LINE = "Sharing is set up.";
 
 export const NO_AGENT = "This agent isn't installed on this computer yet. Install it, then try again.";
-export const FIND_FAILED = "Batonly couldn't check for your agent. Try again.";
+export const FIND_FAILED = "Batonly couldn't check your agent. Check it and try again.";
 
 export function agentTitle(kind: BoxSetupAgentKind): string {
   return kind === "claude-code" ? "Claude Code" : "Codex";
-}
-
-export function agentFoundLine(agent: BoxSetupAgent): string {
-  return agent.version ? `${agentTitle(agent.kind)} ${agent.version}` : agentTitle(agent.kind);
-}
-
-export function agentNotSupportedLine(agent: BoxSetupAgent): string {
-  const name = agentTitle(agent.kind);
-  return agent.version
-    ? `This version of ${name} (${agent.version}) isn't supported yet. Install a supported version, then try again.`
-    : `${name} on this computer isn't supported yet.`;
 }
 
 /** The app's own sentence for a backend code. */
@@ -120,7 +111,7 @@ export function errorLine(code: string | null | undefined): string {
     case "no_agent":
       return NO_AGENT;
     case "agent_not_supported":
-      return "This agent isn't supported yet.";
+    case "program_missing":
     case "find_failed":
       return FIND_FAILED;
     case "skills_failed":

@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use batonly_sandbox::boxed::{TaskControl, TaskStop};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::{OwnedMutexGuard, RwLock, watch};
+use tokio::sync::{OwnedMutexGuard, RwLock};
 
 /// The default grace period between a graceful stop and a forced kill, and
 /// between a forced kill and giving up on the runner's exit notification.
@@ -160,6 +161,15 @@ pub trait TaskRunner: Send + Sync {
     /// until this resolves or [`TaskRunner::terminate_group`] is called.
     async fn wait(&self, request: RunRequest) -> Result<RunnerExit, TaskError>;
 
+    /// Share the stop signal with startup before a process group exists.
+    async fn wait_controlled(
+        &self,
+        request: RunRequest,
+        _control: TaskControl,
+    ) -> Result<RunnerExit, TaskError> {
+        self.wait(request).await
+    }
+
     /// Stop the task's process group. `force` is a hard kill; otherwise it is
     /// a graceful stop request.
     async fn terminate_group(&self, request: &RunRequest, force: bool) -> Result<(), TaskError>;
@@ -218,7 +228,7 @@ pub struct BoxTaskRun {
 
 #[derive(Default)]
 struct RunCoord {
-    stops: HashMap<TaskKey, watch::Sender<Option<StopMode>>>,
+    stops: HashMap<TaskKey, TaskControl>,
     erasing: HashSet<String>,
 }
 
@@ -348,7 +358,7 @@ impl BoxTaskRun {
         }
         for ((friend, _task), sender) in &coord.stops {
             if friend == friend_id {
-                sender.send_replace(Some(StopMode::Kill));
+                sender.cancel();
             }
         }
         drop(coord);
@@ -443,7 +453,10 @@ impl BoxTaskRun {
         let Some(sender) = coord.stops.get(&key) else {
             return Err(TaskError::TaskNotFound(format!("{friend_id}/{task_id}")));
         };
-        sender.send_replace(Some(mode));
+        match mode {
+            StopMode::Kill => sender.cancel(),
+            StopMode::Stop => sender.stop(),
+        }
         Ok(())
     }
 
@@ -455,8 +468,16 @@ impl BoxTaskRun {
     /// A name or path is unsafe, a limit is exceeded, the task already exists,
     /// or filesystem staging fails. Runner failures, timeouts and stops are
     /// returned as a terminal [`TaskRecord`].
-    #[allow(clippy::too_many_lines)] // one entry point stages, runs, cleans and records
     pub async fn run(&self, request: TaskRequest) -> Result<TaskRecord, TaskError> {
+        self.run_controlled(request, TaskControl::new()).await
+    }
+
+    #[allow(clippy::too_many_lines)] // one entry point stages, runs, cleans and records
+    pub(crate) async fn run_controlled(
+        &self,
+        request: TaskRequest,
+        control: TaskControl,
+    ) -> Result<TaskRecord, TaskError> {
         let TaskRequest {
             friend_id,
             task_id,
@@ -608,7 +629,6 @@ impl BoxTaskRun {
         }
 
         let key: TaskKey = (friend_id.clone(), task_id.clone());
-        let (stop_tx, mut stop_rx) = watch::channel(None);
         {
             let mut coord = self
                 .inner
@@ -627,7 +647,7 @@ impl BoxTaskRun {
                 let _ = remove_dir_all_if_exists(&task_root);
                 return Err(TaskError::AlreadyRunning(format!("{friend_id}/{task_id}")));
             }
-            coord.stops.insert(key.clone(), stop_tx);
+            coord.stops.insert(key.clone(), control.clone());
         }
         let _registration = StopRegistration {
             inner: &self.inner,
@@ -650,20 +670,33 @@ impl BoxTaskRun {
             output_dir: output_dir.clone(),
         };
 
-        let wait_fut = self.inner.runner.wait(run_request.clone());
+        let wait_fut = async {
+            // Cleanup also polls this future. A stop between admission and
+            // registration must never let that first poll start the runner.
+            if control.requested().is_some() {
+                return Err(TaskError::Runner("task stopped during startup".into()));
+            }
+            self.inner
+                .runner
+                .wait_controlled(run_request.clone(), control.clone())
+                .await
+        };
         tokio::pin!(wait_fut);
 
         let chosen = {
             let sleep = tokio::time::sleep(timeout);
             tokio::pin!(sleep);
             tokio::select! {
+                biased;
+                reason = control.wait_stop() => Chosen::Stop(match reason {
+                    TaskStop::Stop => StopMode::Stop,
+                    TaskStop::Cancel => StopMode::Kill,
+                }),
+                () = &mut sleep => {
+                    control.cancel();
+                    Chosen::Timeout
+                },
                 res = &mut wait_fut => Chosen::Done(res),
-                () = &mut sleep => Chosen::Timeout,
-                changed = stop_rx.changed() => {
-                    let _ = changed;
-                    let mode = (*stop_rx.borrow()).unwrap_or(StopMode::Stop);
-                    Chosen::Stop(mode)
-                }
             }
         };
 
@@ -839,12 +872,17 @@ struct StopRegistration<'a> {
 
 impl Drop for StopRegistration<'_> {
     fn drop(&mut self) {
-        self.inner
+        // A dropped wait cannot leave blocking inspection free to launch later.
+        if let Some(control) = self
+            .inner
             .coord
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .stops
-            .remove(&self.key);
+            .remove(&self.key)
+        {
+            control.cancel();
+        }
     }
 }
 
@@ -1595,6 +1633,20 @@ mod tests {
             attachments,
             timeout,
         }
+    }
+
+    #[tokio::test]
+    async fn stop_latched_before_registration_never_polls_the_runner() {
+        let temp = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(FakeScript::Fail("unexpected start".into()));
+        let tasks = BoxTaskRun::new(temp.path(), runner.clone());
+        let control = TaskControl::new();
+        control.stop();
+        let task = request("friend", "pending", vec![], Duration::from_secs(5));
+        let record = tasks.run_controlled(task, control).await.unwrap();
+        assert_eq!(record.state, TaskState::Stopped);
+        assert_eq!(*runner.started.borrow(), 0);
+        assert_eq!(runner.scripts.lock().unwrap().len(), 1);
     }
 
     // Phase 3 box task runs are supported on macOS and Linux only; Windows

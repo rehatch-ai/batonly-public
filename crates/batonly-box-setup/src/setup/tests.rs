@@ -49,10 +49,10 @@ impl Harness {
 fn the_approved_sharing_words_and_tick_are_exact() {
     assert_eq!(
         SHARING_STEP_WORDS,
-        "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to that sign-in. A personal subscription is meant for your own use."
+        "Your agent works for your friend on your computer, in a closed-off space, using your sign-in. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust. A personal subscription is meant for your own use."
     );
     assert_eq!(SHARING_STEP_TICK, "I understand, and I choose to share.");
-    assert_eq!(SHARING_STEP_WORDS_VERSION, 1);
+    assert_eq!(SHARING_STEP_WORDS_VERSION, 2);
 }
 
 #[test]
@@ -192,7 +192,9 @@ fn a_legacy_record_reads_as_needing_finish_and_continue_rewrites_program_keeping
 fn continue_refuses_to_write_a_record_without_a_program() {
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
     h.finder.clear_program();
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     assert_eq!(
         h.setup.continue_setup().unwrap_err().code(),
         "program_missing"
@@ -202,6 +204,7 @@ fn continue_refuses_to_write_a_record_without_a_program() {
 
 #[test]
 fn continue_gating_exposes_each_missing_step_and_refuses_it() {
+    let revision = SHARING_STEP_WORDS_VERSION;
     // No agent installed.
     let h = Harness::new(None, &[], SignInState::SignedOut);
     let view = h.setup.view();
@@ -240,7 +243,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         SignInState::SignedOut,
     );
     h.skills.fail_list();
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.skills_error.map(|e| e.code), Some("skills_failed"));
     assert!(view.blockers.contains(&Blocker::SkillsFailed));
@@ -258,7 +261,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         SignInState::SignedOut,
     );
     h.sign_in.fail_state(SignInError::NoRealBox);
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.sign_in.error.map(|e| e.code), Some("no_real_box"));
     assert!(view.blockers.contains(&Blocker::SignInFailed));
@@ -281,7 +284,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         &["notes"],
         SignInState::SignedOut,
     );
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.blockers, vec![Blocker::SignInRequired]);
     assert_eq!(
@@ -307,7 +310,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         &["notes"],
         SignInState::SignedIn,
     );
-    let view = h.setup.set_accepted(true, 1).unwrap();
+    let view = h.setup.set_accepted(true, revision).unwrap();
     assert!(view.can_continue);
     assert_eq!(view.blockers, Vec::<Blocker>::new());
     assert!(h.setup.continue_setup().unwrap().complete);
@@ -399,18 +402,20 @@ fn skill_switch_errors_are_reported_and_change_nothing() {
 }
 
 #[test]
-fn completed_setup_persists_and_does_no_work_after() {
+fn completed_setup_only_rechecks_its_saved_program() {
     let h = Harness::new(
         Some(found_claude("2.1.358")),
         &["notes"],
         SignInState::SignedIn,
     );
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     let done = h.setup.continue_setup().unwrap();
     assert!(done.complete);
 
     // A new service over the same folder returns the completed view without
-    // calling the finder, skills or sign-in.
+    // searching PATH or opening skills or sign-in.
     let finder = Arc::new(FakeFinder::new(Some(found_claude("2.1.358"))));
     let skills = Arc::new(FakeSkills::off(&["notes"], h.dir.path().join("other")));
     let sign_in = Arc::new(FakeSignIn::new(SignInState::SignedOut));
@@ -439,7 +444,10 @@ fn completed_setup_persists_and_does_no_work_after() {
     assert_eq!(finder.calls(), 0);
     assert_eq!(skills.folder_calls(), 0);
     assert_eq!(
-        reopened.set_accepted(true, 1).unwrap_err().code(),
+        reopened
+            .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+            .unwrap_err()
+            .code(),
         "already_complete"
     );
     assert_eq!(
@@ -457,7 +465,9 @@ fn completed_setup_persists_and_does_no_work_after() {
 fn the_completion_record_is_owner_only() {
     use std::os::unix::fs::PermissionsExt as _;
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     h.setup.continue_setup().unwrap();
     let meta = fs::metadata(h.dir.path().join(SETUP_RECORD_FILE)).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
@@ -466,7 +476,9 @@ fn the_completion_record_is_owner_only() {
 #[test]
 fn a_broken_or_linked_record_is_refused_not_trusted() {
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     h.setup.continue_setup().unwrap();
     let path = h.dir.path().join(SETUP_RECORD_FILE);
 
@@ -506,7 +518,9 @@ fn a_broken_or_linked_record_is_refused_not_trusted() {
 #[test]
 fn a_record_from_older_words_is_not_complete() {
     let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     h.setup.continue_setup().unwrap();
     let path = h.dir.path().join(SETUP_RECORD_FILE);
     let mut value: serde_json::Value =
@@ -523,11 +537,101 @@ fn skills_folder_failure_blocks_continue_and_writes_no_record() {
         &["notes"],
         SignInState::SignedIn,
     );
-    h.setup.set_accepted(true, 1).unwrap();
+    h.setup
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
     h.skills.fail_folder();
     assert_eq!(
         h.setup.continue_setup().unwrap_err().code(),
         "skills_failed"
     );
     assert!(!h.dir.path().join(SETUP_RECORD_FILE).exists());
+}
+
+#[test]
+fn recovery_preserves_the_record_and_owner_choices_until_continue() {
+    let h = Harness::new(
+        Some(found_claude("2.1.358")),
+        &["notes"],
+        SignInState::SignedIn,
+    );
+    h.ready();
+    h.setup.set_skill("notes", true).unwrap();
+    h.setup.continue_setup().unwrap();
+    let path = h.dir.path().join(SETUP_RECORD_FILE);
+    let before = fs::read(&path).unwrap();
+    let mut updated = found_claude("2.1.359");
+    updated.supported = false;
+    h.finder.set(Ok(Some(updated)));
+    let view = h.setup.view();
+    assert!(!view.complete && !view.can_continue && view.accepted);
+    assert_eq!(view.blockers, [Blocker::AgentNotSupported]);
+    assert_eq!(
+        h.setup.continue_setup().unwrap_err().code(),
+        "agent_not_supported"
+    );
+    h.finder.set(Ok(Some(FoundAgent {
+        kind: AgentKind::Codex,
+        version: Some("0.180.0".into()),
+        supported: true,
+    })));
+    let missing = h.setup.view();
+    assert_eq!(missing.agent.unwrap().kind, AgentKind::ClaudeCode);
+    assert_eq!(missing.blockers, [Blocker::NoAgent]);
+    assert_eq!(h.setup.start_sign_in().unwrap_err().code(), "no_agent");
+    assert_eq!(
+        h.setup.set_skill("notes", false).unwrap_err().code(),
+        "no_agent"
+    );
+    assert_eq!(h.setup.continue_setup().unwrap_err().code(), "no_agent");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let replacement = h.dir.path().join("other/claude");
+    let finder = FakeFinder::new(Some(found_claude("2.1.358")))
+        .with_program(AgentKind::ClaudeCode, &replacement);
+    let reopened = SetupOnce::new(
+        h.dir.path(),
+        Arc::new(finder),
+        h.skills.clone(),
+        h.sign_in.clone(),
+    );
+    let view = reopened.view();
+    assert!(view.can_continue && view.accepted && view.skills[0].enabled);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(reopened.continue_setup().unwrap().complete);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["program"], replacement.to_str().unwrap());
+    assert_eq!(h.sign_in.starts(), 0);
+}
+
+#[test]
+fn an_earlier_warning_needs_the_existing_tick_once_and_cli_updates_keep_it() {
+    let h = Harness::new(Some(found_claude("2.1.358")), &[], SignInState::SignedIn);
+    h.ready();
+    h.setup.continue_setup().unwrap();
+    let path = h.dir.path().join(SETUP_RECORD_FILE);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["words_version"] = serde_json::json!(1);
+    record["words"] = serde_json::json!("Earlier warning");
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let reopened = SetupOnce::new(
+        h.dir.path(),
+        h.finder.clone(),
+        h.skills.clone(),
+        h.sign_in.clone(),
+    );
+    let view = reopened.view();
+    assert!(!view.complete && !view.accepted && !view.can_continue);
+    assert!(matches!(
+        reopened.continue_setup(),
+        Err(SetupError::NotAccepted)
+    ));
+    assert!(reopened.set_accepted(true, 1).is_err());
+    reopened
+        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
+        .unwrap();
+    assert!(reopened.continue_setup().unwrap().complete);
+    h.finder.set(Ok(Some(found_claude("2.1.359"))));
+    let updated = reopened.view();
+    assert!(updated.complete && updated.accepted);
+    assert_eq!(updated.agent.unwrap().version.as_deref(), Some("2.1.359"));
 }

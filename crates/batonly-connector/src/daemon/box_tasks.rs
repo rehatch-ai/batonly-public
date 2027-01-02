@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
+use batonly_sandbox::boxed::TaskControl;
 use serde_json::{Value, json};
 
 use super::{Shared, cmd_code, command_refusal};
@@ -44,7 +45,9 @@ use crate::box_task_control::{
     TaskHistoryEntry, TaskPolicy, TaskRefusal,
 };
 use crate::clock::Clock;
-use crate::daemon::box_task_run::{Attachment, BoxTaskRun, TaskRecord, TaskRequest, TaskRunner};
+use crate::daemon::box_task_run::{
+    Attachment, BoxTaskRun, TaskRecord, TaskRequest, TaskRunner, TaskState,
+};
 
 /// Start one box task under the server-side policy.
 pub const OP_START: &str = "box.task.start";
@@ -260,13 +263,38 @@ impl BoxTasks {
     /// The policy refused it, an id/path/storage limit was refused, or
     /// history/record I/O failed.
     pub async fn start(&self, request: TaskRequest) -> Result<TaskRecord, BoxTaskError> {
-        if let Some(gate) = &self.probe_gate {
-            gate.before_task(&request)
-                .await
-                .map_err(|_| BoxTaskError::ProbeFailed)?;
+        self.start_controlled(request, TaskControl::new()).await
+    }
+
+    pub(crate) async fn start_controlled(
+        &self,
+        request: TaskRequest,
+        control: TaskControl,
+    ) -> Result<TaskRecord, BoxTaskError> {
+        // Let any in-flight diagnostic finish its own cleanup. A stopped card
+        // never advances from the probe to daily reservation or file staging.
+        let admission = if let Some(gate) = &self.probe_gate
+            && control.requested().is_none()
+        {
+            gate.before_task(&request).await
+        } else {
+            Ok(())
+        };
+        if control.requested().is_some() {
+            return Ok(TaskRecord {
+                friend_id: request.friend_id,
+                task_id: request.task_id,
+                state: TaskState::Stopped,
+                input_files: Vec::new(),
+                result_files: Vec::new(),
+                exit_code: None,
+                error: None,
+                error_code: None,
+            });
         }
+        admission.map_err(|_| BoxTaskError::ProbeFailed)?;
         self.control
-            .run(request)
+            .run_controlled(request, control)
             .await
             .map_err(BoxTaskError::Control)
     }

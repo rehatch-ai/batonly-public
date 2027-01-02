@@ -25,6 +25,27 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::box_skills::{AgentKind, BoxSkills};
+use crate::runtime::acp::find;
+
+/// Check the actual selected program in an isolated version-check home.
+///
+/// # Errors
+///
+/// Refuses missing, disallowed, unreadable and unrecognized installations.
+pub fn boxed_version(agent: find::Agent, program: &Path, scratch: &Path) -> Result<String, String> {
+    let unavailable = || "Batonly couldn't check your agent. Check it and try again.".to_owned();
+    if !program.is_absolute()
+        || !program.is_file()
+        || (agent == find::Agent::Codex && !find::codex_program_path_allowed(program))
+    {
+        return Err(unavailable());
+    }
+    batonly_relay_client::device_dir::private_dir(scratch).map_err(|_| unavailable())?;
+    find::read_version_for(agent, program, scratch, find::VERSION_WAIT)
+        .ok()
+        .and_then(|(version, eligible)| eligible.then_some(version))
+        .ok_or_else(unavailable)
+}
 
 /// The setup completion record under the box data folder.
 pub const BOX_SETUP_FILE: &str = "box-setup.json";
@@ -85,6 +106,9 @@ pub enum BoxSetupError {
     /// A completed record has no usable absolute program path.
     #[error("box program is missing")]
     ProgramMissing,
+    /// The saved sharing acknowledgement needs to be renewed.
+    #[error("review the current sharing warning in setup")]
+    ConsentRequired,
     /// A box data folder or environment path is unsafe (relative, a link,
     /// another owner's, group/other writable, or outside the box root).
     #[error("box data folder is invalid")]
@@ -100,6 +124,7 @@ impl BoxSetupError {
             Self::Unreadable => "box_setup_unreadable",
             Self::AgentUnsupported => "box_agent_unsupported",
             Self::ProgramMissing => "box_program_missing",
+            Self::ConsentRequired => "box_consent_required",
             Self::PathUnsafe => "box_data_dir_invalid",
         }
     }
@@ -201,7 +226,7 @@ impl BoxPaths {
                 program: None,
             };
         }
-        match self.load_setup() {
+        match self.load_ready_setup() {
             Ok(setup) => SetupRecordInfo {
                 complete: true,
                 agent: Some(setup.agent),
@@ -244,20 +269,27 @@ impl BoxPaths {
             .map(str::trim)
             .filter(|v| !v.is_empty() && v.len() <= 64)
             .map(str::to_owned);
-        let program = record
-            .program
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control))
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()));
+        // load_setup already rejected this program. Never recover an invalid
+        // or disallowed path with a weaker metadata-only check.
         SetupRecordInfo {
             complete: true,
             agent: Some(agent),
             version,
-            program,
+            program: None,
         }
+    }
+
+    /// Check the recorded program and the current warning for readiness.
+    ///
+    /// # Errors
+    ///
+    /// Returns a setup error for a missing program or outdated acknowledgement.
+    pub(crate) fn load_ready_setup(&self) -> Result<BoxSetup, BoxSetupError> {
+        let setup = self.load_setup()?;
+        if !batonly_box_setup::sharing_acknowledged(&self.root, setup.agent.id(), &setup.program) {
+            return Err(BoxSetupError::ConsentRequired);
+        }
+        Ok(setup)
     }
 
     /// Reads and validates `box-setup.json`, requiring the program path.
@@ -312,13 +344,8 @@ impl BoxPaths {
         }
         #[cfg(not(unix))]
         let _ = &program_meta;
-        if agent == AgentKind::Codex {
-            let under_codex = |p: &Path| p.components().any(|c| c.as_os_str() == ".codex");
-            if (under_codex(&program) || under_codex(&program_real))
-                && crate::runtime::acp::find::codex_program_dir(&program).is_none()
-            {
-                return Err(BoxSetupError::ProgramMissing);
-            }
+        if agent == AgentKind::Codex && !find::codex_program_path_allowed(&program) {
+            return Err(BoxSetupError::ProgramMissing);
         }
         let version = record
             .agent_version
@@ -561,11 +588,25 @@ pub fn resolve_box_root(connector_data_dir: &Path) -> Result<PathBuf, BoxSetupEr
     box_data_dir(connector_data_dir)
 }
 
-/// Reads `box-setup.json` under the canonical box data root in a
-/// UI-friendly shape: `{complete, agent, version, program}`.
+/// Check the recorded installation for the desktop sharing picker. Keep the
+/// saved agent and consent visible, but withhold the program when setup must
+/// be finished again. Unlike the structural reader this runs `--version`.
 #[must_use]
 pub fn read_setup_record(box_root: &Path) -> SetupRecordInfo {
-    BoxPaths::new(box_root).read_setup_record()
+    let mut info = BoxPaths::new(box_root).read_setup_record();
+    if let (Some(kind), Some(program)) = (info.agent, info.program.as_ref()) {
+        let agent = match kind {
+            AgentKind::ClaudeCode => find::Agent::ClaudeCode,
+            AgentKind::Codex => find::Agent::Codex,
+        };
+        let scratch = box_root.join("agent-version-check");
+        if let Ok(version) = boxed_version(agent, program, &scratch) {
+            info.version = Some(version);
+        } else {
+            info.program = None;
+        }
+    }
+    info
 }
 
 /// Resolves the box data folder from the current process environment.
@@ -621,10 +662,81 @@ mod tests {
     }
 
     fn setup_json(program: &str) -> String {
-        format!(
-            "{{\"version\":1,\"completed\":true,\"agent\":\"claude-code\",\"agent_version\":\"2.1.358\",\"program\":{}}}",
-            serde_json::Value::String(program.to_owned())
-        )
+        serde_json::json!({
+            "version":1, "completed":true, "agent":"claude-code", "agent_version":"2.1.358", "program":program,
+            "words_version":batonly_box_setup::SHARING_STEP_WORDS_VERSION,
+            "words":batonly_box_setup::SHARING_STEP_WORDS,
+            "tick":batonly_box_setup::SHARING_STEP_TICK
+        }).to_string()
+    }
+
+    #[test]
+    fn live_version_check_accepts_updates_refuses_wrong_banner_and_recovers_in_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let scratch = root.join("scratch");
+        let program = root.join("codex");
+        let install = |banner: &str| {
+            fs::write(&program, format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && [ -n \"$CODEX_HOME\" ] && [ -z \"$CLAUDE_CONFIG_DIR\" ] || exit 1\necho '{banner}'\n"
+            )).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let check = || boxed_version(find::Agent::Codex, &program, &scratch);
+        install("codex-cli 0.180.0");
+        assert_eq!(check().unwrap(), "0.180.0");
+        install("codex-cli 0.181.0");
+        assert_eq!(check().unwrap(), "0.181.0");
+        for banner in ["codex-cli 0.180.0-beta", "other 0.180.0", "unknown"] {
+            install(banner);
+            let reason = check().unwrap_err();
+            assert_eq!(
+                reason,
+                "Batonly couldn't check your agent. Check it and try again."
+            );
+            assert!(!reason.contains(root.to_str().unwrap()));
+        }
+        fs::remove_file(&program).unwrap();
+        assert!(check().is_err());
+        install("codex-cli 0.180.0");
+        assert_eq!(check().unwrap(), "0.180.0");
+    }
+
+    #[test]
+    fn sharing_picker_keeps_saved_agent_but_withholds_an_ineligible_program() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        tighten_fixture(&root);
+        let program = root.join("claude");
+        let record = root.join(BOX_SETUP_FILE);
+        let original = setup_json(program.to_str().unwrap());
+        fs::write(&record, &original).unwrap();
+        fs::write(&program, "#!/bin/sh\necho '2.1.358 (Claude Code)'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(read_setup_record(&root).program.as_ref(), Some(&program));
+        fs::write(&program, "#!/bin/sh\necho '2.1.359 (Claude Code)'\n").unwrap();
+        let updated = read_setup_record(&root);
+        assert!(updated.complete);
+        assert_eq!(updated.agent, Some(AgentKind::ClaudeCode));
+        assert_eq!(updated.program.as_ref(), Some(&program));
+        assert_eq!(updated.version.as_deref(), Some("2.1.359"));
+        let paths = BoxPaths::new(&root);
+        assert!(paths.load_ready_setup().is_ok());
+        let mut stale: serde_json::Value = serde_json::from_str(&original).unwrap();
+        stale["words_version"] = serde_json::json!(1);
+        fs::write(&record, stale.to_string()).unwrap();
+        assert_eq!(
+            paths.load_ready_setup(),
+            Err(BoxSetupError::ConsentRequired)
+        );
+        assert!(paths.read_setup_record().program.is_none());
+        assert!(read_setup_record(&root).program.is_none());
+        fs::write(&record, &original).unwrap();
+        fs::remove_file(program).unwrap();
+        assert!(read_setup_record(&root).program.is_none());
+        assert_eq!(fs::read_to_string(record).unwrap(), original);
     }
 
     #[test]

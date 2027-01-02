@@ -155,7 +155,7 @@ describe("a working agent", () => {
   it("legacy box setup needing finish: shows the box setup prompt, never OpenClaw/Hermes, and Continue opens it", async () => {
     const detect = vi.fn(async () => found({}));
     const { openBoxSetup, openFirst, openTurnOn } = show({
-      reads: { boxNeedsFinish: async () => true, boxReady: async () => false, detect },
+      reads: { running: async () => true, boxNeedsFinish: async () => true, boxReady: async () => false, detect },
     });
     await settle();
     expect(text("my-agent-title")).toBe(BOX_SETUP_TITLE);

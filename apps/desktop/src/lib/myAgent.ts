@@ -94,8 +94,8 @@ export function firstFoundInOrder(list: readonly FoundRuntime[]): FoundRuntime |
 
 export async function readMyAgent(reads: MyAgentReads): Promise<MyAgentState> {
   try {
-    if (await reads.running()) return { at: "ready" };
     if (reads.boxNeedsFinish && (await reads.boxNeedsFinish())) return { at: "box_finish" };
+    if (await reads.running()) return { at: "ready" };
     if (await reads.setUpOff()) return { at: "off" };
     if (reads.boxReady && (await reads.boxReady())) return { at: "box" };
     const view = await reads.detect();

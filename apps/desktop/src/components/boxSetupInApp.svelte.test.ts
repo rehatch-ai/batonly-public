@@ -73,7 +73,7 @@ describe("setup once fail-closed in the app", () => {
       skills_error: null,
       sign_in: { state: "signed_out", error: null },
       accepted: false,
-      words_version: 1,
+      words_version: 2,
       blockers: ["not_accepted", "sign_in_required"],
       can_continue: false,
       completed: null,

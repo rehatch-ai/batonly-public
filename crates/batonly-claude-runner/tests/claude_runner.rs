@@ -87,7 +87,10 @@ printf 'nested\n' > out/nested.txt
 printf 'modified\n' > note.txt
 ln -s "{OUTSIDE}" leak.txt
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-test-model"}'
-printf '%s\n' '{"type":"assistant","message":{"model":"claude-test-model","content":[{"type":"text","text":"working"},{"type":"tool_use","name":"Read"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"model":"claude-test-model","content":[{"type":"text","text":"working"},{"type":"tool_use","name":"Read","id":"r","input":{"file_path":"note.txt"}}]}}'
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"note"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","id":"w","input":{"file_path":"result.txt"}}]}}'
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w","content":"created"}]}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hello from fake claude","session_id":"sess-1","num_turns":2,"total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":5}}'
 "#,
         );
@@ -218,6 +221,16 @@ async fn success_captures_args_env_answer_files_and_record() {
     let args = fs::read_to_string(fx.capture.join("args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(args, CLAUDE_ARGS);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--setting-sources", "user"])
+    );
+    assert!(args.contains(&"--strict-mcp-config"));
+    assert!(args.windows(2).any(|pair| pair
+        == [
+            "--tools",
+            "Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,WebSearch,Write"
+        ]));
     assert_eq!(fs::read_to_string(fx.capture.join("stdin")).unwrap(), text);
     assert_eq!(
         fs::read(fx.capture.join("note_before")).unwrap(),
@@ -238,6 +251,28 @@ async fn success_captures_args_env_answer_files_and_record() {
     let expected_share = fs::canonicalize(&fx.share).unwrap();
     let expected_tmp = fs::canonicalize(fx.settings.join("tmp")).unwrap();
     let env = parse_env(&fs::read_to_string(fx.capture.join("env")).unwrap());
+    if std::env::var_os("BATONLY_TEST_BOXED_TOOLS").is_some() {
+        assert!(
+            std::process::Command::new("/usr/bin/timeout")
+                .env_clear()
+                .env("HOME", std::env::var_os("HOME").unwrap())
+                .args(["--kill-after=2", "55", "/usr/bin/python3", "-I"])
+                .arg("../../scripts/contract/boxed-tools.py")
+                .arg("claude")
+                .args(&args)
+                .env(
+                    "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
+                    &env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"]
+                )
+                .env(
+                    "ENABLE_CLAUDEAI_MCP_SERVERS",
+                    &env["ENABLE_CLAUDEAI_MCP_SERVERS"]
+                )
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     assert_eq!(
         env.get("HOME"),
         Some(&expected_settings.display().to_string())
@@ -272,7 +307,9 @@ async fn success_captures_args_env_answer_files_and_record() {
             !key.starts_with("ANTHROPIC")
                 && !key.starts_with("OPENAI")
                 && !key.starts_with("AWS")
-                && (!key.starts_with("CLAUDE_CODE_") || key == "CLAUDE_CODE_TMPDIR")
+                && (!key.starts_with("CLAUDE_CODE_")
+                    || key == "CLAUDE_CODE_TMPDIR"
+                    || key == "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS")
                 && key != "SSH_AUTH_SOCK",
             "unexpected environment key leaked: {key}"
         );
@@ -299,6 +336,8 @@ async fn success_captures_args_env_answer_files_and_record() {
     let expected_keys: BTreeSet<String> = [
         "HOME",
         "CLAUDE_CONFIG_DIR",
+        "ENABLE_CLAUDEAI_MCP_SERVERS",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
         "TMPDIR",
         "TMP",
         "TEMP",
@@ -316,6 +355,10 @@ async fn success_captures_args_env_answer_files_and_record() {
     .map(|key| (*key).to_owned())
     .collect();
     assert_eq!(prepared_env_keys(&command.env), expected_keys);
+    assert_eq!(
+        command.env[std::ffi::OsStr::new("ENABLE_CLAUDEAI_MCP_SERVERS")],
+        "false"
+    );
     for value in command
         .env
         .values()
@@ -367,8 +410,10 @@ async fn success_captures_args_env_answer_files_and_record() {
     );
     assert_eq!(record.total_cost_usd, Some(0.0123));
     assert_eq!(record.num_turns, Some(2));
-    assert_eq!(record.tools_used, vec!["Read"]);
-    assert_eq!(record.event_count, 3);
+    assert_eq!(record.tools_used, vec!["Read", "Write"]);
+    assert!(result.read_then_write(Path::new("note.txt"), Path::new("result.txt")));
+    assert!(!result.read_then_write(Path::new("keep.txt"), Path::new("result.txt")));
+    assert_eq!(record.event_count, 6);
     assert_eq!(record.answer_bytes, "Hello from fake claude".len());
     assert_eq!(
         record.output_files,

@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use batonly_core::a2a::{Artifact, Message, Part};
 use batonly_core::types::{DeviceId, Timestamp};
+use batonly_sandbox::boxed::TaskControl;
 
 use super::files;
 use super::{
@@ -38,14 +39,15 @@ pub struct BoxAdapterConfig {
     pub program: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 struct Slot {
+    control: TaskControl,
     friend_id: String,
     task_id: String,
     result: Option<Result<TaskRecord, String>>,
 }
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
-type SlotView = (String, String, Option<Result<TaskRecord, String>>);
 
 /// The card-path runtime adapter over a shared [`BoxTasks`] service.
 pub struct BoxAdapter {
@@ -78,18 +80,12 @@ impl BoxAdapter {
         &self.config.box_data_dir
     }
 
-    fn slot(&self, task_id: &str) -> Option<SlotView> {
+    fn slot(&self, task_id: &str) -> Option<Slot> {
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(task_id)
-            .map(|slot| {
-                (
-                    slot.friend_id.clone(),
-                    slot.task_id.clone(),
-                    slot.result.clone(),
-                )
-            })
+            .cloned()
     }
 }
 
@@ -266,10 +262,15 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     async fn readiness(&self) -> Readiness {
-        if let Some(program) = &self.config.program
-            && !program.is_file()
-        {
-            return Readiness::Unavailable("the box agent program is missing".to_owned());
+        let saved = crate::box_paths::BoxPaths::new(&self.config.box_data_dir).load_ready_setup();
+        if !saved.is_ok_and(|setup| {
+            setup.agent.id() == self.config.agent.id()
+                && self.config.program.as_ref() == Some(&setup.program)
+        }) {
+            return Readiness::Unavailable(
+                "Finish sharing setup in the app. If sharing is on, turn it off and on again."
+                    .to_owned(),
+            );
         }
         Readiness::Ready {
             since: Timestamp::now(),
@@ -277,6 +278,9 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     async fn submit(&self, submission: RuntimeSubmission) -> Result<RuntimeHandle, AdapterError> {
+        // Register the stop signal before publishing the handle. Admission can
+        // take longer than the interval between submission and cancellation.
+        let control = TaskControl::new();
         let friend_id = submission.peer.to_string();
         let task_id = submission.task_id.clone();
         let text = message_text(&submission.message);
@@ -291,9 +295,16 @@ impl RuntimeAdapter for BoxAdapter {
         };
         {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            if slots
+                .get(&task_id)
+                .is_some_and(|slot| slot.result.is_none())
+            {
+                return Err(AdapterError::Stopped);
+            }
             slots.insert(
                 task_id.clone(),
                 Slot {
+                    control: control.clone(),
                     friend_id,
                     task_id: task_id.clone(),
                     result: None,
@@ -305,7 +316,7 @@ impl RuntimeAdapter for BoxAdapter {
         let id = task_id.clone();
         tokio::spawn(async move {
             let result = tasks
-                .start(request)
+                .start_controlled(request, control)
                 .await
                 .map_err(|error: BoxTaskError| format!("{}: {}", error.code(), error.message()));
             if let Some(slot) = slots
@@ -324,7 +335,7 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     async fn status(&self, handle: &RuntimeHandle) -> Result<RuntimeUpdate, AdapterError> {
-        let Some((_friend, _task, result)) = self.slot(&handle.task_id) else {
+        let Some(Slot { result, .. }) = self.slot(&handle.task_id) else {
             return Err(AdapterError::NotFound);
         };
         Ok(match result {
@@ -339,7 +350,13 @@ impl RuntimeAdapter for BoxAdapter {
     }
 
     async fn cancel(&self, handle: &RuntimeHandle) -> Result<CancelOutcome, AdapterError> {
-        let Some((friend_id, task_id, result)) = self.slot(&handle.task_id) else {
+        let Some(Slot {
+            friend_id,
+            task_id,
+            result,
+            control,
+        }) = self.slot(&handle.task_id)
+        else {
             return Err(AdapterError::NotFound);
         };
         if result.is_some() {
@@ -348,6 +365,9 @@ impl RuntimeAdapter for BoxAdapter {
                 runtime_may_continue: false,
             });
         }
+        // Latch the stop even if the daemon has no registered task yet.
+        // The same signal guards registration, spawn and prompt delivery.
+        control.stop();
         match self.tasks.stop_with(&friend_id, &task_id, StopKind::Stop) {
             Ok(_) => {}
             Err(BoxTaskError::Control(TaskControlError::TaskNotRunning(_))) => {
@@ -363,7 +383,7 @@ impl RuntimeAdapter for BoxAdapter {
         for _ in 0..100 {
             if self
                 .slot(&handle.task_id)
-                .is_some_and(|(_, _, result)| result.is_some())
+                .is_some_and(|slot| slot.result.is_some())
             {
                 return Ok(CancelOutcome {
                     runtime_stopped: true,
