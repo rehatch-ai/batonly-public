@@ -80,7 +80,7 @@ Back came a whole shopping list, in **22 seconds**. (One run, on 30 December 202
 
 ## Good to know
 
-- **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share. With Claude Code or Codex, your friend's task is built to run in a closed-off space. It can still get to the sign-in your agent uses, so share with someone you trust. Batonly asks Claude Code or Codex to switch off your account's connections, but cannot prove they stay off. A friend's task might use them.
+- **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share. With Claude Code or Codex, your friend's task is built to run in a closed-off space. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust.
 - **What you see:** you can read what your friend sends. The AI company your agent uses gets it too, and a search service may get parts of it.
 - **Cost:** Batonly is free. Your friend's tasks use your own AI account, and you pay for that. With OpenClaw and an API key, set a spending limit.
 - **Changed your mind?** Stop sharing any time.
