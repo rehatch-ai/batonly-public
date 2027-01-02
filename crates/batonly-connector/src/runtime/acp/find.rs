@@ -534,7 +534,7 @@ pub(crate) fn read_version_for(
     ));
     batonly_relay_client::device_dir::private_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let run = || -> Result<String, String> {
+    let run = || -> Result<(String, bool), String> {
         for sub in [
             "home",
             "config",
