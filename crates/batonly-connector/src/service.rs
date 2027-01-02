@@ -1551,6 +1551,28 @@ fn our_unit<R: Runner>(
     }
 }
 
+/// A unit 0.9.8 wrote is the current format plus one extra environment
+/// entry, `BATONLY_DATA_DIR=<data dir>` (0.9.8 recorded the data directory
+/// there as well as in the marker). Rewrite exactly that one known old shape
+/// in place to the current format, so [`start`] and [`restart`] keep working
+/// after an in-app update. Anything else is left as it is for
+/// [`loadable_unit`] to refuse with `service_unit_changed`.
+fn upgrade_098_unit<R: Runner>(env: &mut Env<'_, R>, data_dir: &Path) -> Result<(), ServiceError> {
+    let (path, text) = our_unit(env, data_dir)?;
+    let Some(spec) = recorded_spec(&text, env.platform) else {
+        return Ok(());
+    };
+    if legacy_098_render(&spec, env.platform) != text {
+        return Ok(());
+    }
+    write_private(&path, &spec.render(env.platform))?;
+    env.say(format!(
+        "Updated {} from the 0.9.8 format to the current one.",
+        path.display()
+    ));
+    Ok(())
+}
+
 /// A [`ServiceErrorCode::UnitUnsafe`] error.
 fn unsafe_unit(p: &Path, problem: &str, what: &str) -> ServiceError {
     ServiceError::new(
@@ -1888,6 +1910,26 @@ fn recorded_spec(text: &str, platform: Platform) -> Option<ServiceSpec> {
     ServiceSpec::new(exe, data_dir, env).ok()
 }
 
+/// The unit 0.9.8 wrote differs from the current format in one known way:
+/// it recorded the data directory in `BATONLY_DATA_DIR` as well as in the
+/// marker. Rebuild that one old shape for `spec` (the environment plus that
+/// one entry), so a unit that is exactly it can be recognised and upgraded
+/// without mistaking any other change for it.
+fn legacy_098_render(spec: &ServiceSpec, platform: Platform) -> String {
+    let mut env = spec.env.clone();
+    env.push((
+        "BATONLY_DATA_DIR".to_owned(),
+        spec.data_dir.to_string_lossy().into_owned(),
+    ));
+    env.sort();
+    ServiceSpec {
+        exe: spec.exe.clone(),
+        data_dir: spec.data_dir.clone(),
+        env,
+    }
+    .render(platform)
+}
+
 /// The program the installed service unit of ours for `data_dir` runs
 /// (nothing is run; the file is only read), by the unit `env` looks at. For a
 /// check about the program the connector really runs, not the one asking.
@@ -2095,6 +2137,7 @@ pub fn start<R: Runner>(env: &mut Env<'_, R>, data_dir: &Path) -> Result<Action,
     let uid = env.uid("start")?;
     clear_keychain_denied(data_dir)?;
     let _lock = lock_op(env, data_dir, false)?;
+    upgrade_098_unit(env, data_dir)?;
     loadable_unit(env, data_dir)?;
     match env.platform {
         Platform::Windows => return Err(not_here()),
@@ -2740,6 +2783,7 @@ pub fn restart<R: Runner>(env: &mut Env<'_, R>, data_dir: &Path) -> Result<Actio
     let uid = env.uid("restart")?;
     clear_keychain_denied(data_dir)?;
     let _lock = lock_op(env, data_dir, false)?;
+    upgrade_098_unit(env, data_dir)?;
     loadable_unit(env, data_dir)?;
     let was_running = match env.platform {
         Platform::Windows => return Err(not_here()),
@@ -2896,6 +2940,11 @@ fn setup_state_with<R: Runner>(
 /// that carries the marker but that [`start`] would refuse (changed, or
 /// not safe to load) is `Installed` with its `unit_problem`.
 ///
+/// A unit in the one known 0.9.8 format is upgraded in place first (as
+/// [`start`] and [`restart`] do), so the desktop app's status/startable
+/// check and its Start and Restart do not refuse it as changed after an
+/// in-app update. Any other difference still reports `changed`.
+///
 /// # Errors
 ///
 /// Root ([`ServiceErrorCode::RootRefused`], before anything is read), a
@@ -2923,6 +2972,7 @@ pub fn state<R: Runner>(env: &mut Env<'_, R>, data_dir: &Path) -> Result<SetupSt
     if let Some(reason) = reason {
         return Ok(SetupState::NotInstalled { reason });
     }
+    upgrade_098_unit(env, &abs)?;
     let unit_problem = match loadable_unit(env, &abs) {
         Ok(_) => None,
         Err(e) if e.code == Code::UnitChanged => Some(UnitProblem::Changed),

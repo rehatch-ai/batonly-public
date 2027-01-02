@@ -841,6 +841,141 @@ fn connector_service_turn_off_on_linux_switches_off_across_a_login() {
     assert!(!fake.ran("systemctl --user stop"));
 }
 
+/// A 0.9.8-format unit (with the `BATONLY_DATA_DIR` entry the current
+/// format drops) is upgraded in place by the desktop app's status check on
+/// Linux (Systemd), so `setup` (via `service::state`) reports it installed
+/// (not `changed`), `startable` allows it, and the app's Start and Restart
+/// succeed; a whitespace near-miss still refuses with `service_unit_changed`
+/// and is left untouched. This is the 0.9.9 in-app-update fix (PR249 fixed
+/// the command-line path only).
+// One test: the status check, Start and Restart, and the near-miss refusal
+// share the same 0.9.8 unit and service-manager answers.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn connector_service_098_unit_is_upgraded_by_start_and_restart_on_linux() {
+    let rt = rt();
+    let w = World::new();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+
+    let spec = ServiceSpec::new("/b/batonly".into(), w.dir(), vec![]).unwrap();
+    let unit = service::unit_path(Platform::Systemd, w.home.path(), None);
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    for dir in [
+        w.home.path().to_path_buf(),
+        unit.parent().unwrap().to_path_buf(),
+    ] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut legacy = ServiceSpec {
+        exe: spec.exe.clone(),
+        data_dir: spec.data_dir.clone(),
+        env: vec![(
+            "BATONLY_DATA_DIR".into(),
+            w.dir().to_string_lossy().into_owned(),
+        )],
+    };
+    legacy.env.sort();
+    let old = legacy.render(Platform::Systemd);
+    assert!(old.contains("BATONLY_DATA_DIR"), "{old}");
+    let write_unit = |text: &str| {
+        std::fs::write(&unit, text).unwrap();
+        std::fs::set_permissions(&unit, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    // The service manager's answers for an inactive (not running) unit.
+    let manager = || {
+        Fake::default()
+            .output(
+                "systemctl --user show batonly-connector.service --property=LoadState,ActiveState,SubState,MainPID,ExecMainStatus",
+                "LoadState=loaded\nActiveState=inactive\nSubState=dead\n",
+            )
+            .output(
+                "systemctl --user show batonly-connector.service --property=ActiveState",
+                "ActiveState=inactive\n",
+            )
+            .output(
+                "systemctl --user show batonly-connector.service --property=FragmentPath,DropInPaths",
+                &format!("FragmentPath={}\nDropInPaths=\n", unit.display()),
+            )
+    };
+
+    // The status/startable check upgrades the file and reports it installed.
+    write_unit(&old);
+    let fake = manager();
+    let mut host = w.host(&fake, false);
+    host.platform = Ok(Platform::Systemd);
+    let (st, _) = setup(&mut host, &w.dir()).unwrap();
+    assert_eq!(
+        st,
+        SetupState::Installed {
+            running: false,
+            unit_problem: None
+        }
+    );
+    assert!(!startable(&st, &unit).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(&unit).unwrap(),
+        spec.render(Platform::Systemd)
+    );
+
+    // Start upgrades a fresh 0.9.8 file and succeeds.
+    write_unit(&old);
+    let fake = manager();
+    let mut host = w.host(&fake, false);
+    host.platform = Ok(Platform::Systemd);
+    let r = rt
+        .block_on(start(&host, dialog(Answer::Yes, &asked)))
+        .unwrap();
+    assert_eq!(r["action"], "started");
+    assert!(fake.ran("systemctl --user start batonly-connector.service"));
+    assert_eq!(
+        std::fs::read_to_string(&unit).unwrap(),
+        spec.render(Platform::Systemd)
+    );
+
+    // Restart upgrades a fresh 0.9.8 file and succeeds.
+    write_unit(&old);
+    let fake = manager();
+    let mut host = w.host(&fake, false);
+    host.platform = Ok(Platform::Systemd);
+    let r = rt
+        .block_on(restart(&host, dialog(Answer::Yes, &asked)))
+        .unwrap();
+    assert_eq!(r["action"], "started");
+    assert!(fake.ran("systemctl --user restart batonly-connector.service"));
+    assert_eq!(
+        std::fs::read_to_string(&unit).unwrap(),
+        spec.render(Platform::Systemd)
+    );
+
+    // A whitespace near-miss still refuses, before the dialog, untouched.
+    let near = old.replace("Type=simple\n", "Type=simple \n");
+    assert_ne!(near, old);
+    write_unit(&near);
+    let fake = manager();
+    let mut host = w.host(&fake, false);
+    host.platform = Ok(Platform::Systemd);
+    let (st, _) = setup(&mut host, &w.dir()).unwrap();
+    assert_eq!(
+        st,
+        SetupState::Installed {
+            running: false,
+            unit_problem: Some(UnitProblem::Changed)
+        }
+    );
+    assert_eq!(
+        startable(&st, &unit).unwrap_err().code,
+        "service_unit_changed"
+    );
+    for e in [
+        rt.block_on(start(&host, dialog(Answer::Yes, &asked))),
+        rt.block_on(restart(&host, dialog(Answer::Yes, &asked))),
+    ] {
+        assert_eq!(e.unwrap_err().code, "service_unit_changed");
+    }
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), near);
+}
+
 /// A hand-run connector beside a switched-off unit that was changed keeps
 /// the reinstall hint, as an installed one does.
 #[test]
