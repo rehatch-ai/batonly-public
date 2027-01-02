@@ -96,6 +96,8 @@
     font-size: 12px;
     font-family: ui-monospace, monospace;
     max-height: 160px;
+    max-width: 100%;
     overflow: auto;
+    overflow-wrap: anywhere;
   }
 </style>
