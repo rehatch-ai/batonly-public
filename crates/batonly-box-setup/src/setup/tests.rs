@@ -204,6 +204,7 @@ fn continue_refuses_to_write_a_record_without_a_program() {
 
 #[test]
 fn continue_gating_exposes_each_missing_step_and_refuses_it() {
+    let revision = SHARING_STEP_WORDS_VERSION;
     // No agent installed.
     let h = Harness::new(None, &[], SignInState::SignedOut);
     let view = h.setup.view();
@@ -242,9 +243,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         SignInState::SignedOut,
     );
     h.skills.fail_list();
-    h.setup
-        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
-        .unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.skills_error.map(|e| e.code), Some("skills_failed"));
     assert!(view.blockers.contains(&Blocker::SkillsFailed));
@@ -262,9 +261,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         SignInState::SignedOut,
     );
     h.sign_in.fail_state(SignInError::NoRealBox);
-    h.setup
-        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
-        .unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.sign_in.error.map(|e| e.code), Some("no_real_box"));
     assert!(view.blockers.contains(&Blocker::SignInFailed));
@@ -287,9 +284,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         &["notes"],
         SignInState::SignedOut,
     );
-    h.setup
-        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
-        .unwrap();
+    h.setup.set_accepted(true, revision).unwrap();
     let view = h.setup.view();
     assert_eq!(view.blockers, vec![Blocker::SignInRequired]);
     assert_eq!(
@@ -315,10 +310,7 @@ fn continue_gating_exposes_each_missing_step_and_refuses_it() {
         &["notes"],
         SignInState::SignedIn,
     );
-    let view = h
-        .setup
-        .set_accepted(true, SHARING_STEP_WORDS_VERSION)
-        .unwrap();
+    let view = h.setup.set_accepted(true, revision).unwrap();
     assert!(view.can_continue);
     assert_eq!(view.blockers, Vec::<Blocker>::new());
     assert!(h.setup.continue_setup().unwrap().complete);
