@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://batonly.ai/download"><img src="docs/images/front/download.png" width="240" alt="Download Batonly"></a><br><a href="#how-it-works">How it works</a></p>
 
-<p align="center"><sub>Free, early beta, for Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.</sub></p>
+<p align="center"><sub>Free, early beta, for Mac, Windows and Linux. Sharing works with Claude Code and Codex on a Mac, and with OpenClaw 2026.11.3.</sub></p>
 
 <p align="center"><a href="https://github.com/rehatch-ai/batonly-releases/releases"><img src="https://img.shields.io/github/v/release/rehatch-ai/batonly-releases?include_prereleases&label=release" alt="latest release"></a> <a href="docs/LICENSING.md"><img src="https://img.shields.io/badge/licence-Apache%202.0%2C%20relay%20BSL%201.1-blue" alt="Apache 2.0, relay BSL 1.1"></a> <img src="https://img.shields.io/badge/systems-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS | Windows | Linux"></p>
 
@@ -18,7 +18,7 @@
 </tr>
 </table>
 
-Got OpenClaw 2026.11.3? You're in the right place. (On Linux, you set sharing up from a terminal.)
+Got Claude Code or Codex on a Mac, or OpenClaw 2026.11.3? You're in the right place. (With OpenClaw on Linux, you set sharing up from a terminal.)
 
 ## One real task
 
@@ -80,12 +80,12 @@ Back came a whole shopping list, in **22 seconds**. (One run, on 30 December 202
 
 ## Good to know
 
-- **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share.
+- **Your files:** Batonly is built so a friend's task can't reach them. Still, keep passwords and private notes out of anything you share. With Claude Code or Codex, your friend's task is built to run in a closed-off space. A friend's task can get to the sign-in your agent uses and might use your account's connections. Share only with someone you trust.
 - **What you see:** you can read what your friend sends. The AI company your agent uses gets it too, and a search service may get parts of it.
-- **Cost:** Batonly is free. Your friend's tasks use your own AI account, and you pay for that. With an API key, set a spending limit.
+- **Cost:** Batonly is free. Your friend's tasks use your own AI account, and you pay for that. With OpenClaw and an API key, set a spending limit.
 - **Changed your mind?** Stop sharing any time.
 
-Free, early beta, on Mac, Windows and Linux. Sharing works with OpenClaw 2026.11.3.
+Free, early beta, on Mac, Windows and Linux. Sharing works with Claude Code and Codex on a Mac, and with OpenClaw 2026.11.3.
 
 **[All the details, in one place](docs/good-to-know.md)**
 
