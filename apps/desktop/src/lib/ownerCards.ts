@@ -46,6 +46,7 @@ export interface ActivityTaskLike {
   task_id: string;
   state: string;
   reason?: string | null;
+  box_probe_failed?: boolean;
   /** When the connector received the pass (`created_at`; every task has it). */
   created_at?: string | null;
   started_at?: string | null;
@@ -82,6 +83,13 @@ export interface AgentRow {
   since: string | null;
 }
 
+export const START_CHECK_FAILED = "Batonly couldn’t check that your agent was safe to share, so this card didn’t start.";
+
+export interface StartNotice {
+  dismiss: () => void;
+  report: () => void;
+}
+
 export interface FinishedRow {
   taskId: string;
   person: PersonName;
@@ -91,6 +99,7 @@ export interface FinishedRow {
   took: string | null;
   /** Under a stopped card's name, only where the code knows the cause. */
   cause: string | null;
+  startCheckFailed?: boolean;
 }
 
 export interface OwnerGroups {
@@ -264,6 +273,7 @@ export function ownerGroups(
     // A pass refused at the door never was in anyone's hand: only a declined or timed-out one was (the owner's).
     if (t.state === "TASK_STATE_REJECTED" && t.reason !== "approval_denied" && t.reason !== "approval_timeout") continue;
     const done = t.state === "TASK_STATE_COMPLETED";
+    const startCheckFailed = t.state === "TASK_STATE_FAILED" && t.reason === "runtime_error" && t.box_probe_failed === true;
     const start = ms(t.started_at);
     finished.push({
       taskId: t.task_id,
@@ -271,7 +281,8 @@ export function ownerGroups(
       cardName: cardOf(t),
       mark: done ? DONE : STOPPED,
       took: done && start !== null ? tookShort((end - start) / 1000) : null,
-      cause: done ? null : causeLine(t),
+      cause: startCheckFailed ? START_CHECK_FAILED : done ? null : causeLine(t),
+      ...(startCheckFailed ? { startCheckFailed: true } : {}),
     });
   }
   return { hand, agent, finished };

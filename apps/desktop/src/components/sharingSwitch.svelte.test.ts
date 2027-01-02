@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   connectorState: vi.fn(),
   connectorTurnOff: vi.fn(),
+  connectorPause: vi.fn(),
+  connectorResume: vi.fn(),
   connectorStartError: vi.fn(async () => null),
   shareOpenclawPutBackFailed: vi.fn(async () => ({ failed: false })),
   sharingOpen: vi.fn(async () => {}),
@@ -234,5 +236,60 @@ describe("Linux", () => {
     await press("sharing-switch-guide");
     expect(q("linux-share-guide")).not.toBeNull();
     expect(onTurnOn).not.toHaveBeenCalled();
+  });
+});
+
+describe("a friend's card failed its startup check", () => {
+  const startNotice = { dismiss: vi.fn(), report: vi.fn() };
+  const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name)!;
+
+  it("reports without passing card data, and keeping sharing on only dismisses", async () => {
+    await open(ON, { startNotice });
+    expect(text("start-notice")).toContain("won’t retry");
+    button("Report").click();
+    expect(startNotice.report).toHaveBeenCalledWith();
+    expect(startNotice.dismiss).not.toHaveBeenCalled();
+    button("Keep sharing on").click();
+    expect(startNotice.dismiss).toHaveBeenCalledTimes(1);
+    expect(api.connectorPause).not.toHaveBeenCalled();
+    expect(api.connectorResume).not.toHaveBeenCalled();
+    expect(api.connectorTurnOff).not.toHaveBeenCalled();
+    expect(text("sharing-switch-line")).toBe(W.ON_LINE);
+  });
+
+  it("pauses once and follows the connector through the confirmed resume path", async () => {
+    await open(ON, { startNotice });
+    api.connectorPause.mockResolvedValueOnce({});
+    api.connectorState.mockResolvedValue({ ...ON, paused: "owner_paused" });
+    button("Pause sharing").click();
+    button("Pause sharing").click();
+    await settle();
+    expect(api.connectorPause).toHaveBeenCalledTimes(1);
+    expect(startNotice.dismiss).toHaveBeenCalledOnce();
+    expect(text("sharing-switch-line")).toBe("Sharing is paused.");
+    expect(q("start-notice")).toBeNull();
+    api.connectorResume.mockResolvedValueOnce({});
+    api.connectorState.mockResolvedValue(ON);
+    button("Resume sharing").click();
+    await settle();
+    expect(api.connectorResume).toHaveBeenCalledOnce();
+    expect(text("sharing-switch-line")).toBe(W.ON_LINE);
+  });
+
+  it("keeps the notice and rereads the switch after a failed pause", async () => {
+    await open(ON, { startNotice });
+    api.connectorPause.mockRejectedValueOnce(new Error("private data"));
+    button("Pause sharing").click();
+    await settle();
+    expect(startNotice.dismiss).not.toHaveBeenCalled();
+    expect(text("sharing-switch-line")).toBe(W.ON_LINE);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm");
+    expect(document.body.textContent).not.toContain("private data");
+  });
+
+  it("does not offer keep or resume for a runtime refusal", async () => {
+    await open({ ...ON, paused: "runtime_setting_on" }, { startNotice });
+    expect(q("start-notice")).toBeNull();
+    expect(button("Resume sharing")).toBeUndefined();
   });
 });

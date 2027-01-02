@@ -71,6 +71,17 @@ fn a_refused_runtime_is_paused_with_its_cause() {
 }
 
 #[test]
+fn owner_pause_follows_status_and_does_not_mask_a_runtime_refusal() {
+    let mut status = json!({"sharing": {"paused_since": "2027-01-02T00:00:00Z"}});
+    assert_eq!(paused_cause(&status).as_deref(), Some("owner_paused"));
+    status["runtimes"] = json!([{"code":"runtime_refused", "cause":"runtime_setting_on"}]);
+    assert_eq!(paused_cause(&status).as_deref(), Some("runtime_setting_on"));
+    status["runtimes"] = json!([]);
+    status["sharing"]["paused_since"] = json!(null);
+    assert_eq!(paused_cause(&status), None);
+}
+
+#[test]
 fn the_tray_says_paused_and_still_offers_turn_off() {
     let line = tray_line(&running(Some("runtime_setting_on"))).unwrap();
     assert_eq!(line.sharing, Sharing::Paused);

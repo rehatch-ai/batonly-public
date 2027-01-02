@@ -38,14 +38,20 @@ pub struct BoxAdapterConfig {
     pub program: Option<PathBuf>,
 }
 
+#[derive(Clone)]
+enum StartError {
+    ProbeFailed,
+    Other(String),
+}
+
 struct Slot {
     friend_id: String,
     task_id: String,
-    result: Option<Result<TaskRecord, String>>,
+    result: Option<Result<TaskRecord, StartError>>,
 }
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
-type SlotView = (String, String, Option<Result<TaskRecord, String>>);
+type SlotView = (String, String, Option<Result<TaskRecord, StartError>>);
 
 /// The card-path runtime adapter over a shared [`BoxTasks`] service.
 pub struct BoxAdapter {
@@ -304,10 +310,10 @@ impl RuntimeAdapter for BoxAdapter {
         let slots = Arc::clone(&self.slots);
         let id = task_id.clone();
         tokio::spawn(async move {
-            let result = tasks
-                .start(request)
-                .await
-                .map_err(|error: BoxTaskError| format!("{}: {}", error.code(), error.message()));
+            let result = tasks.start(request).await.map_err(|error| match error {
+                BoxTaskError::ProbeFailed => StartError::ProbeFailed,
+                other => StartError::Other(format!("{}: {}", other.code(), other.message())),
+            });
             if let Some(slot) = slots
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -330,7 +336,10 @@ impl RuntimeAdapter for BoxAdapter {
         Ok(match result {
             None => RuntimeUpdate::state(RuntimeState::Working),
             Some(Ok(record)) => record_update(&self.tasks, &record),
-            Some(Err(message)) => RuntimeUpdate {
+            Some(Err(StartError::ProbeFailed)) => {
+                RuntimeUpdate::state(RuntimeState::Failed(super::RuntimeFailure::BoxProbeFailed))
+            }
+            Some(Err(StartError::Other(message))) => RuntimeUpdate {
                 state: RuntimeState::Failed(super::RuntimeFailure::Error),
                 message: Some(Message::agent_text("box-error", message)),
                 artifacts: Vec::new(),

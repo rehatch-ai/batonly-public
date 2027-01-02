@@ -670,14 +670,23 @@ const CAUSES: &[&str] = &[
 const CAUSE_CONFIG_CHANGED: &str = "runtime_config_changed";
 
 /// C61: whether `status` (a `status.get` answer) says sharing is paused,
-/// and for which cause: a runtime whose readiness is `unavailable` with
+/// by its owner or by a runtime whose readiness is `unavailable` with
 /// `code` `runtime_refused`. A code only, never the runtime's text.
 pub(crate) fn paused_cause(status: &Value) -> Option<String> {
-    let refused = status
+    // A runtime refusal keeps its own remedy. A separate owner pause
+    // survives a restart and can only be cleared by sharing.resume.
+    let Some(refused) = status
         .get("runtimes")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|r| r.get("code").and_then(Value::as_str) == Some("runtime_refused"))?;
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|r| r.get("code").and_then(Value::as_str) == Some("runtime_refused"))
+    else {
+        return status
+            .pointer("/sharing/paused_since")
+            .and_then(Value::as_str)
+            .map(|_| "owner_paused".to_owned());
+    };
     let cause = refused.get("cause").and_then(Value::as_str).unwrap_or("");
     Some(
         CAUSES

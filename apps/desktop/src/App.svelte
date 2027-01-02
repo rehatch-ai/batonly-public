@@ -507,6 +507,17 @@
   // away: kept and tested, but nothing here opens them.
   let showRelayErase = $state(false);
   let showFeedback = $state(false);
+  // Recent cards are newest first. Keep the decision across switch remounts,
+  // including a visit to Settings. A new refusal has its own task ID.
+  let dismissedStart = $state<string | null>(null);
+  const startNotice = $derived.by(() => {
+    const id = owner.finished.find((row) => row.startCheckFailed)?.taskId;
+    if (!id || id === dismissedStart) return undefined;
+    return {
+      dismiss: () => (dismissedStart = id),
+      report: () => (showFeedback = true),
+    };
+  });
   let showRotation = $state(false);
   // This computer's own key change and the old-key notices, for the line in Devices.
   let keyChange = $state<RotationState | null>(null);
@@ -852,6 +863,7 @@
     <MyAgentStart
       platform={platformOf(navigator.userAgent)}
       backend={info?.backend}
+      {startNotice}
       hasCards={!allEmpty(owner) || !!handLine}
       onHandOver={handOver}
       openBoxSetup={() => (view = "box-setup")} />

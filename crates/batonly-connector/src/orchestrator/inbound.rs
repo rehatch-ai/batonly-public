@@ -1633,6 +1633,7 @@ impl Orchestrator {
                 handle: None,
                 session_key: None,
                 submit_started: false,
+                box_probe_failed: false,
             },
             messages: vec![msg.clone()],
             attachments,

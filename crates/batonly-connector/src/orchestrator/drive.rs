@@ -28,9 +28,17 @@ pub(super) enum Flow {
     Stop,
 }
 
+/// Local bookkeeping committed with the failure, separate from its wire fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FailureAction {
+    None,
+    InterruptHook,
+    BoxProbeFailed,
+}
+
 pub(super) fn failure_reason(f: RuntimeFailure) -> TaskReason {
     match f {
-        RuntimeFailure::Error => TaskReason::RuntimeError,
+        RuntimeFailure::Error | RuntimeFailure::BoxProbeFailed => TaskReason::RuntimeError,
         RuntimeFailure::SignInRequired => TaskReason::SignInRequired,
         RuntimeFailure::RateLimited => TaskReason::RuntimeRateLimited,
         RuntimeFailure::ResponseTooLarge => TaskReason::RuntimeResponseTooLarge,
@@ -818,7 +826,12 @@ impl Orchestrator {
                 } else {
                     let r = failure_reason(f);
                     let extra = stopped.map_or_else(|| json!({}), super::control::outcome_fields);
-                    let _ = self.fail_driven(task_id, r, true, extra).await;
+                    let action = if f == RuntimeFailure::BoxProbeFailed {
+                        FailureAction::BoxProbeFailed
+                    } else {
+                        FailureAction::None
+                    };
+                    let _ = self.fail_core(task_id, r, true, extra, action, true).await;
                 }
                 Flow::Stop
             }
@@ -1053,7 +1066,7 @@ impl Orchestrator {
                     TaskReason::RuntimeNotReady,
                     true,
                     json!({}),
-                    true,
+                    FailureAction::InterruptHook,
                     true,
                 )
                 .await;
@@ -1178,8 +1191,15 @@ impl Orchestrator {
         resubmittable: bool,
         extra: Value,
     ) -> Result<Option<TaskRecord>, crate::store::StoreError> {
-        self.fail_core(task_id, reason, resubmittable, extra, false, true)
-            .await
+        self.fail_core(
+            task_id,
+            reason,
+            resubmittable,
+            extra,
+            FailureAction::None,
+            true,
+        )
+        .await
     }
 
     /// [`Self::fail`]; `hook` marks the task for the
@@ -1193,7 +1213,12 @@ impl Orchestrator {
         extra: Value,
         hook: bool,
     ) -> Result<Option<TaskRecord>, crate::store::StoreError> {
-        self.fail_core(task_id, reason, resubmittable, extra, hook, false)
+        let action = if hook {
+            FailureAction::InterruptHook
+        } else {
+            FailureAction::None
+        };
+        self.fail_core(task_id, reason, resubmittable, extra, action, false)
             .await
     }
 
@@ -1206,7 +1231,7 @@ impl Orchestrator {
         reason: TaskReason,
         resubmittable: bool,
         extra: Value,
-        hook: bool,
+        action: FailureAction,
         give_way: bool,
     ) -> Result<Option<TaskRecord>, crate::store::StoreError> {
         if give_way && self.is_ending(task_id) {
@@ -1237,8 +1262,10 @@ impl Orchestrator {
                 return None;
             }
             // B never resubmits a Mode 3 task by itself (A decides).
-            r.auto_resubmit_due =
-                hook && resubmittable && r.mode != batonly_core::types::Mode::AHostsExecution;
+            r.runtime.box_probe_failed = action == FailureAction::BoxProbeFailed;
+            r.auto_resubmit_due = action == FailureAction::InterruptHook
+                && resubmittable
+                && r.mode != batonly_core::types::Mode::AHostsExecution;
             Some(Transition {
                 state: TaskState::Failed,
                 fields,
