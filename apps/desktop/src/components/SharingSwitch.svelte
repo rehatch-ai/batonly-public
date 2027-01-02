@@ -35,9 +35,11 @@
   import { GATEWAY_NOTE, gatewayLine } from "../lib/gatewayLine";
   import LinuxShareGuide from "./LinuxShareGuide.svelte";
   import PutBackLine from "./PutBackLine.svelte";
+  import type { StartNotice } from "../lib/ownerCards";
   import PausedBox from "./PausedBox.svelte";
 
   let {
+    startNotice,
     linux = false,
     settings = false,
     takeOffHere = false,
@@ -51,6 +53,7 @@
   }: {
     /** Linux: turning off asks first, and "off" has no button (a terminal turns it on). */
     linux?: boolean;
+    startNotice?: StartNotice;
     /** C44 part 2 (Dee): in Settings, "Sharing is on." says first that it stays on with the window closed. */
     settings?: boolean;
     /** C44 part 2 (Dee): "Take sharing off this computer…" is in the same part, so a failed turn-off names it. */
@@ -185,6 +188,30 @@
     }
   }
 
+  let changingPause = $state(false);
+  let pauseError = $state<string | null>(null);
+  async function changePause(notice?: StartNotice) {
+    if (busy || changingPause) return;
+    changingPause = true;
+    pauseError = null;
+    try {
+      if (notice) {
+        await api.connectorPause();
+        notice.dismiss();
+      } else {
+        await api.connectorResume();
+      }
+    } catch (e) {
+      if (failureCode(e) !== "not_confirmed") {
+        pauseError = notice ? "Batonly couldn’t confirm the pause. Check the sharing switch." : "Batonly couldn’t confirm that sharing resumed.";
+      }
+    } finally {
+      // The connector's state event also triggers a read when it arrives.
+      await look();
+      changingPause = false;
+    }
+  }
+
   async function turnOn() {
     openFailed = null;
     if (setUp && !installs) {
@@ -284,13 +311,26 @@
   });
 </script>
 
+{#if pauseError}<p role="alert">{pauseError}</p>{/if}
 {#if shown === "on"}
   <div class="switch" data-testid="sharing-switch">
     <p data-testid="sharing-switch-line">{ON_LINE}</p>
+    {#if startNotice}
+      {@const notice = startNotice}
+      <div class="start-notice" data-testid="start-notice">
+        <p role="status">A friend’s card didn’t start because Batonly couldn’t check that your agent was safe to share.</p>
+        <p>Pausing stops all current cards. If you keep sharing on, Batonly will check later cards as usual. It won’t retry this one.</p>
+        <div class="row">
+          <button type="button" disabled={busy || changingPause} onclick={() => void changePause(notice)}>Pause sharing</button>
+          <button type="button" disabled={busy || changingPause} onclick={() => notice.dismiss()}>Keep sharing on</button>
+          <button type="button" onclick={() => notice.report()}>Report</button>
+        </div>
+      </div>
+    {/if}
     <p class="muted" data-testid="sharing-switch-text">{settings ? `${ON_STAYS} ${ON_TEXT}` : ON_TEXT}</p>
     {#if canOff}
       <div class="row">
-        <button type="button" disabled={busy} onclick={askOff} data-testid="sharing-switch-off">{busy ? TURNING_OFF : TURN_OFF}</button>
+        <button type="button" disabled={busy || changingPause} onclick={askOff} data-testid="sharing-switch-off">{busy ? TURNING_OFF : TURN_OFF}</button>
       </div>
     {/if}
   </div>
@@ -298,9 +338,12 @@
   <div class="switch" data-testid="sharing-switch">
     <p data-testid="sharing-switch-line">{SHARING_STATE_WORDS.paused}</p>
     <PausedBox cause={pausedCause} />
+    {#if pausedCause === "owner_paused"}
+      <button type="button" disabled={busy || changingPause} onclick={() => void changePause()}>Resume sharing</button>
+    {/if}
     {#if canOff}
       <div class="row">
-        <button type="button" disabled={busy} onclick={askOff} data-testid="sharing-switch-off">{busy ? TURNING_OFF : TURN_OFF}</button>
+        <button type="button" disabled={busy || changingPause} onclick={askOff} data-testid="sharing-switch-off">{busy ? TURNING_OFF : TURN_OFF}</button>
       </div>
     {/if}
   </div>
@@ -389,6 +432,14 @@
   .switch {
     display: grid;
     gap: 8px;
+  }
+  .start-notice {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--attention-bg);
+    border: 1px solid var(--attention-line);
+    border-radius: 6px;
   }
   .switch p {
     margin: 0;

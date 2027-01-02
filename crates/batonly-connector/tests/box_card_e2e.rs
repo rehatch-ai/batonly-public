@@ -839,7 +839,11 @@ async fn box_card_e2e_probe_failure_starts_no_runner_and_uses_no_slot() {
         .settle(&response)
         .await
         .expect("the refused card answered");
-    assert_ne!(blocked.state, TaskState::Completed, "{:?}", blocked.meta);
+    assert_eq!(blocked.state, TaskState::Failed);
+    assert_eq!(blocked.meta["reason"], "runtime_error");
+    assert!(!blocked.meta.contains_key("box_probe_failed"));
+    let owner = batonly_connector::daemon::activity::ActivityTask::from_record(&blocked, None);
+    assert!(owner.box_probe_failed);
     assert_eq!(h.gate.before.load(Ordering::SeqCst), 1);
     assert_eq!(h.runner.starts(), 0, "a failed probe ran nothing");
     let friend = Harness::friend_id();
@@ -854,6 +858,10 @@ async fn box_card_e2e_probe_failure_starts_no_runner_and_uses_no_slot() {
         .await
         .expect("the allowed card answered");
     assert_eq!(card.state, TaskState::Completed, "{:?}", card.meta);
+    assert!(
+        !batonly_connector::daemon::activity::ActivityTask::from_record(&card, None)
+            .box_probe_failed
+    );
     assert_eq!(h.runner.starts(), 1);
     assert_eq!(h.tasks.usage(&friend).unwrap().used, 1);
 }

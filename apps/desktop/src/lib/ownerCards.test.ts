@@ -149,3 +149,18 @@ describe("ownerGroups (C46): whose hand each card is in", () => {
     expect(sinceText("not a time")).toBeNull();
   });
 });
+
+it("only identifies a startup refusal on a failed card with the connector's explicit marker", () => {
+  const failed = { task_id: "one", state: "TASK_STATE_FAILED", reason: "runtime_error", ended_at: new Date(NOW).toISOString() };
+  const recent = [
+    { ...failed, box_probe_failed: true },
+    { ...failed, task_id: "generic" },
+    { ...failed, task_id: "auth", reason: "sign_in_required" },
+    { ...failed, task_id: "done", state: "TASK_STATE_COMPLETED", box_probe_failed: true },
+  ];
+  const { finished } = ownerGroups([], { recent }, NOW);
+  expect(finished.filter((r) => r.startCheckFailed).map((r) => r.taskId)).toEqual(["one"]);
+  expect(finished[0].cause).toContain("didn’t start");
+  expect(finished[1].cause).toBeNull();
+  expect(finished[2].cause).toBe(SIGN_IN_NEEDS_ATTENTION);
+});

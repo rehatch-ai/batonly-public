@@ -74,6 +74,7 @@ impl Payer {
 
 /// One of A's tasks, for B.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts in the owner activity response.
 pub struct ActivityTask {
     /// The task (B's ID; `batonly connector stop` takes it).
     pub task_id: String,
@@ -96,6 +97,9 @@ pub struct ActivityTask {
     /// The task reason, when it has one ([errors.md § Task reasons]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The pre-admission box check prevented the task from starting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub box_probe_failed: bool,
     /// Who the task waits for (`provider` or `requester`), when it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
@@ -212,6 +216,7 @@ impl ActivityTask {
             payer: Payer::of(t.mode),
             state: t.state.as_str().to_owned(),
             reason: meta_str("reason"),
+            box_probe_failed: t.state == TaskState::Failed && t.runtime.box_probe_failed,
             waiting_on: (!t.state.is_terminal())
                 .then(|| meta_str("waiting_on"))
                 .flatten(),

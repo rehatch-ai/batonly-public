@@ -33,6 +33,7 @@
     type MyAgentState,
   } from "../lib/myAgent";
   import FailureBox from "./FailureBox.svelte";
+  import type { StartNotice } from "../lib/ownerCards";
   import SharingSwitch from "./SharingSwitch.svelte";
 
   let {
@@ -40,6 +41,7 @@
     backend,
     onHandOver,
     openBoxSetup = () => {},
+    startNotice,
     hasCards = false,
     reads = {
       running: shareFlowApi.showsSharing,
@@ -69,6 +71,7 @@
     openBoxSetup?: () => void;
     /** A card is in any of the three groups (C89): the "No cards right now" line goes. */
     hasCards?: boolean;
+    startNotice?: StartNotice;
     reads?: MyAgentReads;
     /** Whether anybody has access. Unreadable counts as yes: the window then never opens by itself. */
     anybody?: () => Promise<boolean>;
@@ -226,7 +229,7 @@
 {#if linux}
   <!-- C52: the one switch, Linux's: turning off asks first; while off, a terminal turns it on (the guide). -->
   <section class="my-agent" data-testid="my-agent">
-    <SharingSwitch linux />
+    <SharingSwitch linux {startNotice} />
   </section>
 {:else if shown}
   <section class="my-agent" data-testid="my-agent">
@@ -234,7 +237,7 @@
       {#if slow}<p class="muted" role="status" data-testid="my-agent-looking">{LOOKING}</p>{/if}
     {:else if now.at === "ready" || now.at === "new" || now.at === "box"}
       <!-- C52: the one switch, where sharing runs (or can't be told); a turn-off reads this page again. -->
-      {#if now.at === "ready"}<SharingSwitch onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} />{/if}
+      {#if now.at === "ready"}<SharingSwitch {startNotice} onTurnOn={() => onHandOver("again")} openSetup={openTurnOnAsk} onChanged={() => void look(true)} />{/if}
       {#if !hasCards}<p data-testid="my-agent-no-cards">{NO_CARDS}</p>{/if}
       <button
         class="primary"

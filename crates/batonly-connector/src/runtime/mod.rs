@@ -247,6 +247,8 @@ pub struct RuntimeHandle {
 pub enum RuntimeFailure {
     /// The runtime failed the task (`runtime_error`).
     Error,
+    /// The box check refused admission before the runner started.
+    BoxProbeFailed,
     /// The boxed agent's owner sign-in is missing, empty or unusable
     /// (`sign_in_required`).
     SignInRequired,

@@ -437,6 +437,9 @@ pub struct RuntimeBinding {
     /// the runtime may or may not have it.
     #[serde(default)]
     pub submit_started: bool,
+    /// Owner-only cause, never copied into the task metadata sent to the friend.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub box_probe_failed: bool,
 }
 
 impl RuntimeBinding {
@@ -3401,6 +3404,7 @@ pub(crate) mod tests {
                 handle: None,
                 session_key: None,
                 submit_started: false,
+                box_probe_failed: false,
             },
             messages: vec![Message {
                 message_id: message_id.into(),

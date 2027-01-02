@@ -2836,7 +2836,7 @@ impl Orchestrator {
                         str::to_owned,
                     ),
                 }),
-                true,
+                super::drive::FailureAction::InterruptHook,
                 give_way,
             )
             .await?;

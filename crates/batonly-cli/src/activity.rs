@@ -531,6 +531,7 @@ mod tests {
             payer: Payer::Requester,
             state: "TASK_STATE_WORKING".into(),
             reason: None,
+            box_probe_failed: false,
             waiting_on: None,
             attempt: 1,
             created_at: "2026-11-18T10:00:00Z".parse().unwrap(),
